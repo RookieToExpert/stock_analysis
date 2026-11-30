@@ -89,7 +89,16 @@ class AsOf(unittest.TestCase):
     def test_blank_values_are_unknown(self):
         d = company()
         d["fin"]["cash"][-1]["CFOToNP"] = ""
+        d["fin"]["cash"][-1]["CFOToOR"] = ""
         self.assertIsNone(P.asof(d, "2017-05-02")["years"][0]["ocf"])
+
+    def test_ocf_falls_back_to_cfo_to_or(self):
+        d = company()
+        d["fin"]["cash"][-1]["CFOToNP"] = ""
+        d["fin"]["cash"][-1]["CFOToOR"] = "0.2"
+        row = P.asof(d, "2017-05-02")["years"][0]
+        self.assertAlmostEqual(row["ocf"], 0.2 * row["rev"])
+        self.assertEqual(row["ocf_basis"], "CFOToOR")
 
 
 class Classify(unittest.TestCase):

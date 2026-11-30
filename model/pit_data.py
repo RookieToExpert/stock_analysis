@@ -119,10 +119,22 @@ def asof(d, day):
     for stat in sorted((s for s in profit if s.endswith("-12-31")), reverse=True):
         p, y = profit[stat], int(stat[:4])
         np_all = num(p.get("netProfit"))
-        cfo = num((cash.get(stat) or {}).get("CFOToNP"))
+        cash_row = cash.get(stat) or {}
+        cfo = num(cash_row.get("CFOToNP"))
+        revenue = num(p.get("MBRevenue"))
+        cfo_or = num(cash_row.get("CFOToOR"))
+        if cfo is not None and np_all is not None:
+            ocf = cfo * np_all
+            ocf_basis = "CFOToNP"
+        elif cfo_or is not None and revenue is not None:
+            ocf = cfo_or * revenue
+            ocf_basis = "CFOToOR"
+        else:
+            ocf = None
+            ocf_basis = None
         roe, gm = num(p.get("roeAvg")), num(p.get("gpMargin"))
-        years.append({"year": str(y), "pub": p["pubDate"], "rev": num(p.get("MBRevenue")), "np": parent_np(p, dupont.get(stat)),
-                      "np_all": np_all, "ocf": cfo * np_all if cfo is not None and np_all is not None else None,
+        years.append({"year": str(y), "pub": p["pubDate"], "rev": revenue, "np": parent_np(p, dupont.get(stat)),
+                      "np_all": np_all, "ocf": ocf, "ocf_basis": ocf_basis,
                       "roe": roe * 100 if roe is not None else None, "gm": gm * 100 if gm is not None else None,
                       **paid_of(div, y, day)})
     latest = max(profit) if profit else None
