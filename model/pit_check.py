@@ -15,8 +15,22 @@ from rules import clean_years, dividend_years
 GATE = 5.0
 
 
-def classify(x):
+FINANCIAL_TERMS = ("银行", "货币金融", "资本市场", "证券", "保险", "其他金融", "信托", "期货", "金融")
+
+
+def is_financial(code, industries):
+    row = industries.get(code)
+    if isinstance(row, dict):
+        name = row.get("industry") or row.get("industryName") or row.get("industryClassification") or ""
+    else:
+        name = row or ""
+    return any(term in name for term in FINANCIAL_TERMS)
+
+
+def classify(x, industries=None):
     """出局：已知的 ST 或近 3 年 / TTM 亏损（否决先于数据不足）；历史不足：不满 5 个连续年报，或分红窗口前移后不满 5 个财年；其余看缺失。"""
+    if industries and is_financial(x["code"], industries):
+        return "金融排除"
     recent = x["years"][:3]
     if x["st"] or (x["ttm_np"] is not None and x["ttm_np"] < 0) or any((r["np_all"] or 0) < 0 for r in recent):
         return "出局"
@@ -29,6 +43,8 @@ def classify(x):
 def check(root):
     root = Path(root)
     universe = json.loads((root / "universe.json").read_text())
+    industry_path = root / "industry.json"
+    industries = json.loads(industry_path.read_text()) if industry_path.exists() else {}
     cache, report = {}, []
     for day, codes in sorted(universe.items()):
         have = [c for c in codes if (root / f"{c}.json").exists()]
@@ -40,7 +56,7 @@ def check(root):
             if not x["listed"]:
                 continue
             live += 1
-            kind = classify(x)
+            kind = classify(x, industries)
             kinds[kind] += 1
             if kind != "数据不足":
                 continue
@@ -49,7 +65,7 @@ def check(root):
                 bad += 1
                 reasons.update(m.rstrip("0123456789年") for m in miss)
                 short.append(c)
-        base = live - kinds["出局"] - kinds["历史不足"]
+        base = live - kinds["出局"] - kinds["历史不足"] - kinds["金融排除"]
         pct = bad / base * 100 if base else None
         report.append({"day": day, "universe": len(codes), "downloaded": len(have), "listed": live, "vetoed": kinds["出局"], "short_history": kinds["历史不足"], "insufficient": bad,
                        "insufficient_pct": round(pct, 1) if pct is not None else None,
