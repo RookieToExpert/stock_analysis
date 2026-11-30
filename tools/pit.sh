@@ -39,6 +39,13 @@ run() {
   echo "start $(now) timeout ${END}s" >> "$LOG"
   "${NOPROXY[@]}" timeout "$END" python3 -u model/pit_fetch.py "${LIBS[@]}" >> "$LOG" 2>&1
   rc=$?; echo "end $(now) exit=$rc" >> "$LOG"
+  # 主下载完成后补 2011 年报（2017-05-02 评价日需要），已补过的股票不发请求
+  END=$(( $(date -d "$(date +%F) 23:55:00" +%s) - $(date +%s) ))
+  if [ "$rc" -eq 0 ] && [ "$END" -gt 60 ]; then
+    echo "supplement-start $(now)" >> "$LOG"
+    "${NOPROXY[@]}" timeout "$END" python3 -u model/pit_fetch.py "${LIBS[@]}" --supplement-year 2011 >> "$LOG" 2>&1
+    echo "supplement-end $(now) exit=$?" >> "$LOG"
+  fi
   exit 0
 }
 
