@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""下载时点版原始数据：python3 model/pit_fetch.py --lib <目录> [--lib <目录>] [--limit N] [--probe]
+"""下载时点版原始数据：python3 model/pit_fetch.py --lib <目录> [--lib <目录>] [--limit N] [--probe] [--industry]
 
 每只股票一个 JSON，已存在就跳过。只保存 Baostock 原始字段，不计算分数。
 
@@ -129,6 +129,22 @@ def universe():
     return res
 
 
+def fetch_industry(args):
+    """保存当前证监会行业分类，不改动股票快照。"""
+    OUT.mkdir(parents=True, exist_ok=True)
+    codes = sorted({c for xs in universe().values() for c in xs})
+    target = OUT / "industry.json"
+    data = json.loads(target.read_text()) if target.exists() else {}
+    todo = [c for c in codes if c not in data]
+    if "--limit" in args:
+        todo = todo[:int(args[args.index("--limit") + 1])]
+    for c in todo:
+        rows_ = rows(bs.query_stock_industry(code=c))
+        data[c] = rows_[0] if rows_ else None
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    print("industry", len(data), "/", len(codes), flush=True)
+
+
 def one(code):
     today = guard.today()
     basic = rows(bs.query_stock_basic(code=code))
@@ -145,6 +161,67 @@ def one(code):
     d["daily"] = rows(bs.query_history_k_data_plus(code, f, start_date=START, end_date=today, frequency="d", adjustflag="3"))
     d["adjust"] = rows(bs.query_adjust_factor(code=code, start_date="2012-01-01", end_date=today))
     return d
+
+
+def merge_rows(old, new):
+    """按报告期和公告日去重，保留旧行并追加新行。"""
+    def key(r):
+        stat, pub = r.get("statDate"), r.get("pubDate")
+        if stat or pub:
+            return (stat, pub)
+        return tuple(sorted(r.items()))
+    seen = {key(r) for r in old}
+    out = list(old)
+    for r in new:
+        if key(r) not in seen:
+            out.append(r)
+            seen.add(key(r))
+    return out
+
+
+def supplement_one(code, year):
+    path = OUT / f"{code}.json"
+    if not path.exists():
+        return False
+    d = json.loads(path.read_text())
+    if all(any(r.get("statDate") == f"{year}-12-31" for r in d.get("fin", {}).get(name, [])) for name in ("profit", "dupont", "cash", "balance")):
+        return False
+    rows(bs.query_stock_basic(code=code))
+    for name, fn in tables():
+        if name == "cash":
+            fetched = rows(fn(code, year=year, quarter=4))
+        else:
+            fetched = rows(fn(code, year=year, quarter=4))
+        d.setdefault("fin", {}).setdefault(name, [])
+        d["fin"][name] = merge_rows(d["fin"][name], fetched)
+    d["dividend"] = merge_rows(d.get("dividend", []), rows(bs.query_dividend_data(code=code, year=str(year), yearType="report")))
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False))
+    tmp.rename(path)
+    return True
+
+
+def supplement(args, year):
+    u = json.loads((OUT / "universe.json").read_text())
+    codes = sorted(set(u.get("2017-05-02", [])))
+    if "--limit" in args:
+        codes = codes[:int(args[args.index("--limit") + 1])]
+    net_failed = False
+    for i, code in enumerate(codes, 1):
+        if guard.remaining() < 6:
+            raise QuotaDone(f"今日剩余 {guard.remaining()} 次，不足补一只股票，停止")
+        try:
+            supplement_one(code, year)
+            net_failed = False
+        except NetworkError as e:
+            print("network fail", code, repr(e)[:120], flush=True)
+            reconnect(net_failed)
+            net_failed = True
+        except Exception as e:
+            print("supplement fail", code, repr(e)[:120], flush=True)
+        if i % 20 == 0:
+            print("supplement", i, "/", len(codes), "used today", guard.used(), flush=True)
+    print("supplement done", len(codes), flush=True)
 
 
 def reconnect(again):
@@ -224,7 +301,14 @@ def main(argv=None):
     guard.install(sock)
     try:
         login()
-        probe() if "--probe" in args else download(args)
+        if "--probe" in args:
+            probe()
+        elif "--industry" in args:
+            fetch_industry(args)
+        elif "--supplement-year" in args:
+            supplement(args, int(args[args.index("--supplement-year") + 1]))
+        else:
+            download(args)
     except Blocked:
         raise
     except BaseException:
