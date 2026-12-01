@@ -193,6 +193,39 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(pit_fetch.plan([], "2025-06-01")[1][-1], 2025)
 
 
+class SupplementShareTest(unittest.TestCase):
+    def test_merge_rows_keeps_old_rows_and_appends_new(self):
+        old = [{"statDate": "2011-03-31", "pubDate": "2011-04-20", "totalShare": "1"}]
+        new = [old[0], {"statDate": "2011-06-30", "pubDate": "2011-08-10", "totalShare": "2"}]
+        self.assertEqual(pit_fetch.merge_rows(old, new), old + [new[1]])
+
+    def test_candidate_filter_and_quarter_selection(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            d = {
+                "code": "sh.600001",
+                "fin": {"profit": [{"statDate": "2011-03-31", "pubDate": "2011-04-20", "totalShare": ""}]},
+                "dividend": [
+                    {"dividOperateDate": "2011-06-03", "dividCashPsBeforeTax": "0.16"},
+                    {"dividOperateDate": "2011-06-30", "dividCashPsBeforeTax": "0"},
+                    {"dividOperateDate": "2011-07-01", "dividCashPsBeforeTax": "0.20"},
+                ],
+            }
+            (root / "sh.600001.json").write_text(json.dumps(d))
+            got = pit_fetch.supplement_share_candidates(root)
+            self.assertEqual([(x["ex_date"], x["year"], x["quarter"]) for x in got],
+                             [("2011-06-03", 2011, 1), ("2011-07-01", 2011, 2)])
+
+    def test_candidate_with_known_share_is_skipped(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            d = {"code": "sh.600001",
+                 "fin": {"profit": [{"statDate": "2011-03-31", "pubDate": "2011-04-20", "totalShare": "10"}]},
+                 "dividend": [{"dividOperateDate": "2011-06-03", "dividCashPsBeforeTax": "0.16"}]}
+            (root / "sh.600001.json").write_text(json.dumps(d))
+            self.assertEqual(pit_fetch.supplement_share_candidates(root), [])
+
+
 class Result:
     def __init__(self, data=(), code="0", msg="success"):
         self.data, self.error_code, self.error_msg = list(data), code, msg

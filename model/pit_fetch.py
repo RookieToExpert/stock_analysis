@@ -12,10 +12,11 @@
 TCP 连上但登录失败、4 次都连不上，或之后没存下一只股票就又出网络错误，进程停止，等人工决定。
 """
 import json, re, sys, time
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from pit_guard import BLACKLIST, Blocked, ConnectFailed, Guard, NetworkError, QuotaDone, Stop
+from pit_data import known, num, share_before, unique_rows
 
 ROOT = Path(__file__).parent.parent
 OUT = ROOT / "data" / "pit"
@@ -179,6 +180,110 @@ def merge_rows(old, new):
     return out
 
 
+def quarter_before(day):
+    """返回除息日前最近的季度 (year, quarter)。季度末必须严格早于 day。"""
+    d = datetime.strptime(day, "%Y-%m-%d").date()
+    # 只需向前最多四个季度；先从同年 Q4 倒推，避免把季度末等于除息日算进去。
+    y = d.year
+    for q in (4, 3, 2, 1):
+        if period_end(y, q) < day:
+            return y, q
+    return y - 1, 4
+
+
+def previous_quarter(y, q):
+    return (y - 1, 4) if q == 1 else (y, q - 1)
+
+
+def supplement_share_candidates(root=OUT):
+    """扫描快照，返回需要补季度利润表的候选清单。
+
+    每个元素包含 code、ex_date、cash 和首选季度；清单只读本地，不联网。
+    """
+    candidates = {}
+    for path in sorted(Path(root).glob("*.json")):
+        if path.name in ("universe.json", "industry.json"):
+            continue
+        try:
+            d = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        code = d.get("code") or path.stem
+        profit = (d.get("fin") or {}).get("profit", [])
+        for div in unique_rows(d.get("dividend") or []):
+            ex = clean_date(div.get("dividOperateDate"))
+            cash = num(div.get("dividCashPsBeforeTax"))
+            if not ex or cash is None or cash <= 0:
+                continue
+            if share_before(known(profit, ex), ex) is not None:
+                continue
+            y, q = quarter_before(ex)
+            candidates[(code, ex)] = {"code": code, "ex_date": ex, "cash": cash, "year": y, "quarter": q}
+    return [candidates[k] for k in sorted(candidates)]
+
+
+def supplement_share_one(item):
+    """为一个候选最多查询两个季度，并只追加 fin.profit 行。返回请求和结果。"""
+    path = OUT / f"{item['code']}.json"
+    if not path.exists():
+        return {"requests": 0, "added": 0, "resolved": False}
+    d = json.loads(path.read_text())
+    profit = (d.setdefault("fin", {})).setdefault("profit", [])
+    ex = item["ex_date"]
+    requests = added = 0
+    y, q = item["year"], item["quarter"]
+    for attempt in range(2):
+        fetched = rows(bs.query_profit_data(code=item["code"], year=y, quarter=q))
+        requests += 1
+        before = len(profit)
+        merged = merge_rows(profit, fetched)
+        added += len(merged) - before
+        profit[:] = merged
+        if share_before(known(profit, ex), ex) is not None:
+            break
+        y, q = previous_quarter(y, q)
+    if added:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False))
+        tmp.rename(path)
+    return {"requests": requests, "added": added,
+            "resolved": share_before(known(profit, ex), ex) is not None}
+
+
+def supplement_share(args):
+    candidates = supplement_share_candidates()
+    if "--limit" in args:
+        candidates = candidates[:int(args[args.index("--limit") + 1])]
+    estimate = len(candidates) * 2
+    print("supplement-share candidates", len(candidates), "estimated query requests", estimate, flush=True)
+    for c in candidates:
+        print("candidate", c["code"], c["ex_date"], c["cash"], "quarter", c["year"], c["quarter"], flush=True)
+    if "--dry-run" in args:
+        return
+    total_requests = total_added = resolved = 0
+    net_failed = False
+    for i, item in enumerate(candidates, 1):
+        if guard.remaining() < 1:
+            raise QuotaDone(f"今日剩余 {guard.remaining()} 次，停止补数")
+        try:
+            result = supplement_share_one(item)
+            total_requests += result["requests"]
+            total_added += result["added"]
+            resolved += bool(result["resolved"])
+            net_failed = False
+        except NetworkError as e:
+            print("network fail", item["code"], item["ex_date"], repr(e)[:120], flush=True)
+            reconnect(net_failed)
+            net_failed = True
+        except Exception as e:
+            print("supplement-share fail", item["code"], item["ex_date"], repr(e)[:120], flush=True)
+        if i % 20 == 0:
+            print("supplement-share", i, "/", len(candidates), "requests", total_requests,
+                  "added", total_added, "resolved", resolved, "used today", guard.used(), flush=True)
+    print("supplement-share done", len(candidates), "requests", total_requests,
+          "added", total_added, "resolved", resolved, flush=True)
+
+
 def supplement_one(code, year):
     path = OUT / f"{code}.json"
     if not path.exists():
@@ -297,6 +402,9 @@ def main(argv=None):
         print("已清除黑名单标记，未发送请求")
         return
     guard.acquire()
+    if "--supplement-share" in args and "--dry-run" in args:
+        supplement_share(args)
+        return
     sock = load_client(args)
     guard.install(sock)
     try:
@@ -307,6 +415,8 @@ def main(argv=None):
             fetch_industry(args)
         elif "--supplement-year" in args:
             supplement(args, int(args[args.index("--supplement-year") + 1]))
+        elif "--supplement-share" in args:
+            supplement_share(args)
         else:
             download(args)
     except Blocked:
