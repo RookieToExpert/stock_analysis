@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sz.300232,洲明科技,rev,2012,rev缺1年,A,2017-05-02,"[{""MBRevenue"": """", ""code"": ""sz.300232"", ""epsTTM"": ""0.224656"", ""gpMargin"": ""0.256179"", ""liqaShare"": ""29837145.00"", ""netProfit"": ""28960383.250000"", ""npMargin"": ""0.047649"", ""pubDate"": ""2013-04-26"", ""roeAvg"": ""0.040858"", ""statDate"": ""2012-12-31"", ""totalShare"": ""101036075.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-26"", ""rev"": null, ""paid_status"": ""不分配""}]"

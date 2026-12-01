@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sz.000534,万泽股份,rev,2012,rev缺1年,A,2017-05-02,"[{""MBRevenue"": """", ""code"": ""sz.000534"", ""epsTTM"": ""0.264574"", ""gpMargin"": ""0.506965"", ""liqaShare"": ""207459814.00"", ""netProfit"": ""131485295.580000"", ""npMargin"": ""0.206546"", ""pubDate"": ""2013-04-27"", ""roeAvg"": ""0.153267"", ""statDate"": ""2012-12-31"", ""totalShare"": ""496552096.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-27"", ""rev"": null, ""paid_status"": ""实施""}]"

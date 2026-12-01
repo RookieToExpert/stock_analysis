@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sz.000402,金融街,rev,2012,rev缺1年,A,2017-05-02,"[{""MBRevenue"": """", ""code"": ""sz.000402"", ""epsTTM"": ""0.749633"", ""gpMargin"": ""0.314656"", ""liqaShare"": ""3025453177.00"", ""netProfit"": ""2696542868.360000"", ""npMargin"": ""0.156468"", ""pubDate"": ""2013-04-03"", ""roeAvg"": ""0.119725"", ""statDate"": ""2012-12-31"", ""totalShare"": ""3027079809.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-03"", ""rev"": null, ""paid_status"": ""实施""}]"

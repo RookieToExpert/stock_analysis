@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sh.600490,鹏欣资源,rev,2012,rev缺1年,A,2017-05-02,"[{""MBRevenue"": """", ""code"": ""sh.600490"", ""epsTTM"": ""0.220356"", ""gpMargin"": ""0.285260"", ""liqaShare"": ""330000000.00"", ""netProfit"": ""326562533.040000"", ""npMargin"": ""0.223388"", ""pubDate"": ""2013-04-27"", ""roeAvg"": ""0.165709"", ""statDate"": ""2012-12-31"", ""totalShare"": ""580000000.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-27"", ""rev"": null, ""paid_status"": ""不分配""}]"

@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sh.600338,西藏珠峰,roe,2012,roe缺1年,A,2017-05-02,"[{""MBRevenue"": ""1274289393.240000"", ""code"": ""sh.600338"", ""epsTTM"": ""0.462061"", ""gpMargin"": ""0.033582"", ""liqaShare"": ""158333333.00"", ""netProfit"": ""78468024.810000"", ""npMargin"": ""0.058667"", ""pubDate"": ""2013-03-06"", ""roeAvg"": """", ""statDate"": ""2012-12-31"", ""totalShare"": ""158333333.00""}]","[{""year"": ""2012"", ""pub"": ""2013-03-06"", ""roe"": null, ""paid_status"": ""不分配""}]"

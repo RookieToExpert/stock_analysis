@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sh.601999,出版传媒,rev,2012,rev缺1年,A,2017-05-02,"[{""MBRevenue"": """", ""code"": ""sh.601999"", ""epsTTM"": ""0.123016"", ""gpMargin"": ""0.237248"", ""liqaShare"": ""550914700.00"", ""netProfit"": ""68128911.990000"", ""npMargin"": ""0.053727"", ""pubDate"": ""2013-04-27"", ""roeAvg"": ""0.040600"", ""statDate"": ""2012-12-31"", ""totalShare"": ""550914700.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-27"", ""rev"": null, ""paid_status"": ""实施""}]"

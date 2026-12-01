@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sz.000820,神雾节能,roe,2012,roe缺1年,A,2017-05-02,"[{""MBRevenue"": ""175924563.330000"", ""code"": ""sz.000820"", ""epsTTM"": ""2.101225"", ""gpMargin"": ""0.254001"", ""liqaShare"": ""287520600.00"", ""netProfit"": ""604805489.050000"", ""npMargin"": ""3.208887"", ""pubDate"": ""2013-04-26"", ""roeAvg"": """", ""statDate"": ""2012-12-31"", ""totalShare"": ""287834760.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-26"", ""roe"": null, ""paid_status"": ""不分配""}]"

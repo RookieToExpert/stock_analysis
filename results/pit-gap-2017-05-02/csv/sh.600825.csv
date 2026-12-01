@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sh.600825,新华传媒,rev,2012,rev缺1年,A,2017-05-02,"[{""MBRevenue"": """", ""code"": ""sh.600825"", ""epsTTM"": ""0.104300"", ""gpMargin"": ""0.331278"", ""liqaShare"": ""1044887850.00"", ""netProfit"": ""110108580.800000"", ""npMargin"": ""0.061325"", ""pubDate"": ""2013-04-27"", ""roeAvg"": ""0.043454"", ""statDate"": ""2012-12-31"", ""totalShare"": ""1044887850.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-27"", ""rev"": null, ""paid_status"": ""实施""}]"

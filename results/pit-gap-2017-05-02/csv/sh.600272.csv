@@ -1,0 +1,2 @@
+code,name,field,fiscal_year,missing_summary,category,asof,raw_rows,computed_years
+sh.600272,开开实业,rev,2012,rev缺1年,A,2017-05-02,"[{""MBRevenue"": """", ""code"": ""sh.600272"", ""epsTTM"": ""0.250359"", ""gpMargin"": ""0.209115"", ""liqaShare"": ""160000000.00"", ""netProfit"": ""61046809.570000"", ""npMargin"": ""0.074628"", ""pubDate"": ""2013-04-27"", ""roeAvg"": ""0.176948"", ""statDate"": ""2012-12-31"", ""totalShare"": ""243000000.00""}]","[{""year"": ""2012"", ""pub"": ""2013-04-27"", ""rev"": null, ""paid_status"": ""实施""}]"
