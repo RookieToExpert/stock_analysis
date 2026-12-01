@@ -27,7 +27,7 @@ def eastmoney_by_year(code):
 
 def baostock_by_year(snapshot):
     out = defaultdict(float)
-    for row in snapshot.get("dividend") or []:
+    for row in pit_data.unique_rows(snapshot.get("dividend") or []):
         cash = pit_data.num(row.get("dividCashPsBeforeTax"))
         fy = pit_data.fiscal_year(row)
         if cash is not None and cash > 0 and fy is not None:

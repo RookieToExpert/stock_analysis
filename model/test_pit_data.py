@@ -41,6 +41,14 @@ class AsOf(unittest.TestCase):
         self.assertEqual(x["mv"], 200)
         self.assertFalse(x["st"])
 
+    def test_duplicate_dividend_rows_counted_once(self):
+        d = company(divs=[div("2016-04-10", "2016-06-01", 0.5)])
+        once = P.asof(d, "2017-05-02")["years"]
+        d["dividend"] = d["dividend"] + [dict(r) for r in d["dividend"]] * 3
+        again = P.asof(d, "2017-05-02")["years"]
+        self.assertEqual([r["paid"] for r in again], [r["paid"] for r in once])
+        self.assertTrue(any(r["paid"] for r in once))
+
     def test_price_strictly_before_day(self):
         d = company(daily=[{"date": "2017-04-28", "close": "20", "isST": "0"}, {"date": "2017-05-02", "close": "99", "isST": "1"}])
         x = P.asof(d, "2017-05-02")

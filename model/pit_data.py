@@ -66,13 +66,24 @@ def fiscal_year(r):
     return y - 1 if m <= 6 else y
 
 
+def unique_rows(rows):
+    """去掉完全相同的分红行。下载时按相邻年份分别查询，Baostock 会重复返回同一条（约 900 只股票），不去重会把分红放大数倍。"""
+    seen, out = set(), []
+    for r in rows:
+        k = json.dumps(r, sort_keys=True, ensure_ascii=False)
+        if k not in seen:
+            seen.add(k)
+            out.append(r)
+    return out
+
+
 def dividends(rows, profit_all, day):
     """{财年: (现金分红总额, 是否含年报分红)}。只含除息日早于评价日、每股现金 > 0 的分红。
 
     年报分红指次年 1～6 月公告的预案；只有中期分红时，这个财年可能还没分完。
     """
     out = {}
-    for r in rows:
+    for r in unique_rows(rows):
         ex, cash, fy = r.get("dividOperateDate") or "", num(r.get("dividCashPsBeforeTax")), fiscal_year(r)
         if not ex or ex >= day or not cash or fy is None:
             continue
