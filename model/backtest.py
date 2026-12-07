@@ -32,6 +32,10 @@ TRANSFER = 0.00001
 STAMP = 0.0005
 STAMP_CUTOVER = date(2023, 8, 28)
 SLIPPAGE = 0.001
+ETF_CODE = "ETF_H00922"
+ETF_ANNUAL_FEE = 0.006
+ETF_SLIPPAGE = 0.0005
+ETF_CASH_RESERVE = 0.01
 LOT = 100
 MAX_DEFER = 10
 BLUE_MV = 200e8
@@ -74,6 +78,30 @@ def fee(amount, sell, day=None):
     return max(amount * COMMISSION, MIN_COMMISSION) + amount * TRANSFER + (amount * rate if sell else 0.0)
 
 
+def etf_fee(amount):
+    """ETF 单边交易费用：佣金万分之 2.5（单笔最低 5 元），无印花税、无过户费。"""
+    return max(amount * COMMISSION, MIN_COMMISSION)
+
+
+def build_etf_nav(h00922_levels, calendar, annual_fee=ETF_ANNUAL_FEE):
+    """由 H00922 全收益每日净值构造扣年化跟踪/管理费后的 ETF 每日净值（首日归一化为 1.0）。"""
+    cal = [date.fromisoformat(d) if isinstance(d, str) else d for d in calendar]
+    if not cal:
+        return {}
+    d0 = cal[0]
+    base = h00922_levels.get(d0.isoformat())
+    if not base or base <= 0:
+        raise ValueError("H00922 首日净值无效")
+    out = {}
+    for d in cal:
+        ds = d.isoformat()
+        lvl = h00922_levels[ds]
+        days_elapsed = (d - d0).days
+        fee_factor = (1.0 - annual_fee) ** (days_elapsed / 365.25)
+        out[ds] = (lvl / base) * fee_factor
+    return out
+
+
 def dividend_tax_rate(buy_day, ex_day):
     """个人股息红利差别化税率：<=30 天 20%，<=365 天 10%，>365 天免税。"""
     days = (ex_day - buy_day).days
@@ -91,6 +119,7 @@ class Lot:
 class Portfolio:
     cash: float
     lots: dict = field(default_factory=dict)
+    etf_shares: int = 0
     log: list = field(default_factory=list)
     total_cost: float = 0.0
     total_slippage: float = 0.0
@@ -235,11 +264,57 @@ class Portfolio:
             })
             self._record(day, code, "delist", "退市按最后价卖出", n, last_price, cost, amount - cost)
 
-    def value(self, closes):
+    def buy_etf(self, day, value, etf_px, reason="ETF填充买入", eval_day=""):
+        """买入红利 ETF：按 100 份向下取整，扣万 2.5 佣金（最低 5 元）与 0.05% 滑点，无印花税。"""
+        if etf_px is None or etf_px <= 0 or value <= 0:
+            return False
+        price = etf_px * (1 + ETF_SLIPPAGE)
+        n = int(min(value, self.cash) / price / LOT) * LOT
+        while n > 0 and n * price + etf_fee(n * price) > self.cash:
+            n -= LOT
+        if n <= 0:
+            return False
+        amount = n * price
+        cost = etf_fee(amount)
+        slip = n * etf_px * ETF_SLIPPAGE
+        self.cash -= amount + cost
+        self.total_cost += cost
+        self.total_slippage += slip
+        self.total_buy_amount += amount
+        self.etf_shares += n
+        self._record(day, ETF_CODE, "buy", "成交", n, price, cost, -(amount + cost),
+                     reason=reason, eval_day=eval_day, slippage=slip)
+        return True
+
+    def sell_etf(self, day, etf_px, target_shares=None, reason="ETF调仓卖出", eval_day=""):
+        """卖出红利 ETF：扣万 2.5 佣金（最低 5 元）与 0.05% 滑点，无印花税。"""
+        total = self.etf_shares
+        if total <= 0 or etf_px is None or etf_px <= 0:
+            return False
+        n = total if target_shares is None or target_shares >= total else min(int(target_shares), total)
+        if n <= 0:
+            return False
+        price = etf_px * (1 - ETF_SLIPPAGE)
+        amount = n * price
+        cost = etf_fee(amount)
+        slip = n * etf_px * ETF_SLIPPAGE
+        self.cash += amount - cost
+        self.total_cost += cost
+        self.total_slippage += slip
+        self.total_sell_amount += amount
+        self.etf_shares -= n
+        self._record(day, ETF_CODE, "sell", reason, n, price, cost, amount - cost,
+                     reason=reason, eval_day=eval_day, slippage=slip)
+        return True
+
+    def value(self, closes, etf_price=None):
         missing = [c for c in self.lots if c not in closes]
         if missing:
             raise ValueError(f"缺收盘价: {missing}")
-        return self.cash + sum(self.shares(c) * closes[c] for c in self.lots)
+        if self.etf_shares > 0 and etf_price is None:
+            raise ValueError(f"缺 ETF 净值: {ETF_CODE}")
+        etf_val = self.etf_shares * etf_price if self.etf_shares > 0 else 0.0
+        return self.cash + sum(self.shares(c) * closes[c] for c in self.lots) + etf_val
 
 
 def choose(candidates, held, industries, top=20, single=0.10, group=0.25):
@@ -298,8 +373,9 @@ def ex_events(div_rows):
 
 
 def simulate(calendar, bars_by_day, ex_by_code, out_dates, eval_days, select_fn,
-             initial_cash=1_000_000.0, max_defer=MAX_DEFER):
-    """按交易日历运行完整的日度事件驱动模拟（除息送转 -> 退市 -> 挂单开盘撮合 -> 收盘估值 -> 评价日信号）。"""
+             initial_cash=1_000_000.0, max_defer=MAX_DEFER,
+             etf_nav=None, etf_cash_reserve=ETF_CASH_RESERVE):
+    """按交易日历运行完整的日度事件驱动模拟（除息送转 -> 退市 -> 挂单开盘撮合 -> ETF调仓 -> 收盘估值 -> 评价日信号）。"""
     p = Portfolio(initial_cash)
     pending_sells, pending_buys = [], []
     last_closes = {}
@@ -307,10 +383,13 @@ def simulate(calendar, bars_by_day, ex_by_code, out_dates, eval_days, select_fn,
     pos_checkpoints = {}
     eval_set = set(eval_days)
     prev_day = None
+    etf_rebalance_due = False
+    etf_rebalance_eval_day = ""
 
     for idx, day in enumerate(calendar):
         day_iso = day.isoformat()
         day_bars = bars_by_day.get(day_iso, {})
+        etf_px = etf_nav[day_iso] if etf_nav is not None else None
 
         # 1. 退市清算：到达 outDate 时按最后交易价清算，并取消在途买卖挂单。
         for code in sorted(set(p.lots) | {o.code for o in pending_sells} | {o.code for o in pending_buys}):
@@ -342,13 +421,15 @@ def simulate(calendar, bars_by_day, ex_by_code, out_dates, eval_days, select_fn,
                     if ratio > 1.0:
                         p.split(day, code, ratio)
 
-        # 3. 先执行卖出挂单，再执行买入挂单（停牌/涨跌停顺延最多 max_defer 个交易日）。
+        # 3. 先执行卖出挂单，再按需卖出 ETF 补足股票买单资金，最后执行买入挂单（停牌/涨跌停顺延最多 max_defer 个交易日）。
+        any_sell_filled = False
         next_sells = []
         for o in pending_sells:
             if p.shares(o.code) == 0:
                 continue
             bar = day_bars.get(o.code)
             if p.sell(day, o.code, bar, reason=o.reason, target_shares=o.amount, eval_day=o.eval_day):
+                any_sell_filled = True
                 continue
             last_status = p.log[-1]["status"]
             o.waited += 1
@@ -362,10 +443,46 @@ def simulate(calendar, bars_by_day, ex_by_code, out_dates, eval_days, select_fn,
                 next_sells.append(o)
         pending_sells = next_sells
 
+        etf_sold_today = False
+        if etf_px is not None and pending_buys and p.etf_shares > 0:
+            needed_buy_cash = 0.0
+            for o in pending_buys:
+                bar = day_bars.get(o.code)
+                if Portfolio._suspended(bar) or at_limit(bar, o.code, day, True):
+                    continue
+                px = bar["open"] * (1 + SLIPPAGE)
+                n_est = int(o.amount / px / LOT) * LOT
+                if n_est > 0:
+                    amt_est = n_est * px
+                    needed_buy_cash += amt_est + fee(amt_est, False, day)
+            if needed_buy_cash > 0:
+                est_stock_val = sum(
+                    p.shares(c) * (day_bars[c]["open"] if c in day_bars and day_bars[c].get("open") else last_closes[c])
+                    for c in p.lots
+                )
+                est_nav = p.cash + est_stock_val + p.etf_shares * etf_px
+                shortfall = needed_buy_cash + est_nav * etf_cash_reserve - p.cash
+                if shortfall > 0:
+                    sell_px = etf_px * (1 - ETF_SLIPPAGE)
+                    n_sell = int(shortfall / sell_px / LOT) * LOT
+                    while n_sell < p.etf_shares:
+                        amt_s = n_sell * sell_px
+                        net_s = (amt_s - etf_fee(amt_s)) if n_sell > 0 else 0.0
+                        if net_s >= shortfall:
+                            break
+                        n_sell += LOT
+                    n_sell = min(n_sell, p.etf_shares)
+                    if n_sell > 0:
+                        ev_d = etf_rebalance_eval_day or pending_buys[0].eval_day
+                        if p.sell_etf(day, etf_px, target_shares=n_sell, reason="卖出ETF买入股票", eval_day=ev_d):
+                            etf_sold_today = True
+
+        any_buy_filled = False
         next_buys = []
         for o in pending_buys:
             bar = day_bars.get(o.code)
             if p.buy(day, o.code, o.amount, bar, reason=o.reason, eval_day=o.eval_day):
+                any_buy_filled = True
                 continue
             last_status = p.log[-1]["status"]
             if last_status == "资金不足一手":
@@ -386,16 +503,41 @@ def simulate(calendar, bars_by_day, ex_by_code, out_dates, eval_days, select_fn,
                 next_buys.append(o)
         pending_buys = next_buys
 
-        # 4. 当日收盘估值。
+        # 4. 当日收盘价更新；若为 ETF 填充策略的调仓日（或顺延单成交日），把 ETF 调到总资产 × (1 - 股票权重 - 1%)。
         for code, b in day_bars.items():
             if b.get("close") is not None:
                 last_closes[code] = b["close"]
         closes = {c: day_bars[c]["close"] if c in day_bars and day_bars[c].get("close") is not None else last_closes[c]
                   for c in p.lots if (c in day_bars and day_bars[c].get("close") is not None) or c in last_closes}
-        nav = p.value(closes)
+
+        if etf_px is not None and (etf_rebalance_due or any_sell_filled or any_buy_filled):
+            stock_val_now = sum(p.shares(c) * closes[c] for c in p.lots)
+            cur_etf_val = p.etf_shares * etf_px
+            total_assets = p.cash + stock_val_now + cur_etf_val
+            stock_weight = (stock_val_now / total_assets) if total_assets > 0 else 0.0
+            target_etf_val = max(0.0, total_assets * (1.0 - stock_weight - etf_cash_reserve))
+            ev_d = etf_rebalance_eval_day
+            if not etf_sold_today:
+                if target_etf_val > cur_etf_val:
+                    p.buy_etf(day, target_etf_val - cur_etf_val, etf_px, reason="ETF填充买入", eval_day=ev_d)
+                elif target_etf_val < cur_etf_val:
+                    if target_etf_val <= 0:
+                        p.sell_etf(day, etf_px, target_shares=None, reason="ETF清仓", eval_day=ev_d)
+                    else:
+                        n_trim = int((cur_etf_val - target_etf_val) / etf_px / LOT) * LOT
+                        if n_trim > 0:
+                            p.sell_etf(day, etf_px, target_shares=n_trim, reason="ETF调仓减持", eval_day=ev_d)
+            etf_rebalance_due = False
+
+        stock_val = sum(p.shares(c) * closes[c] for c in p.lots)
+        etf_val = (p.etf_shares * etf_px) if (etf_px is not None and p.etf_shares > 0) else 0.0
+        nav = p.value(closes, etf_price=etf_px)
         nav_rows.append({
             "day": day_iso, "nav": round(nav, 2), "cash": round(p.cash, 2),
-            "equity": round(nav - p.cash, 2), "holdings": len(p.lots),
+            "equity": round(nav - p.cash, 2),
+            "stock_value": round(stock_val, 2),
+            "etf_value": round(etf_val, 2),
+            "holdings": len(p.lots),
             "total_cost": round(p.total_cost, 2), "total_div_net": round(p.total_div_net, 2),
         })
         if idx + 1 == len(calendar) or calendar[idx + 1].isoformat()[:4] != day_iso[:4]:
@@ -412,10 +554,19 @@ def simulate(calendar, bars_by_day, ex_by_code, out_dates, eval_days, select_fn,
                     "close": closes[code], "value": round(p.shares(code) * closes[code], 2),
                     "weight": round(p.shares(code) * closes[code] / nav, 6) if nav else 0.0,
                 })
+            if etf_px is not None and p.etf_shares > 0:
+                holdings_log.append({
+                    "eval_day": day_iso, "code": ETF_CODE, "shares": p.etf_shares,
+                    "close": round(etf_px, 6), "value": round(etf_val, 2),
+                    "weight": round(etf_val / nav, 6) if nav else 0.0,
+                })
             for code, target_shares, reason in sells:
                 pending_sells.append(PendingOrder("sell", code, target_shares, reason, day_iso, next_day))
             for code, target_val, reason in buys:
                 pending_buys.append(PendingOrder("buy", code, target_val, reason, day_iso, next_day))
+            if etf_nav is not None:
+                etf_rebalance_due = True
+                etf_rebalance_eval_day = day_iso
 
         if idx + 1 == len(calendar):
             for code in sorted(p.lots):
@@ -423,6 +574,12 @@ def simulate(calendar, bars_by_day, ex_by_code, out_dates, eval_days, select_fn,
                     "eval_day": day_iso, "code": code, "shares": p.shares(code),
                     "close": closes[code], "value": round(p.shares(code) * closes[code], 2),
                     "weight": round(p.shares(code) * closes[code] / nav, 6) if nav else 0.0,
+                })
+            if etf_px is not None and p.etf_shares > 0:
+                holdings_log.append({
+                    "eval_day": day_iso, "code": ETF_CODE, "shares": p.etf_shares,
+                    "close": round(etf_px, 6), "value": round(etf_val, 2),
+                    "weight": round(etf_val / nav, 6) if nav else 0.0,
                 })
 
         prev_day = day
@@ -686,7 +843,7 @@ def compute_metrics(nav_rows, bench_map, start_day, end_day, portfolio=None):
     return out
 
 
-STRATEGIES = ("A", "B", "C", "D", "E_div50", "F_div_roe")
+STRATEGIES = ("A", "B", "C", "D", "E_div50", "F_div_roe", "G")
 STRATEGY_DESC = {
     "A": "主策略（v1.1/v1.2：82分制归一化≥75分、市值≥200亿、连续5年分红、5年分红率30%~80%、36月波动率剔除蓝筹池最高30%，再剔除利润/毛利率/回撤触发近期状态者）",
     "B": "含复核候选（主名单全部公司，不剔除近期状态，检验不做人工事件复核时的对照）",
@@ -694,6 +851,7 @@ STRATEGY_DESC = {
     "D": "简单质量估值（可投资池内市值≥200亿，按5年ROE中位数与盈利收益率平均排名取前20，单行业≤25%）",
     "E_div50": "附加对照股息前50（可投资池按过去1年已实施现金分红总额/时点市值取前50等权，评价日更新，无行业上限）",
     "F_div_roe": "附加对照股息+ROE前20（可投资池按过去1年股息率与5年ROE中位数等权平均名次取前20，评价日更新，无行业上限）",
+    "G": "v0.4 主策略+红利ETF填充（股票部分与 A 完全相同，每个调仓日把剩余资金买 H00922 全收益模拟 ETF，扣年化 0.6% 费用、万2.5佣金最低5元+0.05%滑点、无印花税，保留 1% 现金）",
 }
 
 
@@ -758,16 +916,16 @@ def evaluate_pool_day(codes, snapshots, resolve_ind, eval_day, pass_score=75, pr
 
 
 def select_from_pool(strategy, pool, evals_all, inds, eval_day, portfolio, closes, nav, lost_counts,
-                     pass_score=75, top=20, extra_eval_fn=None):
+                     pass_score=75, top=20, extra_eval_fn=None, etf_price=None):
     """与策略无关的公共选股与调仓单生成逻辑。"""
     ind_groups = {r["code"]: r["group"] for r in pool}
-    if strategy in ("A", "B"):
+    if strategy in ("A", "B", "G"):
         blue_vols = sorted(r["metrics"]["vol"] for r in pool if r["蓝筹条件"]
                            and r["等级"] in ("合格", "观察") and r["metrics"]["vol"] is not None)
         vol_cut = blue_vols[int(len(blue_vols) * 0.7)] if blue_vols else None
         main_list = [r for r in pool if r["等级"] == "合格" and r["蓝筹条件"]
                      and r["metrics"]["vol"] is not None and vol_cut is not None and r["metrics"]["vol"] <= vol_cut]
-        cand_rows = [r for r in main_list if not r["近期状态"]] if strategy == "A" else main_list
+        cand_rows = [r for r in main_list if not r["近期状态"]] if strategy in ("A", "G") else main_list
         cand_rows.sort(key=lambda r: (-r["总分"], -r["mv"], r["code"]))
         target_codes = {r["code"] for r in cand_rows}
 
@@ -836,7 +994,10 @@ def select_from_pool(strategy, pool, evals_all, inds, eval_day, portfolio, close
                 sells.append((c, excess, "超上限降仓"))
                 sell_est_cash += excess * closes[c] * (1 - SLIPPAGE)
 
-    proj_cash = portfolio.cash + sell_est_cash * 0.998
+    etf_est_cash = 0.0
+    if strategy == "G" and portfolio.etf_shares > 0 and etf_price is not None:
+        etf_est_cash = portfolio.etf_shares * etf_price * (1 - ETF_SLIPPAGE) * (1 - COMMISSION)
+    proj_cash = portfolio.cash + etf_est_cash + sell_est_cash * 0.998
     per_buy = min(nav * weight, proj_cash / len(add)) if add else 0.0
     buys = [(c, per_buy, "规则买入") for c in add] if per_buy > 0 else []
     sel_set = set(kept) | set(add)
@@ -846,18 +1007,19 @@ def select_from_pool(strategy, pool, evals_all, inds, eval_day, portfolio, close
     return sells, buys, sigs
 
 
-def make_selector(strategy, snapshots, universe, resolve_ind, pass_score=75, top=None, precomputed=None):
+def make_selector(strategy, snapshots, universe, resolve_ind, pass_score=75, top=None, precomputed=None, etf_nav=None):
     """生成评价日调仓选择函数。优先使用预计算缓存，否则现算原始快照。"""
     if top is None:
         top = 50 if strategy == "E_div50" else 20
     lost_counts = {}
 
     def select(eval_day, portfolio, closes, nav):
+        etf_px = etf_nav.get(eval_day) if etf_nav is not None else None
         if precomputed is not None:
             pre = precomputed[eval_day]
             pool, evals_all, inds = evaluate_pool_day(None, None, None, eval_day, pass_score, precomputed_day=pre)
             return select_from_pool(strategy, pool, evals_all, inds, eval_day, portfolio, closes, nav,
-                                    lost_counts, pass_score=pass_score, top=top)
+                                    lost_counts, pass_score=pass_score, top=top, etf_price=etf_px)
         codes = universe.get(eval_day, sorted(snapshots))
         pool, evals_all, inds, asofs = evaluate_pool_day(codes, snapshots, resolve_ind, eval_day, pass_score)
 
@@ -869,7 +1031,8 @@ def make_selector(strategy, snapshots, universe, resolve_ind, pass_score=75, top
             return v11_evaluate(x_c, vol_c, dd_c, pass_score=pass_score)
 
         return select_from_pool(strategy, pool, evals_all, inds, eval_day, portfolio, closes, nav,
-                                lost_counts, pass_score=pass_score, top=top, extra_eval_fn=extra_eval)
+                                lost_counts, pass_score=pass_score, top=top, extra_eval_fn=extra_eval,
+                                etf_price=etf_px)
 
     return select
 
@@ -1096,9 +1259,27 @@ def period_metrics(sim_res, bench_levels, start_day, end_day, resolve_ind):
     m["delist_pnl"] = round(sum(e["pnl"] for e in delists), 2)
     m["unexecuted_count"] = len(unexec)
 
-    # 行业集中度（评价日与期末快照持仓的行业权重上限）
+    # 日均资产配置占比（股票 / ETF / 现金）
+    stock_ws, etf_ws, cash_ws = [], [], []
+    for r in sliced_nav:
+        nv = r["nav"]
+        if nv and nv > 0:
+            ev = r.get("etf_value", 0.0)
+            sv = r.get("stock_value")
+            if sv is None:
+                sv = max(0.0, nv - r["cash"] - ev)
+            stock_ws.append(sv / nv)
+            etf_ws.append(ev / nv)
+            cash_ws.append(r["cash"] / nv)
+    m["avg_stock_weight"] = (sum(stock_ws) / len(stock_ws)) if stock_ws else None
+    m["avg_etf_weight"] = (sum(etf_ws) / len(etf_ws)) if etf_ws else None
+    m["avg_cash_weight"] = (sum(cash_ws) / len(cash_ws)) if cash_ws else None
+
+    # 行业集中度（评价日与期末快照持仓的行业权重上限，不含 ETF）
     eval_groups = {}
     for h in sim_res["holdings"]:
+        if h["code"] == ETF_CODE:
+            continue
         if start_day <= h["eval_day"] <= end_day:
             grp = resolve_ind(h["code"], h["eval_day"])["group"]
             eval_groups.setdefault(h["eval_day"], {})
@@ -1129,15 +1310,21 @@ def period_metrics(sim_res, bench_levels, start_day, end_day, resolve_ind):
     for c, v in end_pos.items():
         stock_pnl[c] = stock_pnl.get(c, 0.0) + v
     for r in p.log:
+        if r["code"] == ETF_CODE:
+            continue
         if start_day <= r["day"] <= end_day and r["action"] in ("buy", "sell", "delist", "dividend"):
             stock_pnl[r["code"]] = stock_pnl.get(r["code"], 0.0) + r["cash_change"]
     ind_pnl = {}
     ref_day = m["end"]
     stock_day = {}
     for h in sim_res["holdings"]:
+        if h["code"] == ETF_CODE:
+            continue
         if start_day <= h["eval_day"] <= end_day:
             stock_day[h["code"]] = h["eval_day"]
     for r in p.log:
+        if r["code"] == ETF_CODE:
+            continue
         if start_day <= r["day"] <= end_day and r["code"] not in stock_day:
             stock_day[r["code"]] = r["day"]
     for c, pnl in stock_pnl.items():
@@ -1421,6 +1608,7 @@ def run_backtest(pit_root=ROOT / "data/pit", results_dir=ROOT / "results", out_d
     calendar = data["calendar"]
     cal_strs = [d.isoformat() for d in calendar]
     bench_levels, bench_meta = load_benchmarks(calendar, cache_dir=bench_cache, results_dir=results_dir)
+    etf_nav = build_etf_nav(bench_levels["H00922"], calendar) if "G" in strategies else None
 
     dev_start = cal_strs[0]
     dev_end = min(DEV_END, cal_strs[-1])
@@ -1437,9 +1625,11 @@ def run_backtest(pit_root=ROOT / "data/pit", results_dir=ROOT / "results", out_d
     for strat in strategies:
         if progress:
             print(f"运行策略 {strat} ...", flush=True)
-        sel = make_selector(strat, None, data["universe"], resolve_ind, pass_score=75, precomputed=data["precomputed"])
+        strat_etf = etf_nav if strat == "G" else None
+        sel = make_selector(strat, None, data["universe"], resolve_ind, pass_score=75,
+                            precomputed=data["precomputed"], etf_nav=strat_etf)
         res = simulate(calendar, data["bars_by_day"], data["ex_by_code"], data["out_dates"],
-                       data["eval_days"], sel, initial_cash=initial_cash)
+                       data["eval_days"], sel, initial_cash=initial_cash, etf_nav=strat_etf)
         sims[strat] = res
         p = res["portfolio"]
 
@@ -1450,7 +1640,8 @@ def run_backtest(pit_root=ROOT / "data/pit", results_dir=ROOT / "results", out_d
 
         all_signals.extend(res["signals"])
         for h in res["holdings"]:
-            all_holdings.append({**h, "strategy": strat, "industry_group": resolve_ind(h["code"], h["eval_day"])["group"]})
+            grp = "ETF" if h["code"] == ETF_CODE else resolve_ind(h["code"], h["eval_day"])["group"]
+            all_holdings.append({**h, "strategy": strat, "industry_group": grp})
         for r in p.log:
             if r["action"] in ("buy", "sell", "delist"):
                 fail_r = r["status"] if r["status"] in ("停牌", "涨停未成交", "停牌顺延", "跌停顺延", "资金不足一手") else ""
@@ -1515,6 +1706,8 @@ def run_backtest(pit_root=ROOT / "data/pit", results_dir=ROOT / "results", out_d
             row[f"{strat}_nav"] = nr["nav"]
             row[f"{strat}_cash"] = nr["cash"]
             row[f"{strat}_holdings"] = nr["holdings"]
+            if strat == "G":
+                row[f"{strat}_etf"] = nr.get("etf_value", 0.0)
         nav_csv_rows.append(row)
 
     write_csv(out_dir / "signals.csv", all_signals,
@@ -1526,9 +1719,11 @@ def run_backtest(pit_root=ROOT / "data/pit", results_dir=ROOT / "results", out_d
                "slippage", "cash_change", "reason", "fail_reason"])
     write_csv(out_dir / "dividends.csv", all_divs,
               ["strategy", "day", "code", "shares", "cash_per_share", "gross", "tax", "net"])
-    nav_fields = ["day", "H00300", "H00922", "H00300_nav", "H00922_nav"] + [
-        f"{s}_{k}" for s in strategies for k in ("nav", "cash", "holdings")
-    ]
+    nav_fields = ["day", "H00300", "H00922", "H00300_nav", "H00922_nav"]
+    for s in strategies:
+        nav_fields.extend([f"{s}_nav", f"{s}_cash", f"{s}_holdings"])
+        if s == "G":
+            nav_fields.append(f"{s}_etf")
     write_csv(out_dir / "nav.csv", nav_csv_rows, nav_fields)
 
     waivers_data = json.loads(Path(waivers_path).read_text()) if Path(waivers_path).exists() else {}
@@ -1602,19 +1797,132 @@ def _period_table(period_key, title, strategies, metrics_by_strat, bench_m):
     return lines
 
 
+def _v04_comparison_section(pb, sm, bm):
+    """生成 v0.4（A vs G vs H00922 vs H00300）核心对比表、G 日均资产占比与客观结论。"""
+    lines = [
+        "## v0.4 核心对比：A vs G vs H00922 vs H00300",
+        "",
+        "规格见 `docs/STRATEGY_SPEC_V0_4.md`（登记于任何 v0.4 回测结果产生之前）。策略 G 沿用策略 A 的全部选股与卖出规则，仅在每个调仓日将剩余资金配置中证红利 ETF（`H00922` 全收益日净值扣年化 0.6% 费用，佣金万 2.5 最低 5 元 + 滑点 0.05%，无印花税），保留 1% 现金。",
+        "",
+        "| 区间 | 标的/策略 | CAGR | 最大回撤 | 年化波动率 | 收益回撤比 | 相对 H00922 超额 | 相对 H00300 超额 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    periods = [("dev", "开发期")]
+    if pb.get("oos"):
+        periods.append(("oos", "样本外"))
+    periods.append(("full", "全区间"))
+
+    for pkey, plabel in periods:
+        b922 = (bm.get("H00922") or {}).get(pkey) or {}
+        b300 = (bm.get("H00300") or {}).get(pkey) or {}
+        c922, c300 = b922.get("cagr"), b300.get("cagr")
+        entries = []
+        if "A" in sm:
+            entries.append(("策略 A", (sm["A"].get(pkey) or {}), False))
+        entries.append(("策略 G", (sm["G"].get(pkey) or {}), False))
+        entries.append(("基准 H00922", b922, True))
+        entries.append(("基准 H00300", b300, True))
+        for name, m, is_bench in entries:
+            if not m:
+                lines.append(f"| {plabel} | {name} | None | None | None | None | None | None |")
+                continue
+            cagr = m.get("cagr")
+            if is_bench:
+                ex922 = (cagr - c922) if (name != "基准 H00922" and cagr is not None and c922 is not None) else None
+                ex300 = (cagr - c300) if (name != "基准 H00300" and cagr is not None and c300 is not None) else None
+                ex922_s = "-" if name == "基准 H00922" else fmt_pct(ex922)
+                ex300_s = "-" if name == "基准 H00300" else fmt_pct(ex300)
+            else:
+                ex = m.get("excess_cagr") or {}
+                ex922_s = fmt_pct(ex.get("H00922"))
+                ex300_s = fmt_pct(ex.get("H00300"))
+            lines.append(
+                f"| {plabel} | {name} | {fmt_pct(cagr)} | {fmt_pct(m.get('max_drawdown'))} | "
+                f"{fmt_pct(m.get('volatility'))} | {fmt_num(m.get('return_drawdown'))} | {ex922_s} | {ex300_s} |"
+            )
+
+    lines += [
+        "",
+        "### 策略 G 日均资产配置占比（对照策略 A）",
+        "",
+        "| 区间 | 策略 | 日均股票占比 | 日均 ETF 占比 | 日均现金占比 |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for pkey, plabel in periods:
+        for s in ("G", "A"):
+            if s not in sm:
+                continue
+            m = sm[s].get(pkey) or {}
+            lines.append(
+                f"| {plabel} | 策略 {s} | {fmt_pct(m.get('avg_stock_weight'))} | "
+                f"{fmt_pct(m.get('avg_etf_weight'))} | {fmt_pct(m.get('avg_cash_weight'))} |"
+            )
+
+    lines += ["", "### v0.4 客观结论与局限", ""]
+    g_dev = (sm.get("G") or {}).get("dev") or {}
+    g_oos = (sm.get("G") or {}).get("oos") or {}
+    g_full = (sm.get("G") or {}).get("full") or {}
+    a_dev = (sm.get("A") or {}).get("dev") or {}
+    a_oos = (sm.get("A") or {}).get("oos") or {}
+    h922_dev = (bm.get("H00922") or {}).get("dev") or {}
+    h922_oos = (bm.get("H00922") or {}).get("oos") or {}
+
+    if g_dev.get("cagr") is not None and h922_dev.get("cagr") is not None:
+        a_dev_txt = (f"策略 A（CAGR {fmt_pct(a_dev.get('cagr'))}，回撤 {fmt_pct(a_dev.get('max_drawdown'))}，"
+                     f"波动 {fmt_pct(a_dev.get('volatility'))}）") if a_dev.get("cagr") is not None else "策略 A（None）"
+        lines.append(
+            f"- **开发期**：策略 G CAGR {fmt_pct(g_dev.get('cagr'))}、最大回撤 {fmt_pct(g_dev.get('max_drawdown'))}、"
+            f"年化波动 {fmt_pct(g_dev.get('volatility'))}、收益回撤比 {fmt_num(g_dev.get('return_drawdown'))}；"
+            f"相对 {a_dev_txt}，收益{'提升' if a_dev.get('cagr') is not None and g_dev['cagr'] > a_dev['cagr'] else '未提升'}、"
+            f"回撤与波动{'扩大' if a_dev.get('max_drawdown') is not None and abs(g_dev['max_drawdown']) > abs(a_dev['max_drawdown']) else '缩小'}；"
+            f"相对中证红利全收益 H00922（CAGR {fmt_pct(h922_dev.get('cagr'))}，回撤 {fmt_pct(h922_dev.get('max_drawdown'))}，"
+            f"波动 {fmt_pct(h922_dev.get('volatility'))}），超额 {fmt_pct((g_dev.get('excess_cagr') or {}).get('H00922'))}，"
+            f"回撤{'小于' if abs(g_dev['max_drawdown']) < abs(h922_dev['max_drawdown']) else '不小于'}指数、"
+            f"波动{'低于' if g_dev.get('volatility') is not None and h922_dev.get('volatility') is not None and g_dev['volatility'] < h922_dev['volatility'] else '不低于'}指数。"
+        )
+    if g_oos.get("cagr") is not None and h922_oos.get("cagr") is not None:
+        a_oos_txt = (f"策略 A（CAGR {fmt_pct(a_oos.get('cagr'))}，回撤 {fmt_pct(a_oos.get('max_drawdown'))}，"
+                     f"波动 {fmt_pct(a_oos.get('volatility'))}）") if a_oos.get("cagr") is not None else "策略 A（None）"
+        lines.append(
+            f"- **样本外**：策略 G CAGR {fmt_pct(g_oos.get('cagr'))}、最大回撤 {fmt_pct(g_oos.get('max_drawdown'))}、"
+            f"年化波动 {fmt_pct(g_oos.get('volatility'))}、收益回撤比 {fmt_num(g_oos.get('return_drawdown'))}；"
+            f"相对 {a_oos_txt}，收益{'提升' if a_oos.get('cagr') is not None and g_oos['cagr'] > a_oos['cagr'] else '未提升'}、"
+            f"回撤{'扩大' if a_oos.get('max_drawdown') is not None and abs(g_oos['max_drawdown']) > abs(a_oos['max_drawdown']) else '缩小'}；"
+            f"相对中证红利全收益 H00922（CAGR {fmt_pct(h922_oos.get('cagr'))}，回撤 {fmt_pct(h922_oos.get('max_drawdown'))}，"
+            f"波动 {fmt_pct(h922_oos.get('volatility'))}），超额 {fmt_pct((g_oos.get('excess_cagr') or {}).get('H00922'))}，"
+            f"回撤{'小于' if abs(g_oos['max_drawdown']) < abs(h922_oos['max_drawdown']) else '大于或等于'}指数、"
+            f"波动{'低于' if g_oos.get('volatility') is not None and h922_oos.get('volatility') is not None and g_oos['volatility'] < h922_oos['volatility'] else '高于或等于'}指数。"
+        )
+    if g_full.get("avg_stock_weight") is not None:
+        lines.append(
+            f"- **仓位结构**：策略 G 全区间日均股票 {fmt_pct(g_full.get('avg_stock_weight'))}、"
+            f"ETF {fmt_pct(g_full.get('avg_etf_weight'))}、现金 {fmt_pct(g_full.get('avg_cash_weight'))}；"
+            f"相比 A 的闲置现金，资金利用率接近满仓，同时保留约 1% 现金缓冲与期间股息累计。"
+        )
+    lines += [
+        "- **定位与局限**：v0.4 定位为「接近中证红利收益、争取更小波动」，不以跑赢指数为目标。该改动在看到 v1.1 策略 A 高现金拖累后提出，存在事后动机偏差，回测结果**仅作参考**，不能作为证明策略有效的依据；历史表现不保证未来收益。",
+    ]
+    return lines
+
+
 def build_readme(gate_msg, summary, strategies):
     pb = summary["period_bounds"]
     bm = summary["benchmarks"]
     sm = summary["strategies"]
     j = summary["judgments"]
+    title = "# v0.4 策略回测报告（策略 G：主策略 A + 红利 ETF 填充）" if "G" in strategies else "# v1.1 时点版策略回测报告"
     lines = [
-        "# v1.1 时点版策略回测报告", "",
+        title, "",
         gate_msg, "",
         "## 口径登记与组合说明", "",
         f"- 开发期：`{pb['dev'][0]} ～ {pb['dev'][1]}`；样本外：`{pb['oos'][0]} ～ {pb['oos'][1]}`（参数冻结不调参，资金持仓跨期延续）。"
         if pb["oos"] else f"- 开发期：`{pb['dev'][0]} ～ {pb['dev'][1]}`；样本外：None（区间未达样本外）。",
         "- 实盘规则边界：`v0.3.3` 周期高点保护规则为实盘规则，PIT 数据无 `TTM FCF`，本次回测不使用该规则，沿用 `v1.1` / `v1.2` 口径。",
         "- 交易与分红规则：评价日次交易日开盘成交；未复权行情叠加除息日分红（三档税率 `>1年免税`）与送转股调整；停牌/开盘涨跌停最多顺延 10 个交易日；退市按最后交易日收盘清算。",
+    ]
+    if "G" in strategies:
+        lines.append("- ETF 填充规则（策略 G，见 `docs/STRATEGY_SPEC_V0_4.md`）：每个调仓日将剩余资金配置中证红利 ETF（`H00922` 全收益日净值按日折算扣年化 0.6% 跟踪/管理费），调整 ETF 仓位至 `总资产 × (1 − 股票权重合计 − 1%)`；ETF 买卖收佣金万 2.5（最低 5 元）+ 滑点 0.05%，无印花税、无过户费，按 100 份取整。")
+    lines += [
         "",
         "| 策略/基准 | 定义 |", "|---|---|",
     ]
@@ -1625,6 +1933,9 @@ def build_readme(gate_msg, summary, strategies):
     lines += ["", "## 数据有效性与门槛核查（结果有效的前提）", "", "| 检查项 | 判定 | 说明 |", "|---|---|---|"]
     for chk in j["data_checks"]:
         lines.append(f"| {chk['name']} | **{chk['status']}** | {chk['detail']} |")
+
+    if "G" in strategies:
+        lines += [""] + _v04_comparison_section(pb, sm, bm)
 
     if pb["dev"]:
         lines += [""] + _period_table("dev", f"开发期表现（{pb['dev'][0]} ～ {pb['dev'][1]}）", strategies, sm, bm)

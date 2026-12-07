@@ -7,14 +7,19 @@ from pathlib import Path
 
 import backtest as bt
 from backtest import (
+    ETF_ANNUAL_FEE,
+    ETF_CODE,
+    ETF_SLIPPAGE,
     LOT,
     SLIPPAGE,
     Portfolio,
     at_limit,
     average_ranks,
+    build_etf_nav,
     choose,
     compute_metrics,
     dividend_tax_rate,
+    etf_fee,
     ex_events,
     fee,
     limit_pct,
@@ -626,6 +631,129 @@ class EndToEndRunnerTests(unittest.TestCase):
                 sens = {r["scenario"]: r for r in csv.DictReader(f)}
             self.assertEqual(set(sens), {"baseline", "score_70", "score_80", "top_10", "top_40"})
             self.assertAlmostEqual(float(sens["baseline"]["cagr"]), metrics["strategies"]["A"]["dev"]["cagr"], places=6)
+            # 6. Check Strategy G outputs & v0.4 README section
+            self.assertIn("G", metrics["strategies"])
+            self.assertIn("v0.4 核心对比", readme)
+            self.assertIn("日均资产配置占比", readme)
+            g_full = metrics["strategies"]["G"]["full"]
+            self.assertGreater(g_full["avg_etf_weight"], 0.0)
+            self.assertAlmostEqual(
+                g_full["avg_stock_weight"] + g_full["avg_etf_weight"] + g_full["avg_cash_weight"],
+                1.0, places=4,
+            )
+
+
+class StrategyGEtfTests(unittest.TestCase):
+    def test_etf_fee_and_annual_drag(self):
+        # 最低佣金 5 元，无印花税、无过户费
+        self.assertAlmostEqual(etf_fee(1_000.0), 5.0)
+        self.assertAlmostEqual(etf_fee(19_999.0), 5.0)
+        self.assertAlmostEqual(etf_fee(100_000.0), 25.0)
+
+        # 年化 0.6% 跟踪/管理费按实际日历天数折算
+        d0 = date(2020, 1, 2)
+        d1 = date(2021, 1, 2)  # 366 天（2020 闰年）
+        d2 = date(2022, 1, 3)
+        cal = [d0, d1, d2]
+        levels = {d0.isoformat(): 5000.0, d1.isoformat(): 5000.0, d2.isoformat(): 6000.0}
+        nav = build_etf_nav(levels, cal, annual_fee=ETF_ANNUAL_FEE)
+        self.assertAlmostEqual(nav[d0.isoformat()], 1.0)
+        self.assertAlmostEqual(nav[d1.isoformat()], (1.0 - 0.006) ** (366 / 365.25), places=8)
+        expected_d2 = (6000.0 / 5000.0) * ((1.0 - 0.006) ** ((d2 - d0).days / 365.25))
+        self.assertAlmostEqual(nav[d2.isoformat()], expected_d2, places=8)
+
+    def test_etf_lot_rounding_min_commission_and_slippage(self):
+        p = Portfolio(10_000.0)
+        # 买 255 元 @ 1.0 -> 含 0.05% 滑点后 1.0005，按 100 份向下取整为 200 份，收最低佣金 5 元
+        ok = p.buy_etf(D, 255.0, 1.0)
+        self.assertTrue(ok)
+        self.assertEqual(p.etf_shares, 200)
+        amt = 200 * (1.0 * (1 + ETF_SLIPPAGE))
+        self.assertAlmostEqual(p.log[-1]["cost"], 5.0)
+        self.assertAlmostEqual(p.log[-1]["slippage"], round(200 * 1.0 * ETF_SLIPPAGE, 2))
+        self.assertAlmostEqual(p.cash, 10_000.0 - amt - 5.0)
+
+        # 资金不足覆盖 100 份 + 5 元最低佣金时不得成交且现金不为负
+        p_tight = Portfolio(104.0)
+        self.assertFalse(p_tight.buy_etf(D, 104.0, 1.0))
+        self.assertEqual(p_tight.etf_shares, 0)
+        self.assertAlmostEqual(p_tight.cash, 104.0)
+
+        # 大额卖出：按万 2.5 佣金 + 0.05% 滑点，无印花税
+        p_big = Portfolio(200_000.0)
+        self.assertTrue(p_big.buy_etf(D, 150_000.0, 1.5))
+        n_bought = p_big.etf_shares
+        self.assertEqual(n_bought % LOT, 0)
+        cash_before_sell = p_big.cash
+        self.assertTrue(p_big.sell_etf(D, 1.5, target_shares=None))
+        self.assertEqual(p_big.etf_shares, 0)
+        sell_amt = n_bought * (1.5 * (1 - ETF_SLIPPAGE))
+        expected_cost = max(sell_amt * 0.00025, 5.0)
+        self.assertAlmostEqual(p_big.log[-1]["cost"], round(expected_cost, 2))
+        self.assertAlmostEqual(p_big.cash - cash_before_sell, sell_amt - expected_cost, places=4)
+
+    def test_etf_position_rebalance_expand_shrink_and_clear(self):
+        days = trading_days(date(2024, 1, 2), 12)
+        bars = {}
+        for d in days:
+            bars[d.isoformat()] = {
+                "sh.600001": {"open": 10.0, "close": 10.0, "prev_close": 10.0, "tradestatus": "1"},
+                "sh.600002": {"open": 10.0, "close": 10.0, "prev_close": 10.0, "tradestatus": "1"},
+                "sh.600003": {"open": 10.0, "close": 10.0, "prev_close": 10.0, "tradestatus": "1"},
+                "sh.600004": {"open": 10.0, "close": 10.0, "prev_close": 10.0, "tradestatus": "1"},
+            }
+        etf_nav = {d.isoformat(): 1.0 for d in days}
+        evals = [days[0].isoformat(), days[3].isoformat(), days[6].isoformat(), days[9].isoformat()]
+
+        def sel(ev_day, p, closes, nav):
+            # eval 0: 买 2 只股票各 10%（共 20%） -> ETF 应补到约 79%，现金约 1%
+            if ev_day == evals[0]:
+                return [], [("sh.600001", 100_000, "买1"), ("sh.600002", 100_000, "买2")], []
+            # eval 1: 加买 2 只股票各 20%（共 60%） -> 先卖 ETF 腾资金，ETF 降至约 39%，现金约 1%
+            if ev_day == evals[1]:
+                return [], [("sh.600003", 200_000, "买3"), ("sh.600004", 200_000, "买4")], []
+            # eval 2: 卖出 3 只股票（剩 1 只约 10%） -> 释放现金全部买回 ETF 至约 89%，现金约 1%
+            if ev_day == evals[2]:
+                return [("sh.600002", None, "卖2"), ("sh.600003", None, "卖3"), ("sh.600004", None, "卖4")], [], []
+            # eval 3: 股票买满 99.5% -> ETF 应清仓为 0
+            if ev_day == evals[3]:
+                return [], [("sh.600002", 450_000, "重仓2"), ("sh.600003", 450_000, "重仓3")], []
+            return [], [], []
+
+        res = simulate(days, bars, {}, {}, evals, sel, initial_cash=1_000_000.0, etf_nav=etf_nav)
+        p = res["portfolio"]
+        nav_by_day = {r["day"]: r for r in res["nav"]}
+
+        # T+1 after eval 0 (days[1]): stocks ~20%, ETF ~79%, cash ~1%
+        r1 = nav_by_day[days[1].isoformat()]
+        self.assertAlmostEqual(r1["stock_value"] / r1["nav"], 0.20, places=2)
+        self.assertAlmostEqual(r1["etf_value"] / r1["nav"], 0.79, places=2)
+        self.assertAlmostEqual(r1["cash"] / r1["nav"], 0.01, places=2)
+
+        # Non-rebalance day (days[2]): no ETF trades
+        etf_logs_d2 = [x for x in p.log if x["code"] == ETF_CODE and x["day"] == days[2].isoformat()]
+        self.assertEqual(etf_logs_d2, [])
+
+        # T+1 after eval 1 (days[4]): stocks ~60%, ETF ~39%, cash ~1%, only 1 ETF trade on days[4]
+        r4 = nav_by_day[days[4].isoformat()]
+        self.assertAlmostEqual(r4["stock_value"] / r4["nav"], 0.60, places=2)
+        self.assertAlmostEqual(r4["etf_value"] / r4["nav"], 0.39, places=2)
+        self.assertAlmostEqual(r4["cash"] / r4["nav"], 0.01, places=2)
+        etf_logs_d4 = [x for x in p.log if x["code"] == ETF_CODE and x["day"] == days[4].isoformat()]
+        self.assertEqual(len(etf_logs_d4), 1)
+        self.assertEqual(etf_logs_d4[0]["action"], "sell")
+
+        # T+1 after eval 2 (days[7]): stocks ~10%, ETF ~89%, cash ~1%
+        r7 = nav_by_day[days[7].isoformat()]
+        self.assertAlmostEqual(r7["stock_value"] / r7["nav"], 0.10, places=2)
+        self.assertAlmostEqual(r7["etf_value"] / r7["nav"], 0.89, places=2)
+        self.assertAlmostEqual(r7["cash"] / r7["nav"], 0.01, places=2)
+
+        # T+1 after eval 3 (days[10]): stocks ~99%+, ETF cleared to 0
+        r10 = nav_by_day[days[10].isoformat()]
+        self.assertEqual(p.etf_shares, 0)
+        self.assertEqual(r10["etf_value"], 0.0)
+        self.assertGreater(r10["stock_value"] / r10["nav"], 0.98)
 
 
 if __name__ == "__main__":
