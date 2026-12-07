@@ -1,0 +1,15 @@
+[
+  {
+    "period": "2025H2",
+    "available_date": "2026-04-03",
+    "taxonomy": "CAPCO2023",
+    "page": "https://www.capco.org.cn/dataFile/zsxfb/hyfl/hyfljg/d9221cd5eb1448e5956f0e9d84ecba89.js",
+    "source": "https://sp.capco.org.cn:82/file/202604/hangyefenlei/2025xiaban/2025xiabangupiaodaima.pdf",
+    "text_sha256": "b05f9a2a6d1697b910629e244399fbeb8756dfe5e2291f31d0df22d46a3d7ef4",
+    "row_count": 5463,
+    "ambiguous_codes": {},
+    "parsed_rows": 5463,
+    "file": "2025H2-classification.json.gz",
+    "classification_sha256": "9cbddbefc1c732abb6e9873dfc19988550bd0d3515546ff86e2a9b668a8b18ba"
+  }
+]
