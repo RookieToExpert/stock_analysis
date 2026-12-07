@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """用法：python3 model/score.py 002749 600519 ...  数据源：东方财富、腾讯行情，只读。"""
-import json, re, sys, time, urllib.request
+import json, os, re, sys, time, threading, urllib.request
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
-from rules import MANUAL, fiscal_dividends, recent_from_rows, action, blue_chip, grade, metrics, missing_fields, recent_state, score, state_unknown, vetoes, warnings
+from rules import _n, MANUAL, fiscal_dividends, recent_from_rows, action, blue_chip, grade, metrics, missing_fields, recent_state, score, state_unknown, vetoes, warnings
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 HDR = {"User-Agent": "Mozilla/5.0", "Referer": "https://emweb.securities.eastmoney.com/"}
@@ -16,7 +16,8 @@ CF_FIELDS = ("REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "NETPROFIT", "NETCASH_
              "ACCEPT_INVEST_CASH", "ASSIGN_DIVIDEND_PORFIT", "SUBSIDIARY_PAY_DIVIDEND")
 BS_FIELDS = ("REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "TOTAL_ASSETS", "TOTAL_LIABILITIES", "TOTAL_PARENT_EQUITY",
              "MONETARYFUNDS", "TRADE_FINASSET_NOTFVTPL", "SHORT_LOAN", "LONG_LOAN", "BOND_PAYABLE",
-             "NONCURRENT_LIAB_1YEAR", "GOODWILL", "OPINION_TYPE")
+             "NONCURRENT_LIAB_1YEAR", "LEASE_LIAB", "PERPETUAL_BOND", "GOODWILL", "OPINION_TYPE")
+BS_DISPLAY_FIELDS = ("SHARE_CAPITAL", "OTHER_EQUITY_TOOL", "PERPETUAL_BOND_PAYBALE")
 
 
 class SchemaError(ValueError):
@@ -35,9 +36,37 @@ def pick(row, fields):
     return {k: row.get(k) for k in fields}
 
 
+class RequestBudgetExceeded(RuntimeError):
+    pass
+
+
+_REQUEST_LOCK = threading.Lock()
+_REQUEST_COUNT = 0
+_LAST_REQUEST = None
+
+
+def request_slot():
+    """可选的请求预算：只有设置 SCORE_REQUEST_BUDGET=N 时才串行限速（0.5 秒）并在 N 次后停止。
+
+    默认不限，全市场实盘运行不受影响（codex 试跑时用这个开关自我约束）。
+    """
+    global _REQUEST_COUNT, _LAST_REQUEST
+    budget = int(os.environ.get("SCORE_REQUEST_BUDGET") or 0)
+    if budget <= 0:
+        return
+    with _REQUEST_LOCK:
+        if _REQUEST_COUNT >= budget:
+            raise RequestBudgetExceeded(f"单次运行请求数已达 {budget}，停止；请用户另行运行")
+        if _LAST_REQUEST is not None:
+            time.sleep(max(0, 0.5 - (time.monotonic() - _LAST_REQUEST)))
+        _REQUEST_COUNT += 1
+        _LAST_REQUEST = time.monotonic()
+
+
 def get(url, waits=(1, 2, 3, 4)):
     # CDN 偶有不通的节点，短超时重试比长时间等待更快
     for i in range(len(waits) + 1):
+        request_slot()
         try:
             req = urllib.request.Request(url, headers=HDR)
             return json.load(OPENER.open(req, timeout=8))
@@ -65,6 +94,31 @@ def dividend_rows(code):
     rows = (d.get("result") or {}).get("data") or []
     check_schema(rows, DIV_FIELDS, "分红")
     return [pick(r, DIV_FIELDS) for r in rows]
+
+
+def balance_metrics(b):
+    """新增字段不存在与已存在但为空严格区分，前者是接口变化。"""
+    if b:
+        check_schema([b], BS_FIELDS, "资产负债表")
+    z = lambda k: (b.get(k) or 0) if b else None
+    return {"equity": b.get("TOTAL_PARENT_EQUITY"), "assets": b.get("TOTAL_ASSETS"),
+            "liab": b.get("TOTAL_LIABILITIES"),
+            "cash": ((b.get("MONETARYFUNDS") or 0) + (b.get("TRADE_FINASSET_NOTFVTPL") or 0))
+                    if b.get("MONETARYFUNDS") is not None else None,
+            "debt": sum(z(k) for k in ("SHORT_LOAN", "LONG_LOAN", "BOND_PAYABLE",
+                                      "NONCURRENT_LIAB_1YEAR", "LEASE_LIAB", "PERPETUAL_BOND")) if b else None,
+            "goodwill": z("GOODWILL")}
+
+
+def share_growth_5y(balance):
+    """最近已披露财年末 / 严格五年前财年末；不把五个财年间的四年跨度叫五年。"""
+    by = {r["REPORT_DATE"][:4]: r for r in balance if r["REPORT_DATE"][5:10] == "12-31"}
+    if not by:
+        return None
+    latest = max(by)
+    old = by.get(str(int(latest) - 5)) or {}
+    a, b = _n(by[latest].get("SHARE_CAPITAL")), _n(old.get("SHARE_CAPITAL"))
+    return (a / b - 1) * 100 if a is not None and b is not None and b > 0 else None
 
 
 def fetch(code, quote=None):
@@ -95,21 +149,16 @@ def fetch(code, quote=None):
                          for k, v in (("paid", "paid"), ("paid_status", "status"))}})
     ttm, kf_yoy, gm_delta, kf_events = recent_from_rows(main)
     b = bal[0] if bal else {}
-    # 报表行存在时，借款和商誉的空值表示未列示；报表整行缺失时保持未知
-    z = lambda k: (b.get(k) or 0) if b else None
-    bs = {"equity": b.get("TOTAL_PARENT_EQUITY"), "assets": b.get("TOTAL_ASSETS"), "liab": b.get("TOTAL_LIABILITIES"),
-          "cash": ((b.get("MONETARYFUNDS") or 0) + (b.get("TRADE_FINASSET_NOTFVTPL") or 0)) if b.get("MONETARYFUNDS") is not None else None,
-          "debt": sum(z(k) for k in ("SHORT_LOAN", "LONG_LOAN", "BOND_PAYABLE", "NONCURRENT_LIAB_1YEAR")) if b else None,
-          "goodwill": z("GOODWILL")}
+    bs = balance_metrics(b)
     # 批量筛选时由全市场列表传入 quote，避免逐只请求行情接口
     q = quote or get(f"https://push2.eastmoney.com/api/qt/stock/get?secid={1 if sh else 0}.{code}"
                      "&fields=f43,f58,f116,f127")["data"]
     return {"code": code, "name": q.get("f58"), "industry": q.get("f127"), "price": q["f43"] / 100,
-            "mv": q.get("f116"), "ttm_np": ttm, "kf_yoy": kf_yoy, "kf_events": kf_events, "gm_delta": gm_delta, "bs": bs, "years": years,
+            "mv": q.get("f116"), "share_growth_5y": share_growth_5y(bal), "ttm_np": ttm, "kf_yoy": kf_yoy, "kf_events": kf_events, "gm_delta": gm_delta, "bs": bs, "years": years,
             **dict(zip(("high36", "vol", "closes"), price_stats(code, div_rows))),
             "source": {"main": [pick(r, MAIN_FIELDS) for r in main[:24]],
-                       "cash_flow": [pick(r, CF_FIELDS) for r in cf if r["REPORT_DATE"][5:10] == "12-31"][:7],
-                       "balance": [pick(r, BS_FIELDS) for r in bal[:1]], "dividends": div_rows}}
+                       "cash_flow": [pick(r, CF_FIELDS) for r in cf],
+                       "balance": [pick(r, BS_FIELDS + BS_DISPLAY_FIELDS) for r in bal], "dividends": div_rows}}
 
 
 KLINE_WAITS = (2, 4, 8, 16, 30)
@@ -200,6 +249,8 @@ def evaluate(d):
     st, w, unk = recent_state(m), warnings(m), state_unknown(m)
     g = grade(s["总分"], v, miss)
     return {"code": d["code"], "name": d["name"], "industry": d["industry"], "price": d["price"], "mv": d["mv"], **s,
+            "share_growth_5y": m["share_growth_5y"],
+            "cycle_peak": m["cycle_peak"], "cycle_peak_reasons": m["cycle_peak_reasons"], "cycle_peak_missing": m["cycle_peak_missing"],
             "等级": g, "数据状态": "待核查" if miss else "完整", "动作": action(g, st, w, unk), "蓝筹条件": blue_chip(d["mv"], m), "排雷": v, "缺数据": miss,
             "近期状态": st, "状态未知": unk, "人工警示": w, "人工核查": {k: "未查" for k in MANUAL}, "metrics": m}
 
@@ -209,6 +260,9 @@ def main(codes):
     for c in codes:
         try:
             out.append(evaluate(fetch(c)))
+        except RequestBudgetExceeded as e:
+            out.append({"code": c, "error": str(e)})
+            break
         except Exception as e:
             out.append({"code": c, "error": repr(e)})
         time.sleep(0.5)
