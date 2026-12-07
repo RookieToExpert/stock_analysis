@@ -1,11 +1,14 @@
+import csv
 import json
 import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
+import backtest as bt
 from backtest import (
     LOT,
+    SLIPPAGE,
     Portfolio,
     at_limit,
     average_ranks,
@@ -18,6 +21,8 @@ from backtest import (
     make_selector,
     must_sell,
     past_1y_div_yield,
+    pit_price_stats,
+    precompute_market,
     pregate_allows_backtest,
     simulate,
     stamp_rate,
@@ -378,6 +383,249 @@ class EngineSimulationTests(unittest.TestCase):
         self.assertAlmostEqual(m["total_return"], 0.10)
         self.assertAlmostEqual(m["max_drawdown"], 110.0 / 120.0 - 1)
         self.assertIn("H00300", m["excess_cagr"])
+
+    def test_split_float_precision_and_duplicate_ex_events(self):
+        p = Portfolio(100000)
+        p.buy(D, "600000", 1100, bar())
+        p.split(date(2024, 5, 1), "600000", 1.15)
+        self.assertEqual(p.shares("600000"), 115)
+
+        dup_rows = [
+            {"dividPlanAnnounceDate": "2021-04-10", "dividPlanDate": "", "dividOperateDate": "2021-06-28",
+             "dividCashPsBeforeTax": "", "dividStocksPs": "0.2", "dividReserveToStockPs": "0.2"},
+            {"dividPlanAnnounceDate": "2021-04-10", "dividPlanDate": "2021-06-20", "dividOperateDate": "2021-06-28",
+             "dividCashPsBeforeTax": "0.161", "dividStocksPs": "0.2", "dividReserveToStockPs": "0.2"},
+        ]
+        evs = ex_events(dup_rows)
+        self.assertEqual(len(evs), 1)
+        self.assertAlmostEqual(evs[0][1], 0.161)
+        self.assertAlmostEqual(evs[0][2], 1.4)
+        snap = {
+            "fin": {"profit": [{"statDate": "2021-03-31", "pubDate": "2021-04-28", "totalShare": "1000000"}]},
+            "dividend": dup_rows,
+        }
+        self.assertAlmostEqual(past_1y_div_yield(snap, "2021-09-01", 10_000_000.0), 0.161 * 1_000_000 / 10_000_000.0 * 100)
+
+    def test_pit_price_stats_no_baseline_jump(self):
+        daily = []
+        for m in range(1, 20):
+            y = 2016 + (m - 1) // 12
+            mo = ((m - 1) % 12) + 1
+            dt = f"{y}-{mo:02d}-15"
+            px = 2.60 if dt < "2017-06-08" else 2.00
+            daily.append({"date": dt, "open": str(px), "high": str(px), "close": str(px), "preclose": str(px)})
+        d = {
+            "daily": daily,
+            "adjust": [{"dividOperateDate": "2017-06-08", "backAdjustFactor": "4.269642"}],
+            "dividend": [{"dividPlanAnnounceDate": "2017-04-20", "dividPlanDate": "2017-06-01",
+                          "dividOperateDate": "2017-06-08", "dividReserveToStockPs": "0.3"}],
+        }
+        _, vol, dd = pit_price_stats(d, "2018-01-02")
+        self.assertIsNotNone(vol)
+        self.assertLess(vol, 5.0)
+        self.assertLess(dd, 5.0)
+
+    def test_grade_with_pass_score_80_demotes_78(self):
+        self.assertEqual(bt.grade_with_pass(78.05, [], [], pass_score=75), "合格")
+        self.assertEqual(bt.grade_with_pass(78.05, [], [], pass_score=80), "观察")
+        self.assertEqual(bt.grade_with_pass(71.0, [], [], pass_score=70), "合格")
+        self.assertEqual(bt.grade_with_pass(55.0, [], [], pass_score=70), "放弃")
+
+
+class EndToEndRunnerTests(unittest.TestCase):
+    def _build_synthetic_env(self, root: Path):
+        pit_dir = root / "pit"
+        res_dir = root / "results"
+        out_dir = res_dir / "backtest-v11-test"
+        cache_dir = root / "csindex"
+        hist_dir = root / "hist"
+        pit_dir.mkdir(parents=True)
+        res_dir.mkdir(parents=True)
+        cache_dir.mkdir(parents=True)
+        hist_dir.mkdir(parents=True)
+
+        # Build calendar across dev (2017-05-02 .. 2021-12-31) and oos (2022-01-01 .. 2023-09-15)
+        eval_days = ["2017-05-02", "2017-09-01", "2021-05-06", "2022-05-05", "2022-09-01", "2023-05-04"]
+        cal_dates = set(eval_days)
+        # Add monthly dates + T+1/T+2 after every eval day + dividend ex-date + delist date + end
+        for y in range(2016, 2024):
+            for mo in range(1, 13):
+                for dom in (1, 10, 20):
+                    dt = date(y, mo, dom)
+                    while dt.weekday() >= 5:
+                        dt += timedelta(days=1)
+                    if date(2016, 1, 4) <= dt <= date(2023, 9, 15):
+                        cal_dates.add(dt.isoformat())
+        for ed in eval_days:
+            d0 = date.fromisoformat(ed)
+            for k in range(1, 4):
+                dk = d0 + timedelta(days=k)
+                while dk.weekday() >= 5:
+                    dk += timedelta(days=1)
+                cal_dates.add(dk.isoformat())
+        for special in ("2016-01-04", "2017-05-03", "2017-05-04", "2017-06-15", "2017-09-04",
+                        "2021-12-31", "2022-01-04", "2022-06-15", "2023-08-29", "2023-09-15"):
+            cal_dates.add(special)
+        cal = sorted(d for d in cal_dates if "2017-05-02" <= d <= "2023-09-15")
+        all_bars_dates = sorted(cal_dates)
+
+        def write_stock(code, np_val, cash_div, mv_px, out_dt="", drop_last=False,
+                        lookahead_trap=False, tplus1_open=None, suspend_day=None,
+                        special_split_day=None, ind_name="C27医药制造业", roe="0.20"):
+            profit, dupont, cash, bal, divs, daily = [], [], [], [], [], []
+            for y in range(2011, 2024):
+                stat, pub = f"{y}-12-31", f"{y + 1}-03-20"
+                profit.append({"statDate": stat, "pubDate": pub, "netProfit": str(np_val), "totalShare": "1000000000",
+                               "gpMargin": "0.50", "roeAvg": roe, "MBRevenue": "12000000000"})
+                dupont.append({"statDate": stat, "pubDate": pub, "dupontPnitoni": "1.0"})
+                cash.append({"statDate": stat, "pubDate": pub, "CFOToNP": "1.2", "CFOToOR": "0.25"})
+                bal.append({"statDate": stat, "pubDate": pub, "liabilityToAsset": "0.25"})
+                if cash_div > 0:
+                    divs.append({"dividPlanAnnounceDate": f"{y + 1}-04-01",
+                                 "dividPlanDate": f"{y + 1}-06-10",
+                                 "dividOperateDate": f"{y + 1}-06-15",
+                                 "dividCashPsBeforeTax": str(cash_div),
+                                 "dividStocksPs": "0.2" if (special_split_day and y == 2021) else "0.0"})
+            if lookahead_trap:
+                # 2016Q1 announced cleanly before 2017-05-02; 2017Q1 loss announced ON 2017-05-02 (NOT strictly < 2017-05-02)
+                # Must NOT affect 2017-05-02 signal, MUST trigger TTM loss veto sell on 2017-09-01.
+                profit.append({"statDate": "2016-03-31", "pubDate": "2016-04-20", "netProfit": str(np_val * 0.25),
+                               "totalShare": "1000000000", "gpMargin": "0.50", "roeAvg": roe, "MBRevenue": "3000000000"})
+                dupont.append({"statDate": "2016-03-31", "pubDate": "2016-04-20", "dupontPnitoni": "1.0"})
+                profit.append({"statDate": "2017-03-31", "pubDate": "2017-05-02", "netProfit": "-9000000000",
+                               "totalShare": "1000000000", "gpMargin": "0.50", "roeAvg": "-0.50", "MBRevenue": "1000000000"})
+                dupont.append({"statDate": "2017-03-31", "pubDate": "2017-05-02", "dupontPnitoni": "1.0"})
+
+            for dt in all_bars_dates:
+                if out_dt and dt >= out_dt:
+                    continue
+                px = mv_px * (1.8 if drop_last and dt < "2017-04-01" else 1.0)
+                op = tplus1_open if (tplus1_open and dt == "2017-05-03") else px
+                ts = "0" if (suspend_day and dt == suspend_day) else "1"
+                daily.append({"date": dt, "open": str(op), "high": str(px), "low": str(px),
+                              "close": str(px), "preclose": str(px), "tradestatus": ts, "isST": "0"})
+            obj = {"code": code, "basic": [{"code_name": code, "ipoDate": "2005-01-01", "outDate": out_dt}],
+                   "fin": {"profit": profit, "dupont": dupont, "cash": cash, "balance": bal},
+                   "dividend": divs, "daily": daily, "adjust": []}
+            (pit_dir / f"{code}.json").write_text(json.dumps(obj))
+            return ind_name
+
+        specs = [
+            ("sh.600101", 30e8, 1.2, 30.0, {"lookahead_trap": True, "ind_name": "C27医药制造业"}),
+            ("sz.000202", 28e8, 1.1, 24.0, {"tplus1_open": 25.5, "ind_name": "C39计算机", "special_split_day": True}),
+            ("sh.600303", 26e8, 1.0, 26.0, {"suspend_day": "2017-05-03", "ind_name": "C26化学原料"}),
+            ("sz.000404", 24e8, 0.9, 25.0, {"drop_last": True, "ind_name": "B06煤炭"}),
+            ("sh.600505", 22e8, 0.8, 22.0, {"ind_name": "C35专用设备", "roe": "0.14"}),
+            ("sh.600606", 20e8, 0.7, 21.0, {"out_dt": "2022-06-15", "ind_name": "C34通用设备"}),
+            ("sz.000707", 5e8, 0.1, 10.0, {"ind_name": "C36汽车"}),
+        ]
+        ind_map = {}
+        for c, npv, divv, px, kw in specs:
+            ind_name = write_stock(c, npv, divv, px, **kw)
+            ind_map[c] = {"code": c, "industry": ind_name}
+        (pit_dir / "industry.json").write_text(json.dumps(ind_map))
+
+        uni = {d: [s[0] for s in specs if not (d >= "2022-06-15" and s[0] == "sh.600606")] for d in eval_days}
+        (pit_dir / "universe.json").write_text(json.dumps(uni))
+
+        # Benchmark cache (CSI format)
+        for bcode, base in (("H00300", 4000.0), ("H00922", 6000.0)):
+            rows = [{"indexCode": bcode, "tradeDate": d.replace("-", ""), "close": round(base + i * 2.0, 2)}
+                    for i, d in enumerate(cal)]
+            (cache_dir / f"{bcode}-{cal[0].replace('-', '')}-{cal[-1].replace('-', '')}.json").write_text(
+                json.dumps({"data": rows})
+            )
+
+        # Pregate dir with waived items matching docs/PREGATE_WAIVERS.json + 1 TODO ST
+        pg = res_dir / "pregate-2026-12-07"
+        pg.mkdir(parents=True)
+        (pg / "gates.json").write_text(json.dumps({
+            "gates": {"财报分红": "未通过", "ST": "通过", "覆盖率": "通过", "基准": "通过"}
+        }))
+        (pg / "annual.csv").write_text(
+            "code,year,pub_check,profit_check,dividend_check\n"
+            "sz.002013,2019,通过,通过,未通过\n"
+            "sh.688560,2022,通过,通过,未通过\n"
+        )
+        (pg / "st.csv").write_text("code,id,check\nsh.600515,1209878698,待人工\n")
+        (pg / "coverage.json").write_text(json.dumps([{"day": d, "insufficient_pct": 1.0, "gate": "通过"} for d in eval_days]))
+        return pit_dir, res_dir, out_dir, cache_dir, hist_dir
+
+    def test_precompute_matches_legacy_selector_and_e2e_zero_lookahead(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pit_dir, res_dir, out_dir, cache_dir, hist_dir = self._build_synthetic_env(Path(tmp))
+
+            # 1. Verify precomputed selector matches legacy make_selector identically
+            uni = json.loads((pit_dir / "universe.json").read_text())
+            snaps = {c: json.loads((pit_dir / f"{c}.json").read_text()) for c in uni["2017-05-02"]}
+            res_ind = bt.load_industry_resolver(pit_dir, hist_dir)
+            ds = precompute_market(pit_dir, res_ind, progress=False)
+            for strat in ("A", "B", "C", "D", "E_div50", "F_div_roe"):
+                s_leg = make_selector(strat, snaps, uni, res_ind, pass_score=75)
+                s_pre = make_selector(strat, None, uni, res_ind, pass_score=75, precomputed=ds["precomputed"])
+                p1, p2 = Portfolio(1_000_000), Portfolio(1_000_000)
+                self.assertEqual(s_leg("2017-05-02", p1, {}, 1_000_000), s_pre("2017-05-02", p2, {}, 1_000_000))
+
+            # 2. Run backtest & sensitivity via CLI entrypoints
+            rc1 = bt.main(["run", "--pit-root", str(pit_dir), "--results", str(res_dir),
+                           "--out", str(out_dir), "--bench-cache", str(cache_dir),
+                           "--hist-cache", str(hist_dir), "--quiet"])
+            self.assertEqual(rc1, 0)
+            rc2 = bt.main(["sensitivity", "--pit-root", str(pit_dir), "--results", str(res_dir),
+                           "--out", str(out_dir), "--bench-cache", str(cache_dir),
+                           "--hist-cache", str(hist_dir), "--quiet"])
+            self.assertEqual(rc2, 0)
+
+            for fn in ("signals.csv", "holdings.csv", "orders.csv", "dividends.csv",
+                       "nav.csv", "metrics.json", "README.md", "sensitivity.csv"):
+                self.assertTrue((out_dir / fn).exists(), fn)
+                self.assertGreater((out_dir / fn).stat().st_size, 0, fn)
+
+            # 3. README starts with verbatim pregate message and contains split Dev/OOS + sensitivity + V1_1 caveats
+            _, expected_gate_msg = pregate_allows_backtest(res_dir)
+            readme = (out_dir / "README.md").read_text()
+            self.assertIn(expected_gate_msg, readme[:600])
+            self.assertIn("开发期表现", readme)
+            self.assertIn("样本外表现", readme)
+            self.assertIn("开发期敏感度分析", readme)
+            self.assertIn("人工事件复核没有被回测", readme)
+
+            # 4. Zero look-ahead assertions on signals & orders
+            with (out_dir / "signals.csv").open(encoding="utf-8-sig") as f:
+                sigs = list(csv.DictReader(f))
+            # sh.600101 pubDate == "2017-05-02" must NOT exclude it on 2017-05-02
+            self.assertTrue(any(r["strategy"] == "A" and r["eval_day"] == "2017-05-02" and r["code"] == "sh.600101" for r in sigs))
+            # After 2017-09-01 (when 2017-05-02 loss IS known), sh.600101 must NOT be selected in A
+            self.assertFalse(any(r["strategy"] == "A" and r["eval_day"] == "2017-09-01" and r["code"] == "sh.600101" for r in sigs))
+
+            with (out_dir / "orders.csv").open(encoding="utf-8-sig") as f:
+                orders = list(csv.DictReader(f))
+            for o in orders:
+                if o["action"] in ("buy", "sell") and o["eval_day"]:
+                    self.assertGreater(o["day"], o["eval_day"])
+            # sh.600101 veto sell executes AFTER 2017-09-01 (on 2017-09-04)
+            sells_101 = [o for o in orders if o["strategy"] == "A" and o["code"] == "sh.600101"
+                         and o["action"] == "sell" and o["eval_day"] == "2017-09-01"]
+            self.assertEqual(len(sells_101), 1)
+            self.assertEqual(sells_101[0]["day"], "2017-09-04")
+            self.assertEqual(sells_101[0]["reason"], "规则卖出")
+            # sz.000202 executed on 2017-05-03 at T+1 open 25.5 * (1 + SLIPPAGE), NOT eval close 24.0
+            buys_202 = [o for o in orders if o["strategy"] == "A" and o["code"] == "sz.000202"
+                        and o["eval_day"] == "2017-05-02" and o["status"] == "成交"]
+            self.assertEqual(len(buys_202), 1)
+            self.assertEqual(buys_202[0]["day"], "2017-05-03")
+            self.assertAlmostEqual(float(buys_202[0]["price"]), round(25.5 * (1 + SLIPPAGE), 4))
+            # sh.600303 suspended on 2017-05-03, executes on 2017-05-04
+            buys_303 = [o for o in orders if o["strategy"] == "A" and o["code"] == "sh.600303" and o["eval_day"] == "2017-05-02"]
+            self.assertEqual([o["status"] for o in buys_303], ["停牌", "成交"])
+            self.assertEqual([o["day"] for o in buys_303], ["2017-05-03", "2017-05-04"])
+
+            # 5. Check sensitivity baseline equals Strategy A Dev metrics
+            metrics = json.loads((out_dir / "metrics.json").read_text())
+            with (out_dir / "sensitivity.csv").open(encoding="utf-8-sig") as f:
+                sens = {r["scenario"]: r for r in csv.DictReader(f)}
+            self.assertEqual(set(sens), {"baseline", "score_70", "score_80", "top_10", "top_40"})
+            self.assertAlmostEqual(float(sens["baseline"]["cagr"]), metrics["strategies"]["A"]["dev"]["cagr"], places=6)
 
 
 if __name__ == "__main__":
