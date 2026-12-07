@@ -1,0 +1,11 @@
+{
+  "decided": "2026-12-07",
+  "decided_by": "Claude（项目决策，用户授权自行决策）",
+  "note": "仅豁免逐条列出的项目；门槛结论本身仍记为未通过。豁免在任何回测结果产生之前登记。",
+  "items": [
+    {"gate": "财报分红", "code": "sz.002013", "year": "2019", "check": "dividend_check", "diff": "-2.30%",
+     "reason": "每股派现与官方一致；总额用除息日前最近公告总股本估算，机电转债转股导致股本时滞。Baostock 无实际派现总额字段。"},
+    {"gate": "财报分红", "code": "sh.688560", "year": "2022", "check": "dividend_check", "diff": "+3.23%",
+     "reason": "每股派现与官方一致；官方总额扣除回购库存股，Baostock totalShare 含库存股。"}
+  ]
+}

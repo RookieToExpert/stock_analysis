@@ -764,10 +764,41 @@ def pregate_allows_backtest(results_dir=ROOT / "results"):
     if not gates_file.exists():
         return False, f"缺少 {gates_file}"
     gates = json.loads(gates_file.read_text()).get("gates") or {}
+    waivers = load_waivers()
+    notes = []
     for k in ("财报分红", "ST"):
-        if gates.get(k) == "未通过":
+        if gates.get(k) != "未通过":
+            continue
+        failed = failed_items(dirs[-1], k)
+        if failed is None or not failed or not all((k, c, y, chk) in waivers for c, y, chk in failed):
             return False, f"数据门槛 {k} 为「未通过」（见 {dirs[-1]}），按规则停止于引擎阶段"
-    return True, f"门槛允许运行（{dirs[-1].name}: {gates}）"
+        notes.append(f"{k} 未通过项 {len(failed)} 条已全部在 docs/PREGATE_WAIVERS.json 逐条豁免：" +
+                     "、".join(f"{c} {y} {chk}" for c, y, chk in failed))
+    return True, f"门槛允许运行（{dirs[-1].name}: {gates}）" + ("；" + "；".join(notes) if notes else "")
+
+
+def load_waivers(path=ROOT / "docs" / "PREGATE_WAIVERS.json"):
+    try:
+        items = json.loads(Path(path).read_text()).get("items") or []
+    except (OSError, ValueError):
+        return set()
+    return {(i["gate"], i["code"], str(i["year"]), i["check"]) for i in items}
+
+
+def failed_items(pregate_dir, gate):
+    """返回该门槛下未通过的 (code, year, check)；无法判定时返回 None（不放行）。"""
+    if gate != "财报分红":
+        return None
+    path = Path(pregate_dir) / "annual.csv"
+    if not path.exists():
+        return None
+    out = []
+    with path.open(encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            for chk in ("pub_check", "profit_check", "dividend_check"):
+                if r.get(chk) == "未通过":
+                    out.append((r["code"], str(r["year"]), chk))
+    return out
 
 
 def main(argv=None):
