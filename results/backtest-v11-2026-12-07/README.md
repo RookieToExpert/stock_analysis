@@ -1,3 +1,4 @@
+> 可读交易记录：[主策略 A 交易记录（A_交易记录.md）](./A_交易记录.md) ｜ [全部策略交易明细与调仓表（readable/）](./readable/)
 # v1.1 时点版策略回测报告
 
 门槛允许运行（pregate-2026-12-07: {'财报分红': '未通过', 'ST': '通过', '覆盖率': '通过', '基准': '通过'}）；财报分红 未通过项 2 条已全部在 docs/PREGATE_WAIVERS.json 逐条豁免：sz.002013 2019 dividend_check、sh.688560 2022 dividend_check
