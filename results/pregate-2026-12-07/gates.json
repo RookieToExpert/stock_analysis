@@ -1,0 +1,20 @@
+{
+  "gates": {
+    "财报分红": "未通过",
+    "ST": "通过",
+    "覆盖率": "通过",
+    "基准": "通过"
+  },
+  "benchmarks": {
+    "H00300": {
+      "code": "H00300",
+      "gate": "通过",
+      "url": "https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=H00300&startDate=20170502&endDate=20261105"
+    },
+    "H00922": {
+      "code": "H00922",
+      "gate": "通过",
+      "url": "https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=H00922&startDate=20170502&endDate=20261105"
+    }
+  }
+}
