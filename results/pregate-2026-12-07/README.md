@@ -4,7 +4,7 @@
 
 |门槛|结论|依据|
 |---|---|---|
-|财报与分红|未通过|60 项中通过 57、未通过 3、待人工 0，见 annual.csv|
+|财报与分红|未通过|60 项中通过 58、未通过 2、待人工 0，见 annual.csv|
 |ST|通过|30 项中一致 29、不一致 0，其余待人工，见 st.csv|
 |覆盖率|通过|20 个评价日中 20 个不超过 5%，详见 coverage.json|
 |基准|通过|{'H00300': {'code': 'H00300', 'gate': '通过', 'url': 'https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=H00300&startDate=20170502&endDate=20261105'}, 'H00922': {'code': 'H00922', 'gate': '通过', 'url': 'https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=H00922&startDate=20170502&endDate=20261105'}}，逐交易日收盘点位见 benchmarks.csv|
@@ -12,7 +12,6 @@
 ## 未通过明细
 
 - sz.002013 2019 年 分红：快照 `216519995.51999998` vs 官方 `221616561.6`
-- sz.301052 2021 年 分红：快照 `5673143.385` vs 官方 `7564193.39`
 - sh.688560 2022 年 分红：快照 `36234345.24` vs 官方 `35101137.96`
 
 ## 待人工清单

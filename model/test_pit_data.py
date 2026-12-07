@@ -49,6 +49,11 @@ class AsOf(unittest.TestCase):
         self.assertEqual([r["paid"] for r in again], [r["paid"] for r in once])
         self.assertTrue(any(r["paid"] for r in once))
 
+    def test_share_same_pubdate_takes_latest_stat(self):
+        profit = {"2021-03-31": {"pubDate": "2022-04-28", "statDate": "2021-03-31", "totalShare": "54"},
+                  "2022-03-31": {"pubDate": "2022-04-28", "statDate": "2022-03-31", "totalShare": "72"}}
+        self.assertEqual(P.share_before(profit, "2022-05-10"), 72)
+
     def test_price_strictly_before_day(self):
         d = company(daily=[{"date": "2017-04-28", "close": "20", "isST": "0"}, {"date": "2017-05-02", "close": "99", "isST": "1"}])
         x = P.asof(d, "2017-05-02")

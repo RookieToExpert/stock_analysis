@@ -43,12 +43,13 @@ def known(rows, day):
 
 
 def share_before(profit, day):
-    """评价日前最近一次公告的 totalShare。"""
+    """评价日前最近一次公告的 totalShare；同一天公告多份时取报告期最新的。"""
     best = None
     for r in profit.values():
         s = num(r.get("totalShare"))
-        if s and (best is None or r["pubDate"] > best[0]):
-            best = (r["pubDate"], s)
+        k = (r["pubDate"], r.get("statDate") or "")
+        if s and (best is None or k > best[0]):
+            best = (k, s)
     return best[1] if best else None
 
 
