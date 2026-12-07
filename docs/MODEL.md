@@ -126,6 +126,18 @@
 - 逻辑失效、出现诚信问题，或者有明显更好的标的时才卖。
 - 每半年和沪深 300 全收益、中证红利全收益比较一次。
 
+## 怎么用 v0.4 调仓
+
+v0.4 在不改动选股和卖出规则的前提下，把「选不满 20 只股票时闲置的现金」自动配置到中证红利 ETF（保留 1% 现金应付费用），详见 [v0.4 策略规格](STRATEGY_SPEC_V0_4.md)。每半年（5 月、9 月财报披露后）按以下三步生成实盘调仓建议（只生成清单、不自动下单）：
+
+1. **准备最新筛选结果与持仓文件**：先用 `screen.py` / `report.py` 生成当期结果目录（如 `results/2026-11-05-v0.3.2/`）；复制 `portfolio/holdings.example.json` 为 `portfolio/holdings.json`，填入当前持股（`code`、`name`、`shares`、`cost`、`buy_date`）、红利 ETF 份额与参考价（`etf_shares`、`etf_price`）以及账户现金（`cash`）。空仓首次建仓可直接把 `holdings` 留空，命令行传 `--capital 总资金`。
+2. **生成调仓清单**：运行
+   ```bash
+   python3 model/rebalance.py --holdings portfolio/holdings.json
+   ```
+   （首次空仓示例：`python3 model/rebalance.py --holdings portfolio/holdings.json --capital 500000 --etf-price 1.50`）。脚本只读本地结果，不联网，输出 `results/rebalance-<日期>.md`，写明要买/卖/持有哪些股票（按 100 股取整）、红利 ETF 需买/卖多少份（按 100 份取整）以及调仓后的股票/ETF/现金占比。
+3. **逐项人工复核后手动下单**：对照清单末尾的「执行前人工确认清单」逐条核查周期高点警示、近期事件复核、人工排雷与当日停牌/涨跌停情况，确认无误后再在券商软件手动委托（若需先卖 ETF 腾出资金，按提示先卖 ETF 再买股票），成交后把最新仓位写回 `portfolio/holdings.json`。
+
 ## 方法依据
 
 - 质量和估值：Piotroski（2000）、Novy-Marx（2013）、AQR Quality Minus Junk
