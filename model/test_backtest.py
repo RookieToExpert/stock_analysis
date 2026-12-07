@@ -556,6 +556,35 @@ class EndToEndRunnerTests(unittest.TestCase):
         (pg / "coverage.json").write_text(json.dumps([{"day": d, "insufficient_pct": 1.0, "gate": "通过"} for d in eval_days]))
         return pit_dir, res_dir, out_dir, cache_dir, hist_dir
 
+    def test_g_matches_a_stock_selection_and_shares_with_etf_fill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pit_dir, res_dir, _, cache_dir, hist_dir = self._build_synthetic_env(Path(tmp))
+            resolve_ind = bt.load_industry_resolver(pit_dir, hist_dir)
+            data = precompute_market(pit_dir, resolve_ind, progress=False)
+            # 覆盖首轮调仓及停牌后的顺延成交。
+            calendar = data["calendar"][:4]
+            eval_days = data["eval_days"][:1]
+            levels, _ = bt.load_benchmarks(calendar, cache_dir=cache_dir, results_dir=res_dir)
+            etf_nav = build_etf_nav(levels["H00922"], calendar)
+            results = {}
+            for strategy, nav in (("A", None), ("G", etf_nav)):
+                selector = make_selector(strategy, None, data["universe"], resolve_ind,
+                                         precomputed=data["precomputed"], etf_nav=nav)
+                results[strategy] = simulate(calendar, data["bars_by_day"], data["ex_by_code"],
+                                             data["out_dates"], eval_days, selector, etf_nav=nav)
+
+        a, g = results["A"], results["G"]
+        selected_a = [row["code"] for row in a["signals"] if row["selected"]]
+        selected_g = [row["code"] for row in g["signals"] if row["selected"]]
+        self.assertTrue(selected_a)
+        self.assertEqual(selected_g, selected_a)
+        stock_a = {code: a["portfolio"].shares(code) for code in a["portfolio"].lots}
+        stock_g = {code: g["portfolio"].shares(code) for code in g["portfolio"].lots}
+        self.assertTrue(stock_a)
+        self.assertEqual(stock_g, stock_a)
+        self.assertEqual(a["portfolio"].etf_shares, 0)
+        self.assertGreater(g["portfolio"].etf_shares, 0)
+
     def test_precompute_matches_legacy_selector_and_e2e_zero_lookahead(self):
         with tempfile.TemporaryDirectory() as tmp:
             pit_dir, res_dir, out_dir, cache_dir, hist_dir = self._build_synthetic_env(Path(tmp))

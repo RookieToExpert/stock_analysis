@@ -1,30 +1,90 @@
 #!/usr/bin/env python3
-"""全 A 筛选：python3 model/screen.py [--limit N] [--out 目录]。逐只写入输入快照和结果，可断点续跑。"""
-import json, sys, threading, time
+"""全 A 筛选：python3 model/screen.py [--limit N] [--out 目录] [--page-sleep 秒]。
+
+股票列表逐页保存，可断点续跑。--page-sleep 默认 1.5 秒，另加 0～0.5 秒抖动。
+设置 STOCK_PROXY（如 http://127.0.0.1:7890）可切换 HTTP 和 HTTPS 出口，默认直连。
+"""
+import json, random, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from rules import FINANCIAL
-from score import evaluate, fetch, get
+from score import RequestBudgetExceeded, evaluate, fetch, get
 
 FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"  # 沪深主板、创业板、科创板，不含北交所
+PAGE_SLEEP = 1.5
+PAGE_RETRIES = (5, 15, 45, 120)
 OUT = Path(__file__).parent.parent / "results" / f"{date.today().isoformat()}-v0.3"
 if "--out" in sys.argv:
     OUT = Path(sys.argv[sys.argv.index("--out") + 1])
 
 
-def universe():
-    items, page = [], 1
-    while True:
-        d = get(f"https://push2.eastmoney.com/api/qt/clist/get?pn={page}&pz=100&po=0&np=1&fltt=2&fid=f12"
-                f"&fs={FS}&fields=f12,f14,f2,f20,f100,f26")["data"]
-        diff = d.get("diff") or []
-        items += diff
-        if not diff or len(items) >= d["total"]:
-            return list({x["f12"]: x for x in items}.values()), d["total"]
-        page += 1
-        time.sleep(0.2)
+def fetch_universe_page(page, received):
+    url = (f"https://push2.eastmoney.com/api/qt/clist/get?pn={page}&pz=100&po=0&np=1&fltt=2&fid=f12"
+           f"&fs={FS}&fields=f12,f14,f2,f20,f100,f26")
+    for delay in (*PAGE_RETRIES, None):
+        try:
+            data = get(url, waits=())["data"]
+            total, diff = data["total"], data["diff"]
+            if diff is None:
+                diff = []
+            if not isinstance(total, int) or total < 0 or not isinstance(diff, list):
+                raise ValueError(f"股票列表第 {page} 页响应格式异常")
+            if not diff and received < total:
+                raise ValueError(f"股票列表第 {page} 页为空，尚未达到接口总数 {total}")
+            if any(not isinstance(item, dict) or not item.get("f12") for item in diff):
+                raise ValueError(f"股票列表第 {page} 页缺少股票代码")
+            return {"page": page, "total": total, "diff": diff}
+        except RequestBudgetExceeded:
+            raise
+        except Exception:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def universe(page_sleep=PAGE_SLEEP):
+    items, page, total = [], 0, None
+    OUT.mkdir(parents=True, exist_ok=True)
+    try:
+        with (OUT / "universe_pages.jsonl").open("a+b") as pages:
+            pages.seek(0)
+            while line := pages.readline():
+                try:
+                    saved = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    if line.endswith(b"\n"):
+                        raise
+                    # 进程中断可能留下半行，重新抓取这一页。
+                    pages.truncate(pages.tell() - len(line))
+                    break
+                if saved["page"] != page + 1:
+                    raise ValueError(f"股票列表断点缺少第 {page + 1} 页")
+                items.extend(saved["diff"])
+                page, total = saved["page"], saved["total"]
+                if not line.endswith(b"\n"):
+                    pages.write(b"\n")
+                    break
+
+            while total is None or len(items) < total:
+                saved = fetch_universe_page(page + 1, len(items))
+                pages.write((json.dumps(saved, ensure_ascii=False) + "\n").encode("utf-8"))
+                pages.flush()
+                items.extend(saved["diff"])
+                page, total = saved["page"], saved["total"]
+                if len(items) < total:
+                    time.sleep(page_sleep + random.uniform(0, 0.5))
+
+        items = list({x["f12"]: x for x in items}.values())
+        cache = OUT / "universe_list.json"
+        tmp = cache.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(cache)
+        return items, total
+    except (Exception, KeyboardInterrupt):
+        print(f"股票列表已拿到第 {page} 页，重跑会从下一页续跑，换出口可设 STOCK_PROXY。", flush=True)
+        raise
 
 
 def prefilter(items):
@@ -71,8 +131,8 @@ def main():
         items = json.loads(cache.read_text())
         total = len(items)
     else:
-        items, total = universe()
-        cache.write_text(json.dumps(items, ensure_ascii=False))
+        page_sleep = float(sys.argv[sys.argv.index("--page-sleep") + 1]) if "--page-sleep" in sys.argv else PAGE_SLEEP
+        items, total = universe(page_sleep=page_sleep)
     keep, drop, cut = prefilter(items)
     (OUT / "universe.json").write_text(json.dumps(
         {"列表返回": len(items), "接口总数": total, "剔除": drop, "待打分": len(keep), "市值分界": cut}, ensure_ascii=False, indent=1))
