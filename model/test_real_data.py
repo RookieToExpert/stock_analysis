@@ -30,7 +30,9 @@ class Real(unittest.TestCase):
             d = load(code)
             self.assertEqual(missing_fields(d), [])
             for rows, fields in ((d["source"]["main"], MAIN_FIELDS), (d["source"]["cash_flow"], CF_FIELDS), (d["source"]["balance"], BS_FIELDS)):
-                self.assertTrue(set(fields) <= set(rows[0]))
+                # v0.3.2 冻结快照没有 B5 新字段；不能伪造历史原始输入。
+                legacy = set(fields) - {"LEASE_LIAB", "PERPETUAL_BOND"}
+                self.assertTrue(legacy <= set(rows[0]))
 
     def test_market_cap_is_yuan(self):
         self.assertGreater(load("600900")["mv"], 1e11)
@@ -42,7 +44,10 @@ class Real(unittest.TestCase):
 
     def test_002749_review_state(self):
         r = evaluate(load("002749"))
-        self.assertEqual((r["总分"], r["等级"], r["动作"]), (92, "合格", "事件复核"))
+        self.assertEqual((r["总分"], r["等级"], r["动作"]), (92, "合格", "事件复核"))  # TTM FCF 缺失只警示不扣分
+        self.assertTrue(r["cycle_peak"])
+        self.assertEqual(r["cycle_peak_missing"], ["TTM FCF 缺失"])
+        self.assertTrue(r["近期状态"])
 
 
 if __name__ == "__main__":

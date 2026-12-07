@@ -35,11 +35,11 @@ def line(r):
     f = lambda v: "-" if v is None else f"{v:.1f}"
     note = "；".join(r["近期状态"] + r["人工警示"] + [f"{x}未知" for x in r["状态未知"]]) or "-"
     return (f"| {r['code']} | {r['name'].replace(' ', '')} | {r['industry']} | {r['mv'] / 1e8:.0f} | {r['总分']} | {r['动作']} | "
-            f"{f(m['roe_med'])} | {f(m['ep'])} | {f(m['ep_norm'])} | {f(m['sust_yield'])} | {f(m['payout'])} | {f(m['vol'])} | {note} |")
+            f"{f(m['roe_med'])} | {f(m['ep'])} | {f(m['ep_norm'])} | {f(m['sust_yield'])} | {f(m['payout'])} | {f(m['vol'])} | {f(m.get('share_growth_5y'))} | {note} |")
 
 
-HEAD = ("| 代码 | 名称 | 行业 | 市值(亿) | 分数 | 下一步 | ROE中位% | 盈利收益率% | 5年平均盈利收益率% | 可持续股息率% | 5年分红率% | 波动率% | 需关注 |\n"
-        "|---|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---|")
+HEAD = ("| 代码 | 名称 | 行业 | 市值(亿) | 分数 | 下一步 | ROE中位% | 盈利收益率% | 5年平均盈利收益率% | 可持续股息率% | 5年分红率% | 波动率% | 5年总股本增幅% | 需关注 |\n"
+        "|---|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---|")
 
 
 def main(path):
@@ -49,13 +49,13 @@ def main(path):
     errs = [r for r in rows if "error" in r]
     grades = Counter(r["等级"] for r in ok)
     a, b, cut = split(ok)
-    fields = ["层级", "code", "name", "industry", "price", "mv", "总分", "质量", "估值", "回报", "安全", "动作"]
+    fields = ["层级", "code", "name", "industry", "price", "mv", "总分", "质量", "估值", "回报", "安全", "动作", "share_growth_5y"]
     with (path / "list.csv").open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(fields + ["近期状态", "人工警示"])
+        w.writerow(fields + ["近期状态", "人工警示", "cycle_peak", "cycle_peak_reasons", "cycle_peak_missing"])
         for tier, xs in (("主名单", a), ("副名单", b)):
             for r in xs:
-                w.writerow([tier] + [r[k] for k in fields[1:]] + ["；".join(r["近期状态"]), "；".join(r["人工警示"])])
+                w.writerow([tier] + [r.get(k) for k in fields[1:]] + ["；".join(r["近期状态"]), "；".join(r["人工警示"]), r.get("cycle_peak"), "；".join(r.get("cycle_peak_reasons") or []), "；".join(r.get("cycle_peak_missing") or [])])
     missing = Counter(x.split("缺")[0] for r in ok if r["等级"] == "数据不足" for x in r["缺数据"])
     text = f"""# 全 A 筛选结果 {path.name[11:]}
 

@@ -155,6 +155,46 @@ def missing_fields(d):
     return out
 
 
+def ttm_cash_flow(d):
+    """严格对齐主要指标最新期；旧快照只有年报时不冒充 TTM。"""
+    if "ttm_fcf" in d:
+        return _n(d.get("ttm_fcf"))
+    source = d.get("source") or {}
+    main = source.get("main") or []
+    if not main:
+        return None
+    date = main[0]["REPORT_DATE"][:10]
+    year, tail = int(date[:4]), date[4:]
+    by = {r["REPORT_DATE"][:10]: r for r in source.get("cash_flow") or []}
+    def fcf(day):
+        r = by.get(day) or {}
+        a, b = _n(r.get("NETCASH_OPERATE")), _n(r.get("CONSTRUCT_LONG_ASSET"))
+        return a - b if None not in (a, b) else None
+    now = fcf(date)
+    if tail == "-12-31":
+        return now
+    annual, prev = fcf(f"{year - 1}-12-31"), fcf(f"{year - 1}{tail}")
+    return now + annual - prev if None not in (now, annual, prev) else None
+
+
+def cycle_peak(years, ttm):
+    """v0.3.3 B4，阈值在任何重算/回测之前登记。"""
+    if ttm is None:
+        return False, ["TTM 缺失"]
+    if len(years) != 5 or any(_n(r.get("np")) is None for r in years):
+        return False, ["5 年归母净利润缺失"]
+    profits = [r["np"] for r in years]
+    reasons = []
+    lo, hi = min(profits), max(profits)
+    if lo <= 0:
+        reasons.append("5 年最小归母净利润≤0")
+    elif hi / lo > 3:
+        reasons.append("5 年归母净利润最大值/最小值>3")
+    if ttm < sum(profits) / 5 * 0.5:
+        reasons.append("TTM 扣非净利润<5 年平均归母净利润×0.5")
+    return bool(reasons), reasons
+
+
 def metrics(d):
     y = clean_years(d.get("years") or [])
     full = len(y) == 5
@@ -168,25 +208,35 @@ def metrics(d):
     np_all5 = sum(r["np_all"] for r in y) if complete("np_all") else None
     ocf5 = sum(r["ocf"] for r in y) if complete("ocf") else None
     fcf_avg = (ocf5 - sum(r["capex"] for r in y)) / 5 if complete("ocf", "capex") else None
+    peak, peak_reasons = cycle_peak(y, ttm)
+    ttm_fcf = ttm_cash_flow(d)
+    # 触发周期高点但 TTM FCF 缺失时沿用 5 年平均（记入 cycle_peak_missing），不把缺数据变成扣分
+    fcf_used = min(fcf_avg, ttm_fcf) if peak and None not in (fcf_avg, ttm_fcf) else fcf_avg
+    kf_avg = sum(r["kf"] for r in y) / 5 if complete("kf") else None
+    kf_used = min(kf_avg, ttm) if peak and kf_avg is not None else kf_avg
     dy, div_pending = dividend_years(d.get("years") or [])
     div_full = len(dy) == 5 and all(_n(r.get("paid")) is not None for r in dy)
     paid5 = sum(r["paid"] for r in dy) if div_full else None
     div_np5 = sum(r["np"] for r in dy) if div_full and all(_n(r.get("np")) is not None for r in dy) else None
     roes, gms = (vals("roe"), vals("gm"))
     sustainable = None
-    if mv and fcf_avg is not None and paid5 is not None and ttm is not None:
-        sustainable = max(min(paid5 / 5, fcf_avg, ttm), 0) / mv * 100
+    if mv and fcf_used is not None and paid5 is not None and ttm is not None:
+        sustainable = max(min(paid5 / 5, fcf_used, ttm), 0) / mv * 100
     rev0, rev4 = (_n(y[0].get("rev")), _n(y[4].get("rev"))) if full else (None, None)
     return {
         "full": full,
+        "share_growth_5y": _n(d.get("share_growth_5y")),
+        "cycle_peak": peak, "cycle_peak_reasons": peak_reasons,
+        "cycle_peak_missing": ["TTM FCF 缺失"] if peak and ttm_fcf is None else [],
+        "fcf_avg": fcf_avg, "ttm_fcf": ttm_fcf, "fcf_used": fcf_used,
         "roe_med": _median(roes) if complete("roe") else None,
         "roe_min": min(roes) if complete("roe") else None,
         "gm_range": max(gms) - min(gms) if complete("gm") else None,
         "ocf_np": ocf5 / np_all5 if ocf5 is not None and np_all5 and np_all5 > 0 else None,
         "rev_cagr": ((rev0 / rev4) ** 0.25 - 1) * 100 if rev0 and rev4 and rev0 > 0 and rev4 > 0 else None,
         "ep": ttm / mv * 100 if ttm is not None and mv else None,
-        "ep_norm": sum(r["kf"] for r in y) / 5 / mv * 100 if complete("kf") and mv else None,
-        "fcf_yield": fcf_avg / mv * 100 if fcf_avg is not None and mv else None,
+        "ep_norm": kf_used / mv * 100 if kf_used is not None and mv else None,
+        "fcf_yield": fcf_used / mv * 100 if fcf_used is not None and mv else None,
         "sust_yield": sustainable,
         "paid_years": sum(1 for r in dy if r["paid"] > 0) if div_full else None,
         "payout": paid5 / div_np5 * 100 if paid5 is not None and div_np5 and div_np5 > 0 else None,
@@ -229,6 +279,8 @@ def vetoes(d, m):
 def warnings(m):
     """人工警示：不等于基本面恶化，但必须解释。"""
     out = []
+    if m.get("cycle_peak"):
+        out.append("周期高点警示")
     if (m["cash_ratio"] or 0) > 20 and (m["debt_assets"] or 0) > 20:
         out.append("存贷双高")
     return out

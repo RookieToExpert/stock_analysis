@@ -192,7 +192,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(set(v), {"ST/退市风险", "金融股需单独建模", "近3年或TTM亏损"})
 
     def test_sustainable_yield_capped_by_ttm(self):
-        d = base(ttm_np=3e8, mv=100e8)
+        d = base(ttm_np=3e8, mv=100e8, ttm_fcf=20e8)
         self.assertAlmostEqual(metrics(d)["sust_yield"], 3.0)
 
     def test_state_boundaries(self):
