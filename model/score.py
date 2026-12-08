@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """用法：python3 model/score.py 002749 600519 ...  数据源：东方财富、腾讯行情，只读。"""
-import json, os, re, sys, time, threading, urllib.request
+import json, os, random, re, sys, time, threading, urllib.request
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).parent))
 from rules import _n, MANUAL, fiscal_dividends, recent_from_rows, action, blue_chip, grade, metrics, missing_fields, recent_state, score, state_unknown, vetoes, warnings
-
-def build_opener():
-    proxy = os.environ.get("STOCK_PROXY")
-    proxies = {"http": proxy, "https": proxy} if proxy else {}
-    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+import tencent
+from tencent import build_opener
 
 
 OPENER = build_opener()
 HDR = {"User-Agent": "Mozilla/5.0", "Referer": "https://emweb.securities.eastmoney.com/"}
 F10 = "https://datacenter.eastmoney.com/securities/api/data"
+PIT = Path(__file__).resolve().parent.parent / "data" / "pit"
+_FINANCIAL_INDUSTRIES = {"J66": "银行", "J67": "证券", "J68": "保险", "J69": "多元金融"}
 
 
 MAIN_FIELDS = ("REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "TOTALOPERATEREVE", "PARENTNETPROFIT",
@@ -46,40 +47,69 @@ class RequestBudgetExceeded(RuntimeError):
     pass
 
 
+class DatacenterCircuitOpen(RuntimeError):
+    pass
+
+
 _REQUEST_LOCK = threading.Lock()
 _REQUEST_COUNT = 0
 _LAST_REQUEST = None
+_CONSECUTIVE_FAILURES = 0
+_CIRCUIT_TRIPS = 0
+_RESUME_AT = 0
 
 
-def request_slot():
-    """可选的请求预算：只有设置 SCORE_REQUEST_BUDGET=N 时才串行限速（0.5 秒）并在 N 次后停止。
-
-    默认不限，全市场实盘运行不受影响（codex 试跑时用这个开关自我约束）。
-    """
+def _request_slot():
+    """持锁调用，等待全局冷却和请求间隔，并将本次尝试计入预算。"""
     global _REQUEST_COUNT, _LAST_REQUEST
+    if _CIRCUIT_TRIPS >= 4:
+        raise DatacenterCircuitOpen("东财 datacenter 累计熔断 4 次，停止请求")
     budget = int(os.environ.get("SCORE_REQUEST_BUDGET") or 0)
-    if budget <= 0:
-        return
-    with _REQUEST_LOCK:
-        if _REQUEST_COUNT >= budget:
-            raise RequestBudgetExceeded(f"单次运行请求数已达 {budget}，停止；请用户另行运行")
-        if _LAST_REQUEST is not None:
-            time.sleep(max(0, 0.5 - (time.monotonic() - _LAST_REQUEST)))
-        _REQUEST_COUNT += 1
-        _LAST_REQUEST = time.monotonic()
+    if budget > 0 and _REQUEST_COUNT >= budget:
+        raise RequestBudgetExceeded(f"东财 datacenter 请求数已达 {budget}，停止请求")
+    ready_at = _RESUME_AT
+    if _LAST_REQUEST is not None:
+        ready_at = max(ready_at, _LAST_REQUEST + 1.0 + random.uniform(0, 0.5))
+    delay = ready_at - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+    _REQUEST_COUNT += 1
+    _LAST_REQUEST = time.monotonic()
 
 
 def get(url, waits=(1, 2, 3, 4)):
-    # CDN 偶有不通的节点，短超时重试比长时间等待更快
+    """串行请求东财 datacenter，多线程共享限速、预算和熔断状态。"""
+    global _CONSECUTIVE_FAILURES, _CIRCUIT_TRIPS, _RESUME_AT
+    req = urllib.request.Request(url, headers=HDR)
     for i in range(len(waits) + 1):
-        request_slot()
-        try:
-            req = urllib.request.Request(url, headers=HDR)
-            return json.load(OPENER.open(req, timeout=8))
-        except Exception:
-            if i == len(waits):
-                raise
-            time.sleep(waits[i])
+        with _REQUEST_LOCK:
+            _request_slot()
+            try:
+                with OPENER.open(req, timeout=8) as response:
+                    payload = response.read()
+            except (OSError, HTTPException) as exc:
+                if isinstance(exc, HTTPError):
+                    exc.close()
+                    if exc.code < 500 and exc.code not in (408, 429):
+                        _CONSECUTIVE_FAILURES = _RESUME_AT = 0
+                        raise
+                _CONSECUTIVE_FAILURES += 1
+                if _CONSECUTIVE_FAILURES >= 3:
+                    _CIRCUIT_TRIPS += 1
+                    if _CIRCUIT_TRIPS >= 4:
+                        raise DatacenterCircuitOpen("东财 datacenter 累计熔断 4 次，停止请求") from exc
+                    pause = min(300 * 2 ** (_CIRCUIT_TRIPS - 1), 1800)
+                    _RESUME_AT = time.monotonic() + pause
+                    print(f"东财 datacenter 第 {_CIRCUIT_TRIPS} 次熔断，暂停 {pause // 60} 分钟",
+                          file=sys.stderr, flush=True)
+                if i == len(waits):
+                    raise
+                retry_delay = 0 if _RESUME_AT else waits[i]
+            else:
+                _CONSECUTIVE_FAILURES = _RESUME_AT = 0
+                return json.loads(payload)
+        if retry_delay:
+            time.sleep(retry_delay)
 
 
 def rows(url):
@@ -127,9 +157,14 @@ def share_growth_5y(balance):
     return (a / b - 1) * 100 if a is not None and b is not None and b > 0 else None
 
 
+def industry_for_rules(industry):
+    """把证监会金融分类转换为评分规则识别的行业名。"""
+    return _FINANCIAL_INDUSTRIES.get((industry or "")[:3], industry)
+
+
 def fetch(code, quote=None):
-    sh = code.startswith("6")
-    secu = f"{code}.{'SH' if sh else 'SZ'}"
+    market = "sh" if code.startswith("6") else "sz"
+    secu = f"{code}.{market.upper()}"
     flt = f'(SECUCODE="{secu}")'.replace('"', "%22")
     tail = f"filter={flt}&p=1&ps=30&sr=-1&st=REPORT_DATE&source=HSF10&client=PC"
     main = rows(f"{F10}/v1/get?reportName=RPT_F10_FINANCE_MAINFINADATA&columns=ALL&filter={flt}"
@@ -156,19 +191,24 @@ def fetch(code, quote=None):
     ttm, kf_yoy, gm_delta, kf_events = recent_from_rows(main)
     b = bal[0] if bal else {}
     bs = balance_metrics(b)
-    # 批量筛选时由全市场列表传入 quote，避免逐只请求行情接口
-    q = quote or get(f"https://push2.eastmoney.com/api/qt/stock/get?secid={1 if sh else 0}.{code}"
-                     "&fields=f43,f58,f116,f127")["data"]
-    return {"code": code, "name": q.get("f58"), "industry": q.get("f127"), "price": q["f43"] / 100,
-            "mv": q.get("f116"), "share_growth_5y": share_growth_5y(bal), "ttm_np": ttm, "kf_yoy": kf_yoy, "kf_events": kf_events, "gm_delta": gm_delta, "bs": bs, "years": years,
+    # 批量筛选时复用股票列表内的报价。
+    if quote:
+        name, price, mv, industry = quote.get("f58"), quote["f43"] / 100, quote.get("f116"), quote.get("f127")
+    else:
+        q = tencent.quotes([code]).get(code)
+        if not q or q["price"] <= 0:
+            raise ValueError(f"腾讯缺少 {code} 的有效报价")
+        name, price, mv = q["name"], q["price"], q["mv"]
+        industries = json.loads((PIT / "industry.json").read_text(encoding="utf-8"))
+        industry = (industries.get(f"{market}.{code}") or {}).get("industry")
+    return {"code": code, "name": name, "industry": industry_for_rules(industry), "price": price,
+            "mv": mv, "share_growth_5y": share_growth_5y(bal), "ttm_np": ttm, "kf_yoy": kf_yoy, "kf_events": kf_events, "gm_delta": gm_delta, "bs": bs, "years": years,
             **dict(zip(("high36", "vol", "closes"), price_stats(code, div_rows))),
             "source": {"main": [pick(r, MAIN_FIELDS) for r in main[:24]],
                        "cash_flow": [pick(r, CF_FIELDS) for r in cf],
                        "balance": [pick(r, BS_FIELDS + BS_DISPLAY_FIELDS) for r in bal], "dividends": div_rows}}
 
 
-KLINE_WAITS = (2, 4, 8, 16, 30)
-KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={secid}&fields1=f1&fields2=f51,f53,f54&klt=101&fqt=0&end=20500101&lmt=800"
 PLAN = re.compile(r"^(\d+(?:\.\d+)?)(?:送(\d+(?:\.\d+)?)股?)?(?:转(?:增)?(\d+(?:\.\d+)?)股?)?(?:派(\d+(?:\.\d+)?)元)?")
 
 
@@ -238,11 +278,7 @@ def stats_from_daily(rows_):
 
 def price_stats(code, div_rows=()):
     """返回 (近36个月等比前复权最高价, 月收益年化波动率%, 月收盘价)。复权失败时返回 None，按未知处理。"""
-    secid = f"{1 if code.startswith('6') else 0}.{code}"
-    # K 线接口会成段断开连接（11-17 抽查约一半请求失败），退避拉长到约 1 分钟
-    d = get(KLINE.format(secid=secid), waits=KLINE_WAITS)
-    raw = [(x[0], float(x[1]), float(x[2])) for x in (y.split(",") for y in (d.get("data") or {}).get("klines") or [])]
-    adj = ratio_adjust(raw, ex_events(div_rows))
+    adj = ratio_adjust(tencent.daily(code), ex_events(div_rows))
     if adj is None:
         return None, None, []
     return stats_from_daily(adj)
@@ -266,7 +302,7 @@ def main(codes):
     for c in codes:
         try:
             out.append(evaluate(fetch(c)))
-        except RequestBudgetExceeded as e:
+        except (RequestBudgetExceeded, DatacenterCircuitOpen) as e:
             out.append({"code": c, "error": str(e)})
             break
         except Exception as e:
