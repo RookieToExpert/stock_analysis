@@ -3,4 +3,6 @@ Description=Update the stock paper portfolio NAV
 
 [Service]
 Type=oneshot
+# git pull/push 需走工作站出网代理；paper_weekly.sh 跑 paper_nav.py 前会清掉代理变量，行情仍直连
+Environment=https_proxy=http://10.140.3.216:31280 http_proxy=http://10.140.3.216:31280
 ExecStart=/home/ecs-user/stock_analysis/tools/paper_weekly.sh
