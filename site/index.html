@@ -113,10 +113,21 @@
       line-height: 1.4;
     }
 
+    .hero-value-row {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-bottom: 10px;
+    }
+
     .hero-value-wrap {
       position: relative;
       display: inline-block;
-      margin-bottom: 10px;
+    }
+
+    .hero-back-live[hidden] {
+      display: none;
     }
 
     .total-asset {
@@ -707,6 +718,10 @@
       line-height: 1.35;
     }
 
+    .sub-shares {
+      display: none;
+    }
+
     .stock-sub {
       display: block;
       font-size: 13px;
@@ -894,8 +909,13 @@
       }
 
       .col-weight,
-      .col-spark {
+      .col-spark,
+      .col-shares {
         display: none;
+      }
+
+      .sub-shares {
+        display: inline;
       }
 
       .holdings-table tbody td.col-num,
@@ -946,9 +966,12 @@
       <header class="hero-header">
         <div class="hero-left">
           <h1 class="hero-title">模拟盘</h1>
-          <div class="hero-value-wrap">
-            <div id="total-asset" class="total-asset">--</div>
-            <div id="hero-flash-line" class="hero-flash-line" aria-hidden="true"></div>
+          <div class="hero-value-row">
+            <div class="hero-value-wrap">
+              <div id="total-asset" class="total-asset">--</div>
+              <div id="hero-flash-line" class="hero-flash-line" aria-hidden="true"></div>
+            </div>
+            <button type="button" id="hero-back-live" class="hero-clear-btn hero-back-live" hidden>回到实时</button>
           </div>
           <div id="hero-metrics" class="metrics">
             <span class="metric">
@@ -1024,6 +1047,7 @@
         <thead>
           <tr>
             <th scope="col">名称</th>
+            <th scope="col" class="col-num col-shares" title="当前持有股数；ETF 为份数，有送转时下方注明建仓股数">持股</th>
             <th scope="col" class="col-num" title="买入均价，含佣金和滑点">成本</th>
             <th scope="col" class="col-num">现价</th>
             <th scope="col" class="col-num" id="th-day" aria-sort="none">
@@ -1058,7 +1082,7 @@
 
     <footer class="footer">
       <p id="footer-text"></p>
-      <p class="footer-shortcuts">快捷键：1 今日，2 建仓以来，左右方向键逐点移动，Shift 加左右方向键扩展选区，Esc 清除选区</p>
+      <p class="footer-shortcuts">快捷键：1 今日，2 建仓以来，左右方向键逐点移动，回车或空格固定当前点，Shift 加左右方向键扩展选区，Esc 取消</p>
     </footer>
   </main>
 
@@ -1291,6 +1315,122 @@
           }
         }
         return bestIdx;
+      }
+
+      function classifyGesture(input) {
+        var opts = input || {};
+        var dx = Number.isFinite(opts.dx) ? opts.dx : 0;
+        var dy = Number.isFinite(opts.dy) ? opts.dy : 0;
+        var ms = Number.isFinite(opts.ms) ? opts.ms : 0;
+        var isTouch = opts.pointerType === 'touch';
+        var maxMove = isTouch ? 8 : 4;
+        var dist = Math.hypot(dx, dy);
+        if (dist > maxMove) {
+          return 'drag';
+        }
+        if (isTouch && ms >= 300) {
+          return 'longpress';
+        }
+        return 'tap';
+      }
+
+      function pinnedValues(view, point, ctx) {
+        if (!point || (view !== 'since' && view !== 'today')) {
+          return { paperValue: null, benchValue: null, diff: null };
+        }
+        var c = ctx || {};
+        var paperValue = null;
+        var benchValue = null;
+
+        if (view === 'since') {
+          var baseTotal = null;
+          if (c.inceptionTotal != null && Number.isFinite(Number(c.inceptionTotal)) && Number(c.inceptionTotal) > 0) {
+            baseTotal = Number(c.inceptionTotal);
+          } else if (c.baseTotal != null && Number.isFinite(Number(c.baseTotal)) && Number(c.baseTotal) > 0) {
+            baseTotal = Number(c.baseTotal);
+          } else if (Array.isArray(c.nav) && c.nav.length > 0 &&
+            Number.isFinite(Number(c.nav[0].total)) && Number(c.nav[0].total) > 0) {
+            baseTotal = Number(c.nav[0].total);
+          } else if (c.paper && Array.isArray(c.paper.nav) && c.paper.nav.length > 0 &&
+            Number.isFinite(Number(c.paper.nav[0].total)) && Number(c.paper.nav[0].total) > 0) {
+            baseTotal = Number(c.paper.nav[0].total);
+          } else if (c.initialCapital != null && Number.isFinite(Number(c.initialCapital)) && Number(c.initialCapital) > 0) {
+            baseTotal = Number(c.initialCapital);
+          } else if (c.paper && Number.isFinite(Number(c.paper.initial_capital)) && Number(c.paper.initial_capital) > 0) {
+            baseTotal = Number(c.paper.initial_capital);
+          }
+
+          if (point.totalAsset != null && Number.isFinite(Number(point.totalAsset))) {
+            paperValue = Number(point.totalAsset);
+          } else if (point.total != null && Number.isFinite(Number(point.total))) {
+            paperValue = Number(point.total);
+          } else if (baseTotal !== null && point.nav != null && Number.isFinite(Number(point.nav))) {
+            paperValue = baseTotal * Number(point.nav);
+          } else if (baseTotal !== null && point.paperPct != null && Number.isFinite(Number(point.paperPct))) {
+            paperValue = baseTotal * (1 + Number(point.paperPct));
+          }
+
+          var benchNav = null;
+          if (point.bench_nav != null && Number.isFinite(Number(point.bench_nav))) {
+            benchNav = Number(point.bench_nav);
+          } else if (point.benchNav != null && Number.isFinite(Number(point.benchNav))) {
+            benchNav = Number(point.benchNav);
+          } else if (point.benchPct != null && Number.isFinite(Number(point.benchPct))) {
+            benchNav = 1 + Number(point.benchPct);
+          }
+
+          if (baseTotal !== null && benchNav !== null) {
+            benchValue = baseTotal * benchNav;
+          }
+        } else {
+          var prevTotal = null;
+          if (c.prevTotal != null && Number.isFinite(Number(c.prevTotal)) && Number(c.prevTotal) > 0) {
+            prevTotal = Number(c.prevTotal);
+          } else if (c.prevTotalAsset != null && Number.isFinite(Number(c.prevTotalAsset)) && Number(c.prevTotalAsset) > 0) {
+            prevTotal = Number(c.prevTotalAsset);
+          } else if (c.portfolio && Number.isFinite(Number(c.portfolio.prevTotalAsset)) && Number(c.portfolio.prevTotalAsset) > 0) {
+            prevTotal = Number(c.portfolio.prevTotalAsset);
+          }
+
+          if (point.totalAsset != null && Number.isFinite(Number(point.totalAsset))) {
+            paperValue = Number(point.totalAsset);
+          } else if (point.paperValue != null && Number.isFinite(Number(point.paperValue))) {
+            paperValue = Number(point.paperValue);
+          } else if (prevTotal !== null && point.paperPct != null && Number.isFinite(Number(point.paperPct))) {
+            paperValue = prevTotal * (1 + Number(point.paperPct));
+          }
+
+          var etfPct = null;
+          if (point.benchPct != null && Number.isFinite(Number(point.benchPct))) {
+            etfPct = Number(point.benchPct);
+          } else if (point.etfPct != null && Number.isFinite(Number(point.etfPct))) {
+            etfPct = Number(point.etfPct);
+          }
+
+          if (prevTotal !== null && etfPct !== null) {
+            benchValue = prevTotal * (1 + etfPct);
+          }
+        }
+
+        var diff = (paperValue !== null && benchValue !== null) ? (paperValue - benchValue) : null;
+        return {
+          paperValue: paperValue,
+          benchValue: benchValue,
+          diff: diff
+        };
+      }
+
+      function formatPinnedAriaLabel(view, point, vals) {
+        var prefix = view === 'today' ? '今日分时收益率走势' : '建仓以来收益率走势';
+        if (!point) return prefix;
+        var v = vals || { paperValue: null, benchValue: null, diff: null };
+        var paperStr = v.paperValue !== null ? (formatMoney(v.paperValue) + ' 元') : '暂无数据';
+        var benchStr = v.benchValue !== null ? (formatMoney(v.benchValue) + ' 元') : '暂无数据';
+        var diffStr = v.diff !== null ? (formatSignedMoney(v.diff) + ' 元') : '暂无数据';
+        return prefix + '，已固定在 ' + (point.label || '') +
+          '：模拟盘总资产 ' + paperStr +
+          '，同样的钱买基准 ' + benchStr +
+          '，差 ' + diffStr;
       }
 
       function computeRangeReturn(startPt, endPt) {
@@ -1652,7 +1792,7 @@
         }
 
         if (!hasAnyMinute) {
-          return { points: [], hasPaper: false, hasBench: false };
+          return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
         }
 
         var prevTotal = cash;
@@ -1660,7 +1800,7 @@
           prevTotal += (Number(assets[b].shares) || 0) * prevCloseMap[assets[b].code];
         }
         if (!(prevTotal > 0)) {
-          return { points: [], hasPaper: false, hasBench: false };
+          return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
         }
 
         var times = Object.keys(timeSet).sort();
@@ -1700,7 +1840,8 @@
         return {
           points: series,
           hasPaper: series.length > 0,
-          hasBench: hasEtfMin && etfPrev > 0
+          hasBench: hasEtfMin && etfPrev > 0,
+          prevTotal: prevTotal
         };
       }
 
@@ -1711,7 +1852,8 @@
             points: [],
             navCount: 0,
             isSparse: true,
-            notice: '暂无净值数据，每个交易日收盘后更新。'
+            notice: '暂无净值数据，每个交易日收盘后更新。',
+            baseTotal: null
           };
         }
 
@@ -1720,7 +1862,8 @@
         for (var i = 0; i < navRows.length; i++) {
           var r = navRows[i];
           var paperPct = Number(r.nav) - 1;
-          var benchPct = Number(r.bench_nav) - 1;
+          var benchNav = Number(r.bench_nav);
+          var benchPct = benchNav - 1;
           var rowTotal = Number.isFinite(Number(r.total))
             ? Number(r.total)
             : (Number.isFinite(paperPct) ? baseTotal * (1 + paperPct) : null);
@@ -1729,6 +1872,7 @@
             label: r.date,
             totalAsset: rowTotal,
             paperPct: Number.isFinite(paperPct) ? paperPct : null,
+            benchNav: Number.isFinite(benchNav) ? benchNav : null,
             benchPct: Number.isFinite(benchPct) ? benchPct : null,
             diffPct: (Number.isFinite(paperPct) && Number.isFinite(benchPct)) ? (paperPct - benchPct) : null,
             isEstimated: false
@@ -1742,15 +1886,17 @@
         if (isTradingTime(refDate) && portfolio && !portfolio.allFailed &&
           baseTotal > 0 && lastNav.date < todayStr) {
           var estPaperPct = portfolio.totalAsset / baseTotal - 1;
-          var estBenchPct = (portfolio.etfItem && portfolio.etfItem.hasQuote &&
+          var estBenchNav = (portfolio.etfItem && portfolio.etfItem.hasQuote &&
             Number.isFinite(portfolio.etfItem.dayPct) && Number.isFinite(Number(lastNav.bench_nav)))
-            ? (Number(lastNav.bench_nav) * (1 + portfolio.etfItem.dayPct) - 1)
+            ? (Number(lastNav.bench_nav) * (1 + portfolio.etfItem.dayPct))
             : null;
+          var estBenchPct = estBenchNav !== null ? (estBenchNav - 1) : null;
           points.push({
             date: todayStr,
             label: '今日估算',
             totalAsset: portfolio.totalAsset,
             paperPct: estPaperPct,
+            benchNav: estBenchNav,
             benchPct: estBenchPct,
             diffPct: estBenchPct !== null ? (estPaperPct - estBenchPct) : null,
             isEstimated: true
@@ -1765,7 +1911,8 @@
           points: points,
           navCount: navRows.length,
           isSparse: isSparse,
-          notice: notice
+          notice: notice,
+          baseTotal: baseTotal
         };
       }
 
@@ -2044,6 +2191,9 @@
             totalAsset: Number.isFinite(pt.totalAsset) ? pt.totalAsset : null,
             x: x,
             paperPct: pt.paperPct,
+            benchNav: Number.isFinite(pt.benchNav)
+              ? pt.benchNav
+              : (Number.isFinite(pt.benchPct) ? (1 + pt.benchPct) : null),
             benchPct: pt.benchPct,
             diffPct: pt.diffPct,
             yPaper: Number.isFinite(pt.paperPct) ? yOf(pt.paperPct) : null,
@@ -2283,6 +2433,16 @@
             '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
           '</g>';
 
+        var pinSvg =
+          '<g class="chart-pin-layer" visibility="hidden">' +
+            '<line class="chart-pin-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
+            '" stroke="' + COLOR_TEXT + '" stroke-opacity="0.4" stroke-width="1" />' +
+            '<circle class="chart-pin-dot-bench" cx="0" cy="0" r="4" fill="' + SERIES_BENCH_COLOR +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '<circle class="chart-pin-dot-paper" cx="0" cy="0" r="4" fill="' + SERIES_PAPER_COLOR +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+          '</g>';
+
         var seriesMarkup = seriesSvg.join('');
         var ariaLabel = (mode === 'today' ? '今日分时收益率走势' : '建仓以来收益率走势') + '：' +
           '模拟盘 ' + (lastPaperPt ? formatSignedPct(lastPaperPt.paperPct) : '暂无数据') + '，' +
@@ -2312,6 +2472,7 @@
             '<g class="chart-pulse-layer" clip-path="url(#chart-clip-left)">' + pulseSvg + '</g>' +
             emptySvg +
             crosshairSvg +
+            pinSvg +
           '</svg>';
 
         return {
@@ -2323,6 +2484,10 @@
           tableHtml: buildChartDataTableHtml(mode, points),
           points: plotted,
           yAxis: yAxis,
+          pinCtx: {
+            baseTotal: mode === 'since' ? seriesData.baseTotal : null,
+            prevTotal: mode === 'today' ? seriesData.prevTotal : null
+          },
           hasSolidLine: Boolean(paperSolidD || benchSolidD || plotted.length >= 2),
           bounds: {
             width: width,
@@ -2501,6 +2666,9 @@
         minuteIndex: minuteIndex,
         minuteToX: minuteToX,
         findNearestPointIndex: findNearestPointIndex,
+        classifyGesture: classifyGesture,
+        pinnedValues: pinnedValues,
+        formatPinnedAriaLabel: formatPinnedAriaLabel,
         computeRangeReturn: computeRangeReturn,
         computeRangeMetrics: computeRangeMetrics,
         buildStockIntradaySeries: buildStockIntradaySeries,
@@ -2555,11 +2723,16 @@
         baseYAxisExpanded: false,
         overlayRestoreTimer: null,
         activeChartIdx: -1,
+        pinnedIdx: -1,
+        pinnedKey: null,
+        pinnedWasLatest: false,
+        pinnedSnapshot: null,
+        chartDirty: false,
         rangeAnchorIdx: -1,
         rangeFocusIdx: -1,
         rangeLocked: false,
         lastRangeLockTs: 0,
-        inspectMode: 'live', // 'live' | 'scrub' | 'range'
+        inspectMode: 'live', // 'live' | 'scrub' | 'pinned' | 'range'
         hasAnimatedChart: false,
         drawRafId: null,
         returnRafId: null,
@@ -2584,6 +2757,7 @@
         status: document.getElementById('status'),
         errorBanner: document.getElementById('error-banner'),
         totalAsset: document.getElementById('total-asset'),
+        heroBackLive: document.getElementById('hero-back-live'),
         heroFlashLine: document.getElementById('hero-flash-line'),
         heroMetrics: document.getElementById('hero-metrics'),
         heroInspectMetrics: document.getElementById('hero-inspect-metrics'),
@@ -2734,8 +2908,16 @@
         return Promise.all(runners).then(function () {
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
-          if (!state.rangeLocked && state.inspectMode === 'live') {
+          if (state.inspectMode === 'pinned') {
+            if (state.chartMode === 'today' && state.pinnedWasLatest) {
+              refreshPinnedLatestChart(portfolio);
+            } else {
+              state.chartDirty = true;
+            }
+          } else if (!state.rangeLocked && state.inspectMode === 'live') {
             renderChart(portfolio);
+          } else {
+            state.chartDirty = true;
           }
           renderTable(portfolio);
           updateLinkedStockVisuals();
@@ -2899,6 +3081,7 @@
         if (state.inspectMode === 'live') {
           els.heroMetrics.hidden = false;
           els.heroInspectMetrics.hidden = true;
+          els.heroBackLive.hidden = true;
           if (allowOdometer && state.prevFormattedAsset !== null && state.prevFormattedAsset !== nextFormatted) {
             renderOdometerValue(state.prevFormattedAsset, nextFormatted);
           } else {
@@ -2917,6 +3100,7 @@
         state.inspectMode = 'scrub';
         els.heroMetrics.hidden = true;
         els.heroInspectMetrics.hidden = false;
+        els.heroBackLive.hidden = true;
 
         var benchName = mode === 'today' ? '红利 ETF' : '同期基准';
         var benchStr = pt.benchPct !== null ? Lib.formatSignedPct(pt.benchPct) : '--';
@@ -2952,12 +3136,40 @@
         }
       }
 
+      function renderHeroPin(pt, vals) {
+        cancelReturnAnimation();
+        state.inspectMode = 'pinned';
+        els.heroMetrics.hidden = true;
+        els.heroInspectMetrics.hidden = false;
+        els.heroBackLive.hidden = false;
+
+        var paperVal = vals && vals.paperValue !== null ? vals.paperValue : null;
+        var benchVal = vals && vals.benchValue !== null ? vals.benchValue : null;
+        var diffVal = vals && vals.diff !== null ? vals.diff : null;
+
+        state.displayedScrubAsset = Number.isFinite(paperVal) ? paperVal : null;
+        var assetStr = Number.isFinite(paperVal) ? Lib.formatMoney(paperVal) : '--';
+        els.totalAsset.className = 'total-asset';
+        els.totalAsset.textContent = assetStr;
+        els.totalAsset.setAttribute('aria-label', pt.label + ' 模拟盘总资产 ' + assetStr + ' 元');
+
+        var benchText = Number.isFinite(benchVal) ? (Lib.formatMoney(benchVal) + ' 元') : '--';
+        var diffText = Number.isFinite(diffVal) ? (Lib.formatSignedMoney(diffVal) + ' 元') : '--';
+        var diffCls = Number.isFinite(diffVal) ? Lib.trendClass(diffVal) : 'muted';
+
+        els.heroInspectMetrics.innerHTML =
+          '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
+          '<span class="metric"><span class="metric-label">同样的钱买基准</span><span class="num metric-primary">' + benchText + '</span></span>' +
+          '<span class="metric"><span class="metric-label">差</span><span class="num ' + diffCls + '">' + diffText + '</span></span>';
+      }
+
       function renderHeroRange(metrics, mode) {
         cancelReturnAnimation();
         state.inspectMode = 'range';
         state.displayedScrubAsset = null;
         els.heroMetrics.hidden = true;
         els.heroInspectMetrics.hidden = false;
+        els.heroBackLive.hidden = true;
 
         var benchName = mode === 'today' ? '红利 ETF' : '基准';
         var pStr = metrics.paperReturn !== null ? Lib.formatSignedPct(metrics.paperReturn) : '--';
@@ -3000,6 +3212,7 @@
 
         els.heroMetrics.hidden = false;
         els.heroInspectMetrics.hidden = true;
+        els.heroBackLive.hidden = true;
 
         var portfolio = state.latestPortfolio || computeCurrentPortfolio();
         if (!state.hasLoadedQuotes || portfolio.allFailed) {
@@ -3118,21 +3331,186 @@
         if (startBench) startBench.setAttribute('visibility', 'hidden');
       }
 
+      function hidePinVisuals(svg) {
+        if (!svg) return;
+        var pinGroup = svg.querySelector('.chart-pin-layer');
+        if (pinGroup) pinGroup.setAttribute('visibility', 'hidden');
+        var dotPaper = svg.querySelector('.chart-pin-dot-paper');
+        var dotBench = svg.querySelector('.chart-pin-dot-bench');
+        if (dotPaper) dotPaper.setAttribute('visibility', 'hidden');
+        if (dotBench) dotBench.setAttribute('visibility', 'hidden');
+      }
+
+      function hideHoverCrosshair(svg) {
+        if (!svg) return;
+        var group = svg.querySelector('.chart-crosshair');
+        if (group) group.setAttribute('visibility', 'hidden');
+        var line = svg.querySelector('.chart-cross-line');
+        if (line) line.setAttribute('stroke-opacity', '0.45');
+      }
+
+      function pointKey(mode, pt) {
+        if (!pt) return null;
+        if (mode === 'today') return pt.time || pt.label || '';
+        return (pt.date || pt.label || '') + (pt.isEstimated ? ':est' : '');
+      }
+
+      function getPinContext(model) {
+        var ctx = {
+          paper: PAPER,
+          portfolio: state.latestPortfolio || computeCurrentPortfolio()
+        };
+        if (model && model.pinCtx) {
+          if (Number.isFinite(model.pinCtx.baseTotal)) ctx.baseTotal = model.pinCtx.baseTotal;
+          if (Number.isFinite(model.pinCtx.prevTotal)) ctx.prevTotal = model.pinCtx.prevTotal;
+        }
+        return ctx;
+      }
+
+      function applyPinVisualsOnSvg(svg, pt, model, vals) {
+        if (!svg || !pt || !model) return;
+        hideRangeVisuals(svg);
+        var pulse = svg.querySelector('.chart-pulse-layer');
+        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setChartClipSplit(pt.x);
+
+        var pinGroup = svg.querySelector('.chart-pin-layer');
+        var pinLine = svg.querySelector('.chart-pin-line');
+        var dotPaper = svg.querySelector('.chart-pin-dot-paper');
+        var dotBench = svg.querySelector('.chart-pin-dot-bench');
+
+        if (pinGroup && pinLine) {
+          pinGroup.setAttribute('visibility', 'visible');
+          pinLine.setAttribute('x1', pt.x.toFixed(1));
+          pinLine.setAttribute('x2', pt.x.toFixed(1));
+        }
+        if (dotPaper) {
+          if (Number.isFinite(pt.yPaper)) {
+            dotPaper.setAttribute('cx', pt.x.toFixed(1));
+            dotPaper.setAttribute('cy', pt.yPaper.toFixed(1));
+            dotPaper.setAttribute('visibility', 'visible');
+          } else {
+            dotPaper.setAttribute('visibility', 'hidden');
+          }
+        }
+        if (dotBench) {
+          if (Number.isFinite(pt.yBench)) {
+            dotBench.setAttribute('cx', pt.x.toFixed(1));
+            dotBench.setAttribute('cy', pt.yBench.toFixed(1));
+            dotBench.setAttribute('visibility', 'visible');
+          } else {
+            dotBench.setAttribute('visibility', 'hidden');
+          }
+        }
+        svg.setAttribute('aria-label', Lib.formatPinnedAriaLabel(model.mode, pt, vals));
+      }
+
+      function showChartHoverWhilePinned(idx) {
+        var model = state.chartModel;
+        var svg = els.chartSvgHost.querySelector('svg');
+        if (!svg || !model || !model.points || idx < 0 || idx >= model.points.length) {
+          hideHoverCrosshair(svg);
+          return;
+        }
+        if (idx === state.pinnedIdx) {
+          hideHoverCrosshair(svg);
+          return;
+        }
+        var pt = model.points[idx];
+        var group = svg.querySelector('.chart-crosshair');
+        var line = svg.querySelector('.chart-cross-line');
+        var dotPaper = svg.querySelector('.chart-dot-paper');
+        var dotBench = svg.querySelector('.chart-dot-bench');
+        var startPaper = svg.querySelector('.chart-dot-start-paper');
+        var startBench = svg.querySelector('.chart-dot-start-bench');
+        if (dotPaper) dotPaper.setAttribute('visibility', 'hidden');
+        if (dotBench) dotBench.setAttribute('visibility', 'hidden');
+        if (startPaper) startPaper.setAttribute('visibility', 'hidden');
+        if (startBench) startBench.setAttribute('visibility', 'hidden');
+        if (group && line) {
+          group.setAttribute('visibility', 'visible');
+          line.setAttribute('visibility', 'visible');
+          line.setAttribute('stroke-opacity', '0.22');
+          line.setAttribute('x1', pt.x.toFixed(1));
+          line.setAttribute('x2', pt.x.toFixed(1));
+        }
+      }
+
+      function showChartPin(idx, announce) {
+        var model = state.chartModel;
+        if (!model || !model.points || idx < 0 || idx >= model.points.length) {
+          clearChartSelection(true);
+          return;
+        }
+        cancelDrawAnimation();
+        state.pinnedIdx = idx;
+        state.activeChartIdx = idx;
+        state.rangeAnchorIdx = -1;
+        state.rangeFocusIdx = -1;
+        state.rangeLocked = false;
+
+        var pt = model.points[idx];
+        state.pinnedKey = pointKey(model.mode, pt);
+        state.pinnedWasLatest = (idx === model.points.length - 1);
+
+        var vals = Lib.pinnedValues(model.mode, pt, getPinContext(model));
+        state.pinnedSnapshot = {
+          mode: model.mode,
+          point: pt,
+          vals: vals,
+          key: state.pinnedKey
+        };
+
+        var svg = els.chartSvgHost.querySelector('svg');
+        if (svg) {
+          hideHoverCrosshair(svg);
+          applyPinVisualsOnSvg(svg, pt, model, vals);
+        }
+
+        renderHeroPin(pt, vals);
+
+        if (announce) {
+          els.chartLive.textContent = Lib.formatPinnedAriaLabel(model.mode, pt, vals);
+        }
+      }
+
+      function refreshPinnedLatestChart(portfolio) {
+        renderChart(portfolio);
+        var model = state.chartModel;
+        if (!model || !model.points || model.points.length === 0) {
+          clearChartSelection(false);
+          return;
+        }
+        showChartPin(model.points.length - 1, false);
+      }
+
       function clearChartSelection(animateReturn) {
         state.activeChartIdx = -1;
+        state.pinnedIdx = -1;
+        state.pinnedKey = null;
+        state.pinnedWasLatest = false;
+        state.pinnedSnapshot = null;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
         state.rangeLocked = false;
         var svg = els.chartSvgHost.querySelector('svg');
         if (svg) {
-          var group = svg.querySelector('.chart-crosshair');
-          if (group) group.setAttribute('visibility', 'hidden');
+          hideHoverCrosshair(svg);
+          hidePinVisuals(svg);
           var pulse = svg.querySelector('.chart-pulse-layer');
           if (pulse) pulse.setAttribute('visibility', 'visible');
           hideRangeVisuals(svg);
+          if (state.chartModel && state.chartModel.ariaLabel) {
+            svg.setAttribute('aria-label', state.chartModel.ariaLabel);
+          }
         }
         setChartClipSplit(null);
         restoreHeroToLive(Boolean(animateReturn));
+        if (state.chartDirty) {
+          state.chartDirty = false;
+          renderChart(state.latestPortfolio || computeCurrentPortfolio());
+          updateLinkedStockVisuals();
+        }
       }
 
       function showChartScrub(idx, announce) {
@@ -3143,6 +3521,10 @@
         }
         cancelDrawAnimation();
         state.activeChartIdx = idx;
+        state.pinnedIdx = -1;
+        state.pinnedKey = null;
+        state.pinnedWasLatest = false;
+        state.pinnedSnapshot = null;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
         state.rangeLocked = false;
@@ -3152,6 +3534,10 @@
         if (!svg) return;
 
         hideRangeVisuals(svg);
+        hidePinVisuals(svg);
+        if (model.ariaLabel) {
+          svg.setAttribute('aria-label', model.ariaLabel);
+        }
         var pulse = svg.querySelector('.chart-pulse-layer');
         if (pulse) pulse.setAttribute('visibility', 'hidden');
         setChartClipSplit(pt.x);
@@ -3164,6 +3550,7 @@
         if (group && line) {
           group.setAttribute('visibility', 'visible');
           line.setAttribute('visibility', 'visible');
+          line.setAttribute('stroke-opacity', '0.45');
           line.setAttribute('x1', pt.x.toFixed(1));
           line.setAttribute('x2', pt.x.toFixed(1));
         }
@@ -3204,6 +3591,10 @@
         var metrics = Lib.computeRangeMetrics(model.points, idxA, idxB);
         if (!metrics.valid) return;
 
+        state.pinnedIdx = -1;
+        state.pinnedKey = null;
+        state.pinnedWasLatest = false;
+        state.pinnedSnapshot = null;
         state.rangeAnchorIdx = idxA;
         state.rangeFocusIdx = idxB;
         state.activeChartIdx = idxB;
@@ -3213,6 +3604,10 @@
         var svg = els.chartSvgHost.querySelector('svg');
         if (!svg) return;
 
+        hidePinVisuals(svg);
+        if (model.ariaLabel) {
+          svg.setAttribute('aria-label', model.ariaLabel);
+        }
         var pulse = svg.querySelector('.chart-pulse-layer');
         if (pulse) pulse.setAttribute('visibility', 'hidden');
         setChartClipSplit(null);
@@ -3310,6 +3705,10 @@
         var mouseState = {
           down: false,
           downX: 0,
+          downY: 0,
+          downTs: 0,
+          peakDx: 0,
+          peakDy: 0,
           anchorIdx: -1,
           draggingRange: false
         };
@@ -3320,6 +3719,10 @@
           if (idx < 0) return;
           mouseState.down = true;
           mouseState.downX = e.clientX;
+          mouseState.downY = e.clientY;
+          mouseState.downTs = Date.now();
+          mouseState.peakDx = 0;
+          mouseState.peakDy = 0;
           mouseState.anchorIdx = idx;
           mouseState.draggingRange = false;
           if (typeof svg.setPointerCapture === 'function') {
@@ -3332,7 +3735,13 @@
           var idx = nearestPointIndexFromClientX(e.clientX);
           if (idx < 0) return;
           if (mouseState.down) {
-            if (!mouseState.draggingRange && Math.abs(e.clientX - mouseState.downX) >= 6) {
+            var dx = e.clientX - mouseState.downX;
+            var dy = e.clientY - mouseState.downY;
+            if (Math.hypot(dx, dy) > Math.hypot(mouseState.peakDx, mouseState.peakDy)) {
+              mouseState.peakDx = dx;
+              mouseState.peakDy = dy;
+            }
+            if (!mouseState.draggingRange && Math.abs(dx) > 4) {
               mouseState.draggingRange = true;
             }
             if (mouseState.draggingRange) {
@@ -3340,7 +3749,12 @@
             }
             return;
           }
-          if (!state.rangeLocked) {
+          if (state.rangeLocked) {
+            return;
+          }
+          if (state.inspectMode === 'pinned') {
+            showChartHoverWhilePinned(idx);
+          } else {
             showChartScrub(idx, false);
           }
         });
@@ -3351,14 +3765,40 @@
             try { svg.releasePointerCapture(e.pointerId); } catch (err) {}
           }
           if (!mouseState.down) return;
+          var dx = e.clientX - mouseState.downX;
+          var dy = e.clientY - mouseState.downY;
+          if (Math.hypot(dx, dy) > Math.hypot(mouseState.peakDx, mouseState.peakDy)) {
+            mouseState.peakDx = dx;
+            mouseState.peakDy = dy;
+          }
           var wasDrag = mouseState.draggingRange;
+          var elapsed = Date.now() - mouseState.downTs;
+          var gesture = Lib.classifyGesture({
+            dx: mouseState.peakDx,
+            dy: mouseState.peakDy,
+            ms: elapsed,
+            pointerType: e.pointerType || 'mouse'
+          });
+          var anchorIdx = mouseState.anchorIdx;
           mouseState.down = false;
           mouseState.draggingRange = false;
           if (wasDrag) {
             state.rangeLocked = true;
             state.lastRangeLockTs = Date.now();
-          } else if (state.rangeLocked) {
-            clearChartSelection(true);
+          } else if (gesture === 'tap') {
+            if (state.rangeLocked) {
+              clearChartSelection(true);
+            } else {
+              var tapIdx = nearestPointIndexFromClientX(e.clientX);
+              if (tapIdx < 0) tapIdx = anchorIdx;
+              if (tapIdx >= 0) {
+                if (state.inspectMode === 'pinned' && state.pinnedIdx === tapIdx) {
+                  clearChartSelection(true);
+                } else {
+                  showChartPin(tapIdx, true);
+                }
+              }
+            }
           }
         });
 
@@ -3371,11 +3811,16 @@
         svg.addEventListener('pointerleave', function (e) {
           if (e.pointerType === 'touch') return;
           if (!mouseState.down && !state.rangeLocked) {
-            clearChartSelection(true);
+            if (state.inspectMode === 'pinned') {
+              hideHoverCrosshair(svg);
+            } else {
+              clearChartSelection(true);
+            }
           }
         });
 
         // Mobile touch state machine:
+        // - Tap (<= 8px, < 300ms) -> pin / unpin point
         // - Vertical swipe -> native page scroll (touch-action: pan-y)
         // - Horizontal drag -> scrub
         // - Two fingers OR long-press 300ms then drag -> range measurement
@@ -3383,6 +3828,9 @@
           mode: 'idle', // 'idle' | 'pending' | 'scroll' | 'scrub' | 'longpress-range' | 'pinch-range'
           startX: 0,
           startY: 0,
+          startTs: 0,
+          peakDx: 0,
+          peakDy: 0,
           anchorIdx: -1,
           longPressTimer: null
         };
@@ -3411,6 +3859,9 @@
           touchState.mode = 'pending';
           touchState.startX = t0.clientX;
           touchState.startY = t0.clientY;
+          touchState.startTs = Date.now();
+          touchState.peakDx = 0;
+          touchState.peakDy = 0;
           touchState.anchorIdx = nearestPointIndexFromClientX(t0.clientX);
           clearLongPressTimer();
           touchState.longPressTimer = setTimeout(function () {
@@ -3447,12 +3898,22 @@
           if (touchState.mode === 'pending') {
             var dx = t.clientX - touchState.startX;
             var dy = t.clientY - touchState.startY;
-            if (Math.hypot(dx, dy) > 8) {
+            if (Math.hypot(dx, dy) > Math.hypot(touchState.peakDx, touchState.peakDy)) {
+              touchState.peakDx = dx;
+              touchState.peakDy = dy;
+            }
+            if (Lib.classifyGesture({ dx: dx, dy: dy, ms: 0, pointerType: 'touch' }) === 'drag') {
               clearLongPressTimer();
               if (Math.abs(dx) > Math.abs(dy) * 1.15) {
                 touchState.mode = 'scrub';
                 var sIdx = nearestPointIndexFromClientX(t.clientX);
-                if (sIdx >= 0) showChartScrub(sIdx, false);
+                if (sIdx >= 0) {
+                  if (state.inspectMode === 'pinned') {
+                    showChartHoverWhilePinned(sIdx);
+                  } else {
+                    showChartScrub(sIdx, false);
+                  }
+                }
               } else {
                 touchState.mode = 'scroll';
               }
@@ -3463,11 +3924,17 @@
           if (touchState.mode === 'scrub') {
             e.preventDefault();
             var idx = nearestPointIndexFromClientX(t.clientX);
-            if (idx >= 0) showChartScrub(idx, false);
+            if (idx >= 0) {
+              if (state.inspectMode === 'pinned') {
+                showChartHoverWhilePinned(idx);
+              } else {
+                showChartScrub(idx, false);
+              }
+            }
           }
         }, { passive: false });
 
-        function endTouch(e) {
+        function endTouch(e, isCancel) {
           clearLongPressTimer();
           if (touchState.mode === 'pinch-range' || touchState.mode === 'longpress-range') {
             if (!e.touches || e.touches.length === 0) {
@@ -3478,15 +3945,33 @@
             return;
           }
           if (touchState.mode === 'scrub') {
-            clearChartSelection(true);
-          } else if (touchState.mode === 'pending' && state.rangeLocked) {
-            clearChartSelection(true);
+            if (state.inspectMode === 'pinned') {
+              hideHoverCrosshair(svg);
+            } else {
+              clearChartSelection(true);
+            }
+          } else if (touchState.mode === 'pending' && !isCancel) {
+            var gesture = Lib.classifyGesture({
+              dx: touchState.peakDx,
+              dy: touchState.peakDy,
+              ms: Date.now() - touchState.startTs,
+              pointerType: 'touch'
+            });
+            if (state.rangeLocked) {
+              clearChartSelection(true);
+            } else if (gesture === 'tap' && touchState.anchorIdx >= 0) {
+              if (state.inspectMode === 'pinned' && state.pinnedIdx === touchState.anchorIdx) {
+                clearChartSelection(true);
+              } else {
+                showChartPin(touchState.anchorIdx, true);
+              }
+            }
           }
           touchState.mode = 'idle';
         }
 
-        svg.addEventListener('touchend', endTouch, { passive: true });
-        svg.addEventListener('touchcancel', endTouch, { passive: true });
+        svg.addEventListener('touchend', function (e) { endTouch(e, false); }, { passive: true });
+        svg.addEventListener('touchcancel', function (e) { endTouch(e, true); }, { passive: true });
       }
 
       function getLinkedStockCode() {
@@ -3697,6 +4182,8 @@
           extraVals
         );
 
+        var hadChartFocus = Boolean(document.activeElement && els.chartSvgHost.contains(document.activeElement));
+
         state.chartModel = model;
         if (!extraVals) {
           state.baseYAxis = model.yAxis;
@@ -3707,8 +4194,31 @@
         els.chartDataWrap.innerHTML = model.tableHtml;
         bindSvgInteractions();
 
+        if (hadChartFocus) {
+          var newSvg = els.chartSvgHost.querySelector('svg');
+          if (newSvg && typeof newSvg.focus === 'function') {
+            try { newSvg.focus({ preventScroll: true }); } catch (err) { newSvg.focus(); }
+          }
+        }
+
         if (state.rangeLocked && state.rangeAnchorIdx >= 0 && state.rangeFocusIdx >= 0) {
           showChartRange(state.rangeAnchorIdx, state.rangeFocusIdx, false);
+        } else if (state.inspectMode === 'pinned' && state.pinnedSnapshot && state.pinnedSnapshot.mode === model.mode) {
+          var pinIdx = -1;
+          for (var pi = 0; pi < model.points.length; pi++) {
+            if (pointKey(model.mode, model.points[pi]) === state.pinnedKey) {
+              pinIdx = pi;
+              break;
+            }
+          }
+          if (pinIdx < 0 && state.pinnedIdx >= 0 && model.points.length > 0) {
+            pinIdx = Math.min(state.pinnedIdx, model.points.length - 1);
+          }
+          if (pinIdx >= 0) {
+            state.pinnedIdx = pinIdx;
+            var svgEl = els.chartSvgHost.querySelector('svg');
+            applyPinVisualsOnSvg(svgEl, model.points[pinIdx], model, state.pinnedSnapshot.vals);
+          }
         }
         if (!extraVals) {
           if (state.inspectMode === 'live') {
@@ -3727,6 +4237,7 @@
         state.baseYAxisExpanded = false;
         state.hoveredStockCode = null;
         state.pinnedStockCode = null;
+        state.chartDirty = false;
         clearChartSelection(false);
         var portfolio = state.latestPortfolio || computeCurrentPortfolio();
         renderChart(portfolio);
@@ -3927,6 +4438,12 @@
         for (var j = 0; j < ordered.length; j++) {
           var item = ordered[j];
           var sub = item.isEtf ? ('红利 ETF ' + item.code) : item.code;
+          var unit = item.isEtf ? ' 份' : ' 股';
+          var sharesText = Number(item.shares).toLocaleString('en-US') + unit;
+          var sharesCell = sharesText +
+            (item.initialShares !== item.shares
+              ? '<span class="stock-sub">建仓 ' + Number(item.initialShares).toLocaleString('en-US') + unit + '</span>'
+              : '');
           var priceCell = item.hasQuote
             ? formatPrice(item.price, item.isEtf)
             : (state.hasLoadedQuotes ? '<span class="muted">暂无报价</span>' : '<span class="muted">--</span>');
@@ -3950,7 +4467,8 @@
 
           html.push(
             '<tr' + clsAttr + ' data-code="' + Lib.escapeHtml(item.code) + '" tabindex="0">' +
-              '<td><span class="stock-name">' + Lib.escapeHtml(item.name) + '</span><span class="stock-sub">' + Lib.escapeHtml(sub) + '</span></td>' +
+              '<td><span class="stock-name">' + Lib.escapeHtml(item.name) + '</span><span class="stock-sub">' + Lib.escapeHtml(sub) + '<span class="sub-shares"> ' + sharesText + '</span></span></td>' +
+              '<td class="col-num col-shares">' + sharesCell + '</td>' +
               '<td class="col-num">' + (Number(item.cost) > 0 ? formatPrice(item.cost, item.isEtf) : '<span class="muted">--</span>') + '</td>' +
               '<td class="col-num">' + priceCell + '</td>' +
               '<td class="col-num">' + dayCell + '</td>' +
@@ -3989,8 +4507,16 @@
         els.scrollHoldingsLabel.textContent = '持仓 ' + count + ' 只';
         renderStatus(portfolio);
         renderLiveSummary(portfolio, Boolean(allowOdometer));
-        if (!state.rangeLocked && state.inspectMode === 'live') {
+        if (state.inspectMode === 'pinned') {
+          if (state.chartMode === 'today' && state.pinnedWasLatest) {
+            refreshPinnedLatestChart(portfolio);
+          } else {
+            state.chartDirty = true;
+          }
+        } else if (!state.rangeLocked && state.inspectMode === 'live') {
           renderChart(portfolio);
+        } else {
+          state.chartDirty = true;
         }
         renderRibbon(portfolio);
         renderTable(portfolio);
@@ -4076,13 +4602,26 @@
         if (e.shiftKey) {
           var anchor = state.rangeAnchorIdx >= 0
             ? state.rangeAnchorIdx
-            : (state.activeChartIdx >= 0 ? state.activeChartIdx : (step > 0 ? 0 : len - 1));
+            : (state.activeChartIdx >= 0
+              ? state.activeChartIdx
+              : (state.pinnedIdx >= 0 ? state.pinnedIdx : (step > 0 ? 0 : len - 1)));
           var curFocus = state.rangeFocusIdx >= 0
             ? state.rangeFocusIdx
             : anchor;
           var nextFocus = Math.max(0, Math.min(len - 1, curFocus + step));
           state.rangeLocked = true;
           showChartRange(anchor, nextFocus, true);
+          return;
+        }
+
+        if (state.inspectMode === 'pinned') {
+          var baseIdx = state.activeChartIdx >= 0 ? state.activeChartIdx : state.pinnedIdx;
+          var nextHoverIdx = baseIdx < 0
+            ? (step > 0 ? 0 : (len - 1))
+            : Math.max(0, Math.min(len - 1, baseIdx + step));
+          state.activeChartIdx = nextHoverIdx;
+          showChartHoverWhilePinned(nextHoverIdx);
+          els.chartLive.textContent = model.points[nextHoverIdx].label + '，按回车或空格固定该点';
           return;
         }
 
@@ -4115,6 +4654,10 @@
         });
         els.tabSince.addEventListener('click', function () {
           switchChartMode('since');
+        });
+        els.heroBackLive.addEventListener('click', function (e) {
+          e.stopPropagation();
+          clearChartSelection(true);
         });
 
         els.scrollHoldings.addEventListener('click', function () {
@@ -4157,22 +4700,52 @@
           } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
             e.preventDefault();
             handleChartArrowKey(e);
+          } else if (e.key === 'Enter' || e.key === ' ') {
+            if (state.chartModel && state.chartModel.points.length > 0 &&
+              document.activeElement && els.chartStage.contains(document.activeElement)) {
+              e.preventDefault();
+              var len = state.chartModel.points.length;
+              var targetIdx = state.activeChartIdx >= 0 && state.activeChartIdx < len
+                ? state.activeChartIdx
+                : (state.pinnedIdx >= 0 && state.pinnedIdx < len ? state.pinnedIdx : (len - 1));
+              if (state.inspectMode === 'pinned' && state.pinnedIdx === targetIdx) {
+                clearChartSelection(true);
+                els.chartLive.textContent = '已取消固定，回到实时';
+              } else {
+                showChartPin(targetIdx, true);
+              }
+            }
           } else if (e.key === 'Home') {
             if (state.chartModel && state.chartModel.points.length > 0 &&
               document.activeElement && els.chartStage.contains(document.activeElement)) {
               e.preventDefault();
-              showChartScrub(0, true);
+              if (state.inspectMode === 'pinned') {
+                state.activeChartIdx = 0;
+                showChartHoverWhilePinned(0);
+              } else {
+                showChartScrub(0, true);
+              }
             }
           } else if (e.key === 'End') {
             if (state.chartModel && state.chartModel.points.length > 0 &&
               document.activeElement && els.chartStage.contains(document.activeElement)) {
               e.preventDefault();
-              showChartScrub(state.chartModel.points.length - 1, true);
+              var lastIdx = state.chartModel.points.length - 1;
+              if (state.inspectMode === 'pinned') {
+                state.activeChartIdx = lastIdx;
+                showChartHoverWhilePinned(lastIdx);
+              } else {
+                showChartScrub(lastIdx, true);
+              }
             }
           } else if (e.key === 'Escape') {
             hideRibbonTooltip();
             if (state.inspectMode !== 'live' || state.rangeLocked) {
+              var wasPinned = state.inspectMode === 'pinned';
               clearChartSelection(true);
+              if (wasPinned) {
+                els.chartLive.textContent = '已取消固定，回到实时';
+              }
             }
             if (state.hoveredStockCode || state.pinnedStockCode) {
               state.hoveredStockCode = null;
@@ -4186,7 +4759,7 @@
         root.addEventListener('resize', function () {
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = setTimeout(function () {
-            if (!state.rangeLocked && state.inspectMode === 'live') {
+            if (!state.rangeLocked && (state.inspectMode === 'live' || state.inspectMode === 'pinned')) {
               renderChart(state.latestPortfolio || computeCurrentPortfolio());
               updateLinkedStockVisuals();
             }

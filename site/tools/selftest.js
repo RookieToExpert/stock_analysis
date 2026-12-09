@@ -608,7 +608,78 @@ function run() {
   assert.strictEqual(diffCarry.slots[10].changed, true);  // 9 -> 1
   assert.strictEqual(diffCarry.slots[0].changed, true);   // new leading 1
 
-  // 17. Static design, tokens & accessibility constraints
+  // 17. Click-to-pin pure functions: pinnedValues, classifyGesture, formatPinnedAriaLabel
+  // 17a. pinnedValues - 'since' view (multi-day & 1-point inception day)
+  const pinSinceMulti = Lib.pinnedValues(
+    'since',
+    { date: '2026-12-15', label: '2026-12-15', totalAsset: 1050000, benchNav: 1.03, benchPct: 0.03 },
+    { baseTotal: 999257.53 }
+  );
+  approxEqual(pinSinceMulti.paperValue, 1050000, 1e-6, 'since pinned paperValue');
+  approxEqual(pinSinceMulti.benchValue, 999257.53 * 1.03, 1e-6, 'since pinned benchValue');
+  approxEqual(pinSinceMulti.diff, 1050000 - 999257.53 * 1.03, 1e-6, 'since pinned diff');
+
+  const pinSinceSingle = Lib.pinnedValues(
+    'since',
+    since1Closed.points[0],
+    { baseTotal: since1Closed.baseTotal }
+  );
+  approxEqual(pinSinceSingle.paperValue, PAPER.nav[0].total, 1e-6, '1-point since paperValue');
+  approxEqual(pinSinceSingle.benchValue, PAPER.nav[0].total * PAPER.nav[0].bench_nav, 1e-6, '1-point since benchValue');
+  approxEqual(pinSinceSingle.diff, 0, 1e-6, '1-point since diff');
+
+  // 17b. pinnedValues - 'today' view (multi-minute & 1-point intraday)
+  approxEqual(intraday.prevTotal, 10000, 1e-9, 'intraday prevTotal');
+  const pinTodayMid = Lib.pinnedValues('today', intraday.points[1], { prevTotal: intraday.prevTotal });
+  approxEqual(pinTodayMid.paperValue, 10140, 1e-6, 'today 0931 paperValue');
+  approxEqual(pinTodayMid.benchValue, 10050, 1e-6, 'today 0931 benchValue');
+  approxEqual(pinTodayMid.diff, 90, 1e-6, 'today 0931 diff');
+
+  const singleMinIntraday = Lib.buildIntradaySeries(miniPaper, miniQuotes, {
+    '600001': [{ time: '0930', price: 10.2 }],
+    '000002': [{ time: '0930', price: 20.2 }],
+    '515080': [{ time: '0930', price: 2.04 }],
+  });
+  assert.strictEqual(singleMinIntraday.points.length, 1);
+  const pinTodaySingle = Lib.pinnedValues(
+    'today',
+    singleMinIntraday.points[0],
+    { prevTotal: singleMinIntraday.prevTotal }
+  );
+  approxEqual(pinTodaySingle.paperValue, 10130, 1e-6, '1-point today paperValue');
+  approxEqual(pinTodaySingle.benchValue, 10200, 1e-6, '1-point today benchValue');
+  approxEqual(pinTodaySingle.diff, -70, 1e-6, '1-point today negative diff');
+
+  const pinNoBench = Lib.pinnedValues('today', { totalAsset: 10100, benchPct: null }, { prevTotal: 10000 });
+  approxEqual(pinNoBench.paperValue, 10100, 1e-6, 'no-bench paperValue');
+  assert.strictEqual(pinNoBench.benchValue, null);
+  assert.strictEqual(pinNoBench.diff, null);
+  assert.deepStrictEqual({ ...Lib.pinnedValues('since', null, {}) }, { paperValue: null, benchValue: null, diff: null });
+
+  // 17c. classifyGesture boundary assertions (mouse 4/5px, touch 8/9px, 299/300ms)
+  assert.strictEqual(Lib.classifyGesture({ dx: 4, dy: 0, ms: 120, pointerType: 'mouse' }), 'tap', 'mouse 4px -> tap');
+  assert.strictEqual(Lib.classifyGesture({ dx: 5, dy: 0, ms: 120, pointerType: 'mouse' }), 'drag', 'mouse 5px -> drag');
+  assert.strictEqual(Lib.classifyGesture({ dx: 3, dy: 4, ms: 120, pointerType: 'mouse' }), 'drag', 'mouse hypot 5px -> drag');
+  assert.strictEqual(Lib.classifyGesture({ dx: 0, dy: 4, ms: 400, pointerType: 'mouse' }), 'tap', 'mouse 4px long click -> tap');
+  assert.strictEqual(Lib.classifyGesture({ dx: 8, dy: 0, ms: 120, pointerType: 'touch' }), 'tap', 'touch 8px -> tap');
+  assert.strictEqual(Lib.classifyGesture({ dx: 9, dy: 0, ms: 120, pointerType: 'touch' }), 'drag', 'touch 9px -> drag');
+  assert.strictEqual(Lib.classifyGesture({ dx: 0, dy: 0, ms: 299, pointerType: 'touch' }), 'tap', 'touch 299ms -> tap');
+  assert.strictEqual(Lib.classifyGesture({ dx: 0, dy: 0, ms: 300, pointerType: 'touch' }), 'longpress', 'touch 300ms -> longpress');
+  assert.strictEqual(Lib.classifyGesture({ dx: 8, dy: 0, ms: 299, pointerType: 'touch' }), 'tap', 'touch 8px 299ms -> tap');
+  assert.strictEqual(Lib.classifyGesture({ dx: 8, dy: 0, ms: 300, pointerType: 'touch' }), 'longpress', 'touch 8px 300ms -> longpress');
+  assert.strictEqual(Lib.classifyGesture({ dx: 9, dy: 0, ms: 300, pointerType: 'touch' }), 'drag', 'touch 9px 300ms -> drag');
+
+  // 17d. Pinned aria-label & SVG pin layer markup
+  const pinAria = Lib.formatPinnedAriaLabel('today', intraday.points[1], pinTodayMid);
+  assert(pinAria.includes('09:31') && pinAria.includes('10,140.00') && pinAria.includes('10,050.00') && pinAria.includes('+90.00'),
+    'pinned aria-label must describe time, paperValue, benchValue, and diff');
+  assert(chart1Closed.svgHtml.includes('class="chart-pin-layer"'), 'chart SVG must contain pin layer');
+  assert(chart1Closed.svgHtml.includes('stroke="#F2F2F0" stroke-opacity="0.4"'), 'pin line must be #F2F2F0 at 40% opacity');
+  assert(chart1Closed.svgHtml.includes('class="chart-pin-dot-paper" cx="0" cy="0" r="4"'), 'pin paper dot must be 8px (r=4)');
+  assert(chart1Closed.svgHtml.includes('class="chart-pin-dot-bench" cx="0" cy="0" r="4"'), 'pin bench dot must be 8px (r=4)');
+  assert(html.includes('id="hero-back-live"') && html.includes('回到实时'), 'page must include 回到实时 button');
+
+  // 18. Static design, tokens & accessibility constraints
   assert(!/\bfetch\s*\(/.test(html), 'index.html must not use fetch()');
   assert(!html.includes('·'), 'index.html must not use middle dot');
   assert(!html.includes('→'), 'index.html must not use arrow');
