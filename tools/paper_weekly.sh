@@ -11,14 +11,15 @@ git pull --rebase
 nav_date=$(env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
     -u ALL_PROXY -u all_proxy -u STOCK_PROXY python3 model/paper_nav.py)
 printf '估值日 %s\n' "$nav_date"
-git add -- portfolio/paper
-if git diff --cached --quiet -- portfolio/paper; then
+python3 -I site/build_data.py
+git add -- portfolio/paper site/data.js
+if git diff --cached --quiet -- portfolio/paper site/data.js; then
     :
 else
     diff_status=$?
     if [[ "$diff_status" -ne 1 ]]; then
         exit "$diff_status"
     fi
-    git commit --only -m "paper: weekly NAV $nav_date" -- portfolio/paper
+    git commit --only -m "paper: weekly NAV $nav_date" -- portfolio/paper site/data.js
 fi
 git push

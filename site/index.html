@@ -1,0 +1,1224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>模拟盘</title>
+  <style>
+    :root {
+      --bg: #EDEFF2;
+      --text: #1B1F24;
+      --up: #C8312B;
+      --down: #1E8A5A;
+      --down-text: #17784D;
+      --muted: #7A828C;
+      --muted-text: #5E6670;
+      --line: #D4D8DE;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 36px 24px 56px;
+      text-align: left;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .up {
+      color: var(--up);
+    }
+
+    .down {
+      color: var(--down-text);
+    }
+
+    .flat,
+    .muted {
+      color: var(--muted-text);
+    }
+
+    /* Focus visibility */
+    :focus-visible {
+      outline: 2px solid var(--text);
+      outline-offset: 2px;
+    }
+
+    /* Top bar */
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .status {
+      font-size: 13px;
+      color: var(--muted-text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Error banner */
+    .error-banner {
+      display: none;
+      margin: 0 0 18px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      font-size: 15px;
+      color: var(--up);
+    }
+
+    .error-banner.visible {
+      display: block;
+    }
+
+    /* Summary row */
+    .summary {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px 28px;
+      margin-bottom: 28px;
+    }
+
+    .total-asset {
+      font-size: 40px;
+      font-weight: 500;
+      line-height: 1.15;
+      letter-spacing: -0.01em;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px 22px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .metric-label {
+      color: var(--muted-text);
+    }
+
+    /* Holdings color ribbon */
+    .ribbon-wrap {
+      position: relative;
+      margin-bottom: 32px;
+    }
+
+    .ribbon {
+      display: flex;
+      width: 100%;
+      height: 56px;
+      gap: 2px;
+      background: var(--bg);
+    }
+
+    .ribbon-seg {
+      flex: 1 1 0;
+      min-width: 2px;
+      height: 100%;
+      padding: 0;
+      margin: 0;
+      border: 0;
+      background: var(--line);
+      cursor: pointer;
+      appearance: none;
+      transition: background-color 0.4s ease, flex-grow 0.4s ease;
+    }
+
+    .ribbon-seg:focus-visible {
+      outline: 2px solid var(--text);
+      outline-offset: 2px;
+      position: relative;
+      z-index: 2;
+    }
+
+    .ribbon-tooltip {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 0;
+      padding: 4px 10px;
+      background: var(--text);
+      color: var(--bg);
+      font-size: 13px;
+      line-height: 1.4;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      z-index: 10;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ribbon-tooltip.visible {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    /* Table */
+    .holdings-table {
+      width: 100%;
+      border-collapse: collapse;
+      border-spacing: 0;
+      margin-bottom: 36px;
+    }
+
+    .holdings-table thead th {
+      padding: 0 0 10px;
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--muted-text);
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      white-space: nowrap;
+    }
+
+    .holdings-table thead th.col-num,
+    .holdings-table thead th.col-spark {
+      text-align: right;
+    }
+
+    .sort-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      padding: 2px 0;
+      margin: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .sort-btn:hover {
+      color: var(--text);
+    }
+
+    .sort-indicator {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      vertical-align: middle;
+    }
+
+    th[aria-sort="ascending"] .sort-btn,
+    th[aria-sort="descending"] .sort-btn {
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    .holdings-table tbody td {
+      padding: 10px 0;
+      font-size: 15px;
+      vertical-align: middle;
+    }
+
+    .holdings-table tbody tr:first-child td {
+      padding-top: 14px;
+    }
+
+    .holdings-table tbody tr.etf-row td {
+      padding-top: 16px;
+    }
+
+    .holdings-table tbody td.col-num,
+    .holdings-table tbody td.col-spark {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      padding-left: 16px;
+    }
+
+    .stock-name {
+      display: block;
+      font-size: 15px;
+      color: var(--text);
+      line-height: 1.35;
+    }
+
+    .stock-sub {
+      display: block;
+      font-size: 13px;
+      color: var(--muted-text);
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .spark-wrap {
+      display: inline-block;
+      width: 120px;
+      height: 28px;
+      vertical-align: middle;
+    }
+
+    .spark-svg {
+      display: block;
+      width: 120px;
+      height: 28px;
+    }
+
+    /* Footer */
+    .footer {
+      font-size: 13px;
+      color: var(--muted-text);
+      line-height: 1.65;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .footer p {
+      margin: 0;
+    }
+
+    @media (max-width: 639px) {
+      .page {
+        padding: 24px 16px 40px;
+      }
+
+      .ribbon {
+        height: 40px;
+      }
+
+      .col-weight,
+      .col-spark {
+        display: none;
+      }
+
+      .holdings-table tbody td.col-num {
+        padding-left: 10px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ribbon-seg {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <h1 class="title">模拟盘</h1>
+      <div id="status" class="status" aria-live="polite">行情加载中</div>
+    </header>
+
+    <p id="error-banner" class="error-banner" role="alert">行情没有加载出来，检查网络后刷新页面</p>
+
+    <section class="summary" aria-label="总览">
+      <div id="total-asset" class="total-asset">--</div>
+      <div class="metrics">
+        <span class="metric">
+          <span class="metric-label">今日</span>
+          <span id="metric-day" class="num muted">--</span>
+        </span>
+        <span class="metric">
+          <span class="metric-label">建仓以来</span>
+          <span id="metric-since" class="num muted">--</span>
+        </span>
+        <span class="metric">
+          <span class="metric-label">红利 ETF</span>
+          <span id="metric-etf" class="num muted">--</span>
+        </span>
+      </div>
+    </section>
+
+    <section class="ribbon-wrap" aria-label="持仓色带">
+      <div id="ribbon-tooltip" class="ribbon-tooltip" role="tooltip"></div>
+      <div id="ribbon" class="ribbon"></div>
+    </section>
+
+    <table class="holdings-table" aria-label="持仓清单">
+      <thead>
+        <tr>
+          <th scope="col">名称</th>
+          <th scope="col" class="col-num">现价</th>
+          <th scope="col" class="col-num" id="th-day" aria-sort="none">
+            <button type="button" class="sort-btn" data-sort="dayPct">
+              <span>今日</span>
+              <span class="sort-indicator" aria-hidden="true"></span>
+            </button>
+          </th>
+          <th scope="col" class="col-num" id="th-since" aria-sort="none">
+            <button type="button" class="sort-btn" data-sort="sincePct">
+              <span>建仓以来</span>
+              <span class="sort-indicator" aria-hidden="true"></span>
+            </button>
+          </th>
+          <th scope="col" class="col-num col-weight" id="th-weight" aria-sort="descending">
+            <button type="button" class="sort-btn" data-sort="weight">
+              <span>市值占比</span>
+              <span class="sort-indicator" aria-hidden="true"></span>
+            </button>
+          </th>
+          <th scope="col" class="col-spark">今日走势</th>
+        </tr>
+      </thead>
+      <tbody id="holdings-body"></tbody>
+    </table>
+
+    <footer class="footer">
+      <p id="footer-text"></p>
+    </footer>
+  </main>
+
+  <script src="data.js"></script>
+  <script>
+    (function (root) {
+      'use strict';
+
+      var BASE_RGB = [212, 216, 222]; // #D4D8DE
+      var UP_RGB = [200, 49, 43];     // #C8312B
+      var DOWN_RGB = [30, 138, 90];   // #1E8A5A
+      var COLOR_CAP = 0.03;
+
+      function toTencentCode(code) {
+        var s = String(code || '').trim();
+        if (!s) return '';
+        var prefix = (s.charAt(0) === '6' || s.charAt(0) === '5') ? 'sh' : 'sz';
+        return prefix + s;
+      }
+
+      function parseQuote(raw) {
+        if (typeof raw !== 'string' || !raw) return null;
+        var parts = raw.split('~');
+        if (parts.length < 31) return null;
+        var name = parts[1] || '';
+        var code = parts[2] || '';
+        var rawPrice = parseFloat(parts[3]);
+        var prevClose = parseFloat(parts[4]);
+        var timestamp = (parts[30] || '').trim();
+        if (!code || !Number.isFinite(rawPrice) || !Number.isFinite(prevClose) || prevClose <= 0 || rawPrice < 0) {
+          return null;
+        }
+        var price = rawPrice === 0 ? prevClose : rawPrice;
+        var change = price - prevClose;
+        var changePct = change / prevClose;
+        return {
+          name: name,
+          code: code,
+          price: price,
+          prevClose: prevClose,
+          change: change,
+          changePct: changePct,
+          timestamp: timestamp
+        };
+      }
+
+      function parseMinute(payload, secid) {
+        var rows = null;
+        if (Array.isArray(payload)) {
+          rows = payload;
+        } else if (payload && payload.data && secid && payload.data[secid] &&
+          payload.data[secid].data && Array.isArray(payload.data[secid].data.data)) {
+          rows = payload.data[secid].data.data;
+        }
+        if (!rows) return [];
+        var out = [];
+        for (var i = 0; i < rows.length; i++) {
+          var line = rows[i];
+          if (typeof line !== 'string') continue;
+          var parts = line.trim().split(/\s+/);
+          if (parts.length < 2) continue;
+          var time = parts[0];
+          var price = parseFloat(parts[1]);
+          if (!/^\d{4}$/.test(time) || !Number.isFinite(price) || price <= 0) continue;
+          out.push({ time: time, price: price });
+        }
+        return out;
+      }
+
+      var shanghaiFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Shanghai',
+        weekday: 'short',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23'
+      });
+
+      function getShanghaiParts(date) {
+        var d = date instanceof Date ? date : new Date(date);
+        var parts = shanghaiFormatter.formatToParts(d);
+        var map = {};
+        for (var i = 0; i < parts.length; i++) {
+          map[parts[i].type] = parts[i].value;
+        }
+        return {
+          weekday: map.weekday,
+          year: Number(map.year),
+          month: Number(map.month),
+          day: Number(map.day),
+          hour: Number(map.hour) % 24,
+          minute: Number(map.minute),
+          second: Number(map.second)
+        };
+      }
+
+      function getMarketPhase(date) {
+        var p = getShanghaiParts(date);
+        if (p.weekday === 'Sat' || p.weekday === 'Sun') {
+          return 'closed';
+        }
+        var sec = p.hour * 3600 + p.minute * 60 + p.second;
+        var amStart = 9 * 3600 + 30 * 60;
+        var amEnd = 11 * 3600 + 30 * 60;
+        var pmStart = 13 * 3600;
+        var pmEnd = 15 * 3600;
+        if ((sec >= amStart && sec <= amEnd) || (sec >= pmStart && sec <= pmEnd)) {
+          return 'trading';
+        }
+        if (sec < amStart) {
+          return 'pre_open';
+        }
+        if (sec > amEnd && sec < pmStart) {
+          return 'lunch';
+        }
+        return 'closed';
+      }
+
+      function isTradingTime(date) {
+        return getMarketPhase(date) === 'trading';
+      }
+
+      function formatShanghaiTime(date) {
+        var p = getShanghaiParts(date);
+        return pad2(p.hour) + ':' + pad2(p.minute) + ':' + pad2(p.second);
+      }
+
+      function pad2(n) {
+        return n < 10 ? '0' + n : String(n);
+      }
+
+      function formatQuoteTimestamp(ts) {
+        if (typeof ts !== 'string' || !/^\d{14}$/.test(ts)) return '';
+        return ts.slice(4, 6) + '-' + ts.slice(6, 8) + ' ' + ts.slice(8, 10) + ':' + ts.slice(10, 12);
+      }
+
+      function toHex(n) {
+        var clamped = Math.max(0, Math.min(255, Math.round(n)));
+        var h = clamped.toString(16).toUpperCase();
+        return h.length === 1 ? '0' + h : h;
+      }
+
+      function ribbonColor(changePct) {
+        if (!Number.isFinite(changePct) || changePct === 0) {
+          return '#D4D8DE';
+        }
+        var t = Math.min(Math.abs(changePct) / COLOR_CAP, 1);
+        var target = changePct > 0 ? UP_RGB : DOWN_RGB;
+        var r = BASE_RGB[0] + (target[0] - BASE_RGB[0]) * t;
+        var g = BASE_RGB[1] + (target[1] - BASE_RGB[1]) * t;
+        var b = BASE_RGB[2] + (target[2] - BASE_RGB[2]) * t;
+        return '#' + toHex(r) + toHex(g) + toHex(b);
+      }
+
+      function minuteIndex(hhmm) {
+        if (typeof hhmm !== 'string' || !/^\d{4}$/.test(hhmm)) return 0;
+        var hh = Number(hhmm.slice(0, 2));
+        var mm = Number(hhmm.slice(2, 4));
+        var mins = hh * 60 + mm;
+        if (mins <= 11 * 60 + 30) {
+          return Math.max(0, Math.min(120, mins - (9 * 60 + 30)));
+        }
+        return Math.max(120, Math.min(240, 120 + (mins - 13 * 60)));
+      }
+
+      function computePortfolio(paper, quotesMap) {
+        var quotes = quotesMap || {};
+        var cash = Number(paper.cash) || 0;
+        var initialCapital = Number(paper.initial_capital) || 1000000;
+        var items = [];
+        var quotedCount = 0;
+        var latestTimestamp = '';
+
+        function buildItem(src, isEtf) {
+          var q = quotes[src.code] || null;
+          var hasQuote = Boolean(q);
+          if (hasQuote) {
+            quotedCount += 1;
+            if (q.timestamp && q.timestamp > latestTimestamp) {
+              latestTimestamp = q.timestamp;
+            }
+          }
+          var price = hasQuote ? q.price : null;
+          var prevClose = hasQuote ? q.prevClose : null;
+          var fallbackPrice = Number(src.cost) || 0;
+          var mv = (hasQuote ? price : fallbackPrice) * src.shares;
+          var prevMv = (hasQuote ? prevClose : fallbackPrice) * src.shares;
+          var dayPct = hasQuote ? q.changePct : null;
+          var sincePct = hasQuote && src.cost > 0 ? (price - src.cost) / src.cost : null;
+          return {
+            code: src.code,
+            secid: toTencentCode(src.code),
+            name: src.name,
+            shares: src.shares,
+            cost: src.cost,
+            isEtf: isEtf,
+            hasQuote: hasQuote,
+            price: price,
+            prevClose: prevClose,
+            marketValue: mv,
+            prevMarketValue: prevMv,
+            dayPct: dayPct,
+            sincePct: sincePct,
+            weight: 0
+          };
+        }
+
+        for (var i = 0; i < paper.holdings.length; i++) {
+          items.push(buildItem(paper.holdings[i], false));
+        }
+        var etfItem = buildItem(paper.etf, true);
+        items.push(etfItem);
+
+        var totalStockAndEtf = 0;
+        var prevStockAndEtf = 0;
+        for (var j = 0; j < items.length; j++) {
+          totalStockAndEtf += items[j].marketValue;
+          prevStockAndEtf += items[j].prevMarketValue;
+        }
+        var totalAsset = totalStockAndEtf + cash;
+        var prevTotalAsset = prevStockAndEtf + cash;
+
+        for (var k = 0; k < items.length; k++) {
+          items[k].weight = totalAsset > 0 ? items[k].marketValue / totalAsset : 0;
+        }
+
+        var dayChangeTotal = totalAsset - prevTotalAsset;
+        var dayChangePct = prevTotalAsset > 0 ? dayChangeTotal / prevTotalAsset : 0;
+        var sinceChangeTotal = totalAsset - initialCapital;
+        var sinceChangePct = initialCapital > 0 ? sinceChangeTotal / initialCapital : 0;
+
+        return {
+          items: items,
+          etfItem: etfItem,
+          cash: cash,
+          totalAsset: totalAsset,
+          prevTotalAsset: prevTotalAsset,
+          dayChangeTotal: dayChangeTotal,
+          dayChangePct: dayChangePct,
+          sinceChangeTotal: sinceChangeTotal,
+          sinceChangePct: sinceChangePct,
+          quotedCount: quotedCount,
+          totalCount: items.length,
+          allFailed: quotedCount === 0,
+          latestTimestamp: latestTimestamp
+        };
+      }
+
+      root.PaperLib = {
+        toTencentCode: toTencentCode,
+        parseQuote: parseQuote,
+        parseMinute: parseMinute,
+        getShanghaiParts: getShanghaiParts,
+        getMarketPhase: getMarketPhase,
+        isTradingTime: isTradingTime,
+        formatShanghaiTime: formatShanghaiTime,
+        formatQuoteTimestamp: formatQuoteTimestamp,
+        ribbonColor: ribbonColor,
+        minuteIndex: minuteIndex,
+        computePortfolio: computePortfolio
+      };
+    })(typeof window !== 'undefined' ? window : globalThis);
+
+    (function (root) {
+      'use strict';
+
+      if (typeof document === 'undefined' || !root.PaperLib) {
+        return;
+      }
+
+      var Lib = root.PaperLib;
+      var PAPER = root.PAPER;
+      if (!PAPER) {
+        return;
+      }
+
+      var QUOTE_INTERVAL_MS = 30000;
+      var MINUTE_INTERVAL_MS = 120000;
+      var SCRIPT_TIMEOUT_MS = 10000;
+
+      var state = {
+        quotes: {},
+        minutes: {},
+        sortKey: 'weight',
+        sortDir: 'desc',
+        lastQuoteRefresh: null,
+        hasLoadedQuotes: false,
+        quoteTimer: null,
+        minuteTimer: null,
+        ribbonNodes: Object.create(null)
+      };
+
+      var els = {
+        status: document.getElementById('status'),
+        errorBanner: document.getElementById('error-banner'),
+        totalAsset: document.getElementById('total-asset'),
+        metricDay: document.getElementById('metric-day'),
+        metricSince: document.getElementById('metric-since'),
+        metricEtf: document.getElementById('metric-etf'),
+        ribbonWrap: document.querySelector('.ribbon-wrap'),
+        ribbon: document.getElementById('ribbon'),
+        ribbonTooltip: document.getElementById('ribbon-tooltip'),
+        tbody: document.getElementById('holdings-body'),
+        footerText: document.getElementById('footer-text')
+      };
+
+      function getAllSymbols() {
+        var list = [];
+        for (var i = 0; i < PAPER.holdings.length; i++) {
+          var code = PAPER.holdings[i].code;
+          list.push({ code: code, secid: Lib.toTencentCode(code) });
+        }
+        list.push({ code: PAPER.etf.code, secid: Lib.toTencentCode(PAPER.etf.code) });
+        return list;
+      }
+
+      function clearGlobal(name) {
+        try {
+          delete root[name];
+        } catch (e) {
+          root[name] = undefined;
+        }
+      }
+
+      function loadScript(url, charset) {
+        return new Promise(function (resolve, reject) {
+          var script = document.createElement('script');
+          var settled = false;
+          var timer = setTimeout(function () {
+            finish(false);
+          }, SCRIPT_TIMEOUT_MS);
+
+          function finish(ok) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            script.onload = null;
+            script.onerror = null;
+            if (script.parentNode) {
+              script.parentNode.removeChild(script);
+            }
+            if (ok) {
+              resolve();
+            } else {
+              reject(new Error('Script load failed: ' + url));
+            }
+          }
+
+          script.async = true;
+          if (charset) {
+            script.charset = charset;
+          }
+          script.onload = function () { finish(true); };
+          script.onerror = function () { finish(false); };
+          script.src = url;
+          document.head.appendChild(script);
+        });
+      }
+
+      function fetchQuotes() {
+        var symbols = getAllSymbols();
+        var secids = symbols.map(function (s) { return s.secid; });
+        var url = 'https://qt.gtimg.cn/q=' + secids.join(',');
+        return loadScript(url, 'gbk').then(function () {
+          var nextQuotes = {};
+          for (var i = 0; i < symbols.length; i++) {
+            var sym = symbols[i];
+            var varName = 'v_' + sym.secid;
+            var raw = root[varName];
+            clearGlobal(varName);
+            var parsed = Lib.parseQuote(raw);
+            if (parsed) {
+              nextQuotes[sym.code] = parsed;
+            }
+          }
+          state.quotes = nextQuotes;
+          state.lastQuoteRefresh = new Date();
+          state.hasLoadedQuotes = true;
+          render();
+        }).catch(function () {
+          for (var i = 0; i < symbols.length; i++) {
+            clearGlobal('v_' + symbols[i].secid);
+          }
+          state.quotes = {};
+          state.lastQuoteRefresh = new Date();
+          state.hasLoadedQuotes = true;
+          render();
+        });
+      }
+
+      function fetchSingleMinute(sym) {
+        var varName = 'min_' + sym.secid;
+        var url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?_var=' +
+          encodeURIComponent(varName) + '&code=' + encodeURIComponent(sym.secid);
+        return loadScript(url, 'utf-8').then(function () {
+          var payload = root[varName];
+          clearGlobal(varName);
+          var pts = Lib.parseMinute(payload, sym.secid);
+          if (pts.length > 0) {
+            state.minutes[sym.code] = pts;
+          }
+        }).catch(function () {
+          clearGlobal(varName);
+        });
+      }
+
+      function fetchAllMinutes() {
+        var symbols = getAllSymbols();
+        var concurrency = 5;
+        var index = 0;
+
+        function worker() {
+          if (index >= symbols.length) {
+            return Promise.resolve();
+          }
+          var sym = symbols[index++];
+          return fetchSingleMinute(sym).then(worker);
+        }
+
+        var runners = [];
+        for (var i = 0; i < concurrency; i++) {
+          runners.push(worker());
+        }
+        return Promise.all(runners).then(function () {
+          renderTable(Lib.computePortfolio(PAPER, state.quotes));
+        });
+      }
+
+      function formatMoney(val) {
+        return Number(val).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        });
+      }
+
+      function formatSignedMoney(val) {
+        if (!Number.isFinite(val)) return '--';
+        var sign = val > 0 ? '+' : (val < 0 ? '-' : '');
+        return sign + formatMoney(Math.abs(val));
+      }
+
+      function formatSignedPct(val) {
+        if (!Number.isFinite(val)) return '--';
+        var pct = val * 100;
+        var sign = pct > 0 ? '+' : '';
+        return sign + pct.toFixed(2) + '%';
+      }
+
+      function formatPrice(val, isEtf) {
+        if (!Number.isFinite(val)) return '暂无报价';
+        return val.toFixed(isEtf ? 3 : 2);
+      }
+
+      function trendClass(val) {
+        if (!Number.isFinite(val) || val === 0) return 'flat';
+        return val > 0 ? 'up' : 'down';
+      }
+
+      function renderStatus(portfolio) {
+        var now = state.lastQuoteRefresh || new Date();
+        var phase = Lib.getMarketPhase(now);
+        if (!state.hasLoadedQuotes) {
+          els.status.textContent = '行情加载中';
+          return;
+        }
+        if (portfolio.allFailed) {
+          els.status.textContent = '行情加载失败';
+          return;
+        }
+        var tsText = Lib.formatQuoteTimestamp(portfolio.latestTimestamp);
+        var suffix = portfolio.quotedCount < portfolio.totalCount
+          ? '，缺 ' + (portfolio.totalCount - portfolio.quotedCount) + ' 只报价'
+          : '';
+        if (phase === 'trading') {
+          els.status.textContent = '交易中，' + Lib.formatShanghaiTime(now) + ' 更新' + suffix;
+        } else if (phase === 'pre_open') {
+          els.status.textContent = '未开盘' + (tsText ? '，数据截至 ' + tsText : '') + suffix;
+        } else if (phase === 'lunch') {
+          els.status.textContent = '午间休市' + (tsText ? '，数据截至 ' + tsText : '') + suffix;
+        } else {
+          els.status.textContent = '已收盘' + (tsText ? '，数据截至 ' + tsText : '') + suffix;
+        }
+      }
+
+      function renderSummary(portfolio) {
+        if (state.hasLoadedQuotes && portfolio.allFailed) {
+          els.errorBanner.classList.add('visible');
+          els.totalAsset.textContent = '--';
+          els.metricDay.textContent = '--';
+          els.metricDay.className = 'num muted';
+          els.metricSince.textContent = '--';
+          els.metricSince.className = 'num muted';
+          els.metricEtf.textContent = '--';
+          els.metricEtf.className = 'num muted';
+          return;
+        }
+
+        els.errorBanner.classList.remove('visible');
+        if (!state.hasLoadedQuotes) {
+          return;
+        }
+
+        els.totalAsset.textContent = formatMoney(portfolio.totalAsset);
+        els.totalAsset.setAttribute('aria-label', '总资产 ' + formatMoney(portfolio.totalAsset) + ' 元');
+
+        els.metricDay.textContent = formatSignedMoney(portfolio.dayChangeTotal) +
+          ' (' + formatSignedPct(portfolio.dayChangePct) + ')';
+        els.metricDay.className = 'num ' + trendClass(portfolio.dayChangeTotal);
+
+        els.metricSince.textContent = formatSignedMoney(portfolio.sinceChangeTotal) +
+          ' (' + formatSignedPct(portfolio.sinceChangePct) + ')';
+        els.metricSince.className = 'num ' + trendClass(portfolio.sinceChangeTotal);
+
+        if (portfolio.etfItem.hasQuote) {
+          els.metricEtf.textContent = formatSignedPct(portfolio.etfItem.dayPct);
+          els.metricEtf.className = 'num ' + trendClass(portfolio.etfItem.dayPct);
+        } else {
+          els.metricEtf.textContent = '暂无报价';
+          els.metricEtf.className = 'num muted';
+        }
+      }
+
+      function showTooltip(seg, text) {
+        var tip = els.ribbonTooltip;
+        tip.textContent = text;
+        tip.classList.add('visible');
+        var wrapWidth = els.ribbonWrap.clientWidth;
+        var tipWidth = tip.offsetWidth;
+        var center = seg.offsetLeft + seg.offsetWidth / 2;
+        var left = center - tipWidth / 2;
+        if (left < 0) left = 0;
+        if (left + tipWidth > wrapWidth) left = Math.max(0, wrapWidth - tipWidth);
+        tip.style.left = left + 'px';
+      }
+
+      function hideTooltip() {
+        els.ribbonTooltip.classList.remove('visible');
+      }
+
+      function renderRibbon(portfolio) {
+        var sorted = portfolio.items.slice().sort(function (a, b) {
+          return b.marketValue - a.marketValue || a.code.localeCompare(b.code);
+        });
+
+        for (var i = 0; i < sorted.length; i++) {
+          var item = sorted[i];
+          var seg = state.ribbonNodes[item.code];
+          if (!seg) {
+            seg = document.createElement('button');
+            seg.type = 'button';
+            seg.className = 'ribbon-seg';
+            seg.dataset.code = item.code;
+            seg.addEventListener('mouseenter', function () {
+              showTooltip(this, this.dataset.tip || '');
+            });
+            seg.addEventListener('focus', function () {
+              showTooltip(this, this.dataset.tip || '');
+            });
+            seg.addEventListener('mouseleave', hideTooltip);
+            seg.addEventListener('blur', hideTooltip);
+            state.ribbonNodes[item.code] = seg;
+          }
+
+          var changeStr = item.hasQuote
+            ? formatSignedPct(item.dayPct)
+            : (state.hasLoadedQuotes ? '暂无报价' : '加载中');
+          var weightStr = (item.weight * 100).toFixed(2) + '%';
+          var label = item.name + '  ' + changeStr + '  占比 ' + weightStr;
+
+          seg.style.flexGrow = String(Math.max(item.marketValue, 1));
+          seg.style.backgroundColor = item.hasQuote ? Lib.ribbonColor(item.dayPct) : '#D4D8DE';
+          seg.title = label;
+          seg.dataset.tip = label;
+          seg.setAttribute('aria-label', label);
+
+          if (els.ribbon.children[i] !== seg) {
+            els.ribbon.insertBefore(seg, els.ribbon.children[i] || null);
+          }
+        }
+      }
+
+      function buildSparklineSvg(points, prevClose, dayPct) {
+        var W = 120;
+        var H = 28;
+        var PAD = 2;
+        if (!points || points.length === 0 || !Number.isFinite(prevClose) || prevClose <= 0) {
+          return '<span class="spark-wrap" aria-hidden="true"></span>';
+        }
+
+        var minP = prevClose;
+        var maxP = prevClose;
+        for (var i = 0; i < points.length; i++) {
+          if (points[i].price < minP) minP = points[i].price;
+          if (points[i].price > maxP) maxP = points[i].price;
+        }
+        var minSpan = prevClose * 0.004;
+        if (maxP - minP < minSpan) {
+          var half = minSpan / 2;
+          minP = Math.min(minP, prevClose - half);
+          maxP = Math.max(maxP, prevClose + half);
+        }
+        var span = maxP - minP || 1;
+
+        function yOf(p) {
+          return PAD + (1 - (p - minP) / span) * (H - PAD * 2);
+        }
+
+        var coords = [];
+        for (var j = 0; j < points.length; j++) {
+          var idx = Lib.minuteIndex(points[j].time);
+          var x = (idx / 240) * W;
+          var y = yOf(points[j].price);
+          coords.push(x.toFixed(1) + ',' + y.toFixed(1));
+        }
+
+        var baseY = yOf(prevClose).toFixed(1);
+        var stroke = '#7A828C';
+        if (Number.isFinite(dayPct) && dayPct > 0) stroke = '#C8312B';
+        else if (Number.isFinite(dayPct) && dayPct < 0) stroke = '#1E8A5A';
+
+        return '<span class="spark-wrap" aria-hidden="true">' +
+          '<svg class="spark-svg" width="120" height="28" viewBox="0 0 120 28" focusable="false">' +
+          '<line x1="0" y1="' + baseY + '" x2="120" y2="' + baseY + '" stroke="#7A828C" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="2 2" />' +
+          '<polyline fill="none" stroke="' + stroke + '" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" points="' + coords.join(' ') + '" />' +
+          '</svg>' +
+          '</span>';
+      }
+
+      function sortIndicatorSvg(dir) {
+        if (dir === 'asc') {
+          return '<svg width="8" height="8" viewBox="0 0 8 8" focusable="false"><path d="M4 1.5L7 6H1L4 1.5Z" fill="currentColor"/></svg>';
+        }
+        if (dir === 'desc') {
+          return '<svg width="8" height="8" viewBox="0 0 8 8" focusable="false"><path d="M4 6.5L1 2H7L4 6.5Z" fill="currentColor"/></svg>';
+        }
+        return '';
+      }
+
+      function updateSortHeaders() {
+        var map = {
+          dayPct: document.getElementById('th-day'),
+          sincePct: document.getElementById('th-since'),
+          weight: document.getElementById('th-weight')
+        };
+        var keys = Object.keys(map);
+        for (var i = 0; i < keys.length; i++) {
+          var key = keys[i];
+          var th = map[key];
+          var ind = th.querySelector('.sort-indicator');
+          if (state.sortKey === key) {
+            th.setAttribute('aria-sort', state.sortDir === 'asc' ? 'ascending' : 'descending');
+            ind.innerHTML = sortIndicatorSvg(state.sortDir);
+          } else {
+            th.setAttribute('aria-sort', 'none');
+            ind.innerHTML = '';
+          }
+        }
+      }
+
+      function compareItems(a, b) {
+        var key = state.sortKey;
+        var va = a[key];
+        var vb = b[key];
+        var aNull = !Number.isFinite(va);
+        var bNull = !Number.isFinite(vb);
+        if (aNull && bNull) return a.code.localeCompare(b.code);
+        if (aNull) return 1;
+        if (bNull) return -1;
+        var diff = state.sortDir === 'asc' ? (va - vb) : (vb - va);
+        if (diff !== 0) return diff;
+        return a.code.localeCompare(b.code);
+      }
+
+      function renderTable(portfolio) {
+        updateSortHeaders();
+        var stocks = [];
+        var etf = null;
+        for (var i = 0; i < portfolio.items.length; i++) {
+          if (portfolio.items[i].isEtf) etf = portfolio.items[i];
+          else stocks.push(portfolio.items[i]);
+        }
+        stocks.sort(compareItems);
+        var ordered = etf ? stocks.concat([etf]) : stocks;
+
+        var html = [];
+        for (var j = 0; j < ordered.length; j++) {
+          var item = ordered[j];
+          var sub = item.isEtf ? ('红利 ETF ' + item.code) : item.code;
+          var priceCell = item.hasQuote
+            ? formatPrice(item.price, item.isEtf)
+            : (state.hasLoadedQuotes ? '<span class="muted">暂无报价</span>' : '<span class="muted">--</span>');
+          var dayCell = item.hasQuote
+            ? '<span class="' + trendClass(item.dayPct) + '">' + formatSignedPct(item.dayPct) + '</span>'
+            : '<span class="muted">--</span>';
+          var sinceCell = item.hasQuote && Number.isFinite(item.sincePct)
+            ? '<span class="' + trendClass(item.sincePct) + '">' + formatSignedPct(item.sincePct) + '</span>'
+            : '<span class="muted">--</span>';
+          var weightCell = item.hasQuote
+            ? (item.weight * 100).toFixed(2) + '%'
+            : '<span class="muted">--</span>';
+          var sparkCell = item.hasQuote
+            ? buildSparklineSvg(state.minutes[item.code], item.prevClose, item.dayPct)
+            : '<span class="spark-wrap" aria-hidden="true"></span>';
+
+          html.push(
+            '<tr' + (item.isEtf ? ' class="etf-row"' : '') + '>' +
+              '<td><span class="stock-name">' + escapeHtml(item.name) + '</span><span class="stock-sub">' + escapeHtml(sub) + '</span></td>' +
+              '<td class="col-num">' + priceCell + '</td>' +
+              '<td class="col-num">' + dayCell + '</td>' +
+              '<td class="col-num">' + sinceCell + '</td>' +
+              '<td class="col-num col-weight">' + weightCell + '</td>' +
+              '<td class="col-spark">' + sparkCell + '</td>' +
+            '</tr>'
+          );
+        }
+        els.tbody.innerHTML = html.join('');
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function renderFooter() {
+        var inception = PAPER.inception_date || '2026-12-08';
+        var base = 'v0.4 前向运行，' + inception + ' 建仓。只看与中证红利全收益的长期对比，不据此调参。';
+        var nav = PAPER.latest_nav;
+        if (nav) {
+          base += ' 最新周净值 ' + Number(nav.nav).toFixed(4) +
+            '，基准净值 ' + Number(nav.bench_nav).toFixed(4) +
+            '，超额 ' + formatSignedPct(Number(nav.excess)) +
+            '（截至 ' + nav.date + '）。';
+        }
+        els.footerText.textContent = base;
+      }
+
+      function render() {
+        var portfolio = Lib.computePortfolio(PAPER, state.quotes);
+        renderStatus(portfolio);
+        renderSummary(portfolio);
+        renderRibbon(portfolio);
+        renderTable(portfolio);
+      }
+
+      function bindEvents() {
+        var buttons = document.querySelectorAll('.sort-btn');
+        for (var i = 0; i < buttons.length; i++) {
+          buttons[i].addEventListener('click', function () {
+            var key = this.dataset.sort;
+            if (state.sortKey === key) {
+              state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+            } else {
+              state.sortKey = key;
+              state.sortDir = 'desc';
+            }
+            renderTable(Lib.computePortfolio(PAPER, state.quotes));
+          });
+        }
+
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') {
+            hideTooltip();
+          }
+        });
+      }
+
+      function stopTimers() {
+        if (state.quoteTimer) {
+          clearInterval(state.quoteTimer);
+          state.quoteTimer = null;
+        }
+        if (state.minuteTimer) {
+          clearInterval(state.minuteTimer);
+          state.minuteTimer = null;
+        }
+      }
+
+      function startPollingIfTrading() {
+        stopTimers();
+        if (!Lib.isTradingTime(new Date())) {
+          return;
+        }
+        state.quoteTimer = setInterval(function () {
+          if (!Lib.isTradingTime(new Date())) {
+            stopTimers();
+            renderStatus(Lib.computePortfolio(PAPER, state.quotes));
+            return;
+          }
+          fetchQuotes();
+        }, QUOTE_INTERVAL_MS);
+
+        state.minuteTimer = setInterval(function () {
+          if (!Lib.isTradingTime(new Date())) {
+            stopTimers();
+            return;
+          }
+          fetchAllMinutes();
+        }, MINUTE_INTERVAL_MS);
+      }
+
+      function init() {
+        renderFooter();
+        bindEvents();
+        render();
+        fetchQuotes().then(function () {
+          return fetchAllMinutes();
+        });
+        startPollingIfTrading();
+      }
+
+      init();
+    })(typeof window !== 'undefined' ? window : globalThis);
+  </script>
+</body>
+</html>
