@@ -374,6 +374,7 @@
       <thead>
         <tr>
           <th scope="col">名称</th>
+          <th scope="col" class="col-num" title="买入均价，含佣金和滑点">成本</th>
           <th scope="col" class="col-num">现价</th>
           <th scope="col" class="col-num" id="th-day" aria-sort="none">
             <button type="button" class="sort-btn" data-sort="dayPct">
@@ -1111,6 +1112,7 @@
           html.push(
             '<tr' + (item.isEtf ? ' class="etf-row"' : '') + '>' +
               '<td><span class="stock-name">' + escapeHtml(item.name) + '</span><span class="stock-sub">' + escapeHtml(sub) + '</span></td>' +
+              '<td class="col-num">' + (Number(item.cost) > 0 ? formatPrice(item.cost, item.isEtf) : '<span class="muted">--</span>') + '</td>' +
               '<td class="col-num">' + priceCell + '</td>' +
               '<td class="col-num">' + dayCell + '</td>' +
               '<td class="col-num">' + sinceCell + '</td>' +
