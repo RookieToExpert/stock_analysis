@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""更新模拟盘周净值。行情来自腾讯，基准来自中证指数。"""
+import argparse
+from collections import defaultdict
+import csv
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+from urllib.parse import urlencode
+from urllib.request import Request
+from zoneinfo import ZoneInfo
+
+from backtest import dividend_tax_rate
+import score
+import tencent
+
+ROOT = Path(__file__).resolve().parents[1]
+PAPER = ROOT / "portfolio/paper"
+BENCH_CACHE = ROOT / "data/cache/csindex"
+BENCH_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+BASE = "2026-12-08"
+FIELDS = ("date", "stock_value", "etf_value", "cash", "total", "nav",
+          "h00922", "bench_nav", "excess")
+CENT = Decimal("0.01")
+ETF_TICK = Decimal("0.001")
+
+
+def number(value):
+    result = Decimal(str(value))
+    if not result.is_finite():
+        raise ValueError(f"无效数值 {value}")
+    return result
+
+
+def positive(value, label):
+    result = number(value)
+    if result <= 0:
+        raise ValueError(f"{label}缺少有效收盘价")
+    return result
+
+
+def money(value):
+    return number(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def dump(data):
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def benchmark_rows(payload):
+    for row in payload["data"]:
+        if row["indexCode"] == "H00922" and row["close"] is not None:
+            trade_date = str(row["tradeDate"])
+            day = date(int(trade_date[:4]), int(trade_date[4:6]), int(trade_date[6:])).isoformat()
+            yield day, positive(row["close"], f"H00922 {day}")
+
+
+def benchmark_levels(days):
+    """单独读 H00922 缓存，覆盖不到的日期用中证官方日行情补齐。"""
+    levels = {}
+    for path in sorted(BENCH_CACHE.glob("H00922-*.json"), reverse=True):
+        for day, close in benchmark_rows(json.loads(path.read_bytes())):
+            if day in days:
+                levels.setdefault(day, close)
+        if days <= levels.keys():
+            return levels
+    missing = days - levels.keys()
+    query = urlencode({"indexCode": "H00922",
+                       "startDate": min(missing).replace("-", ""),
+                       "endDate": max(missing).replace("-", "")})
+    request = Request(f"{BENCH_URL}?{query}", headers={"User-Agent": "Mozilla/5.0"})
+    with tencent.build_opener().open(request, timeout=8) as response:
+        payload = json.load(response)
+    if not payload.get("success"):
+        raise ValueError(f"H00922 接口异常 {payload.get('msg')}")
+    levels.update((day, close) for day, close in benchmark_rows(payload) if day in missing)
+    if days - levels.keys():
+        raise ValueError(f"H00922 缺少 {', '.join(sorted(days - levels.keys()))} 的收盘点位")
+    return levels
+
+
+def close_on(bars, code, day, *, exact=False):
+    eligible = [d for d in bars if d <= day]
+    if not eligible or (exact and day not in bars):
+        raise ValueError(f"{code} 缺少 {day} 的可用收盘价")
+    return positive(bars[max(eligible)], f"{code} {day} ")
+
+
+def exchange_cutoff():
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    day = now.date()
+    if now.time() < time(15):
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
+def etf_distributions(raw, adjusted, day):
+    """相邻交易日复权因子的商可消除后续分红对两日的共同影响。"""
+    days = sorted(d for d in raw if d <= day)
+    for prev, ex in zip(days, days[1:]):
+        if ex <= BASE:
+            continue
+        if prev not in adjusted or ex not in adjusted:
+            raise ValueError(f"ETF 缺少 {prev} 至 {ex} 的前复权收盘价")
+        p0, p1 = (positive(raw[d], f"ETF {d} ") for d in (prev, ex))
+        a0, a1 = (positive(adjusted[d], f"ETF 前复权 {d} ") for d in (prev, ex))
+        amount = p0 - a0 * p1 / a1
+        # 腾讯 ETF 前复权报价保留三位小数。因子区间重叠时，差异可由舍入解释。
+        half_tick = ETF_TICK / 2
+        if (a0 + half_tick) / p0 >= (a1 - half_tick) / p1:
+            continue
+        yield ex, amount.quantize(ETF_TICK, rounding=ROUND_HALF_UP)
+
+
+def equity_distributions(code, buy, day):
+    rows = score.dividend_rows(code)
+    terms_by_day = defaultdict(set)
+    for ex, cash, bonus in score.ex_events(rows):
+        if max(BASE, buy) < ex <= day:
+            terms_by_day[ex].add((number(cash), number(bonus)))
+    for row in rows:
+        ex = (row.get("EX_DIVIDEND_DATE") or "")[:10]
+        if (max(BASE, buy) < ex <= day and row.get("ASSIGN_PROGRESS") == "实施方案"
+                and not score.plan_terms(row.get("IMPL_PLAN_PROFILE"))):
+            raise ValueError(f"{code} {ex} 的分红方案无法解析")
+    for ex, terms in sorted(terms_by_day.items()):
+        yield ex, sum(cash for cash, _ in terms), sum(bonus for _, bonus in terms)
+
+
+def apply_distributions(state, etf_bars, day, history):
+    recorded = {(event["code"], event["ex_date"]) for event in history}
+    events = []
+
+    def book(code, ex, per_share, shares, bonus, tax):
+        key = code, ex
+        if key in recorded:
+            return 0
+        net = money(shares * per_share * (1 - tax))
+        extra = int(shares * bonus)
+        events.append({"code": code, "ex_date": ex, "booked_on": day,
+                       "cash_per_share": float(per_share), "tax_rate": float(tax),
+                       "net_cash": float(net), "extra_shares": extra})
+        recorded.add(key)
+        return extra
+
+    for lot in state["holdings"]:
+        buy = lot["buy_date"]
+        for ex, per_share, bonus in equity_distributions(lot["code"], buy, day):
+            tax = number(dividend_tax_rate(date.fromisoformat(buy), date.fromisoformat(ex)))
+            lot["shares"] += book(lot["code"], ex, per_share, lot["shares"], bonus, tax)
+
+    etf = state["etf_code"]
+    adjusted = {d: close for d, close, _ in tencent.daily(etf, adjusted=True)}
+    for ex, amount in etf_distributions(etf_bars, adjusted, day):
+        book(etf, ex, amount, state["etf_shares"], 0, 0)
+
+    if events:
+        state["cash"] = float(money(number(state["cash"]) + sum(
+            number(event["net_cash"]) for event in events)))
+    return sorted(events, key=lambda event: (event["ex_date"], event["code"]))
+
+
+def rewind_distributions(state, history, day):
+    """回填旧交易日时，用已入账的增量还原该日收盘后的持仓。"""
+    later = [event for event in history if event["ex_date"] > day]
+    shares = defaultdict(int)
+    for event in later:
+        shares[event["code"]] += event["extra_shares"]
+    for lot in state["holdings"]:
+        lot["shares"] -= shares[lot["code"]]
+    state["cash"] = float(money(number(state["cash"]) - sum(
+        number(event["net_cash"]) for event in later)))
+
+
+def nav_row(day, state, bars, level, base=None):
+    def price(code):
+        return close_on(bars[code], code, day, exact=day == BASE)
+
+    stock = money(sum(lot["shares"] * price(lot["code"]) for lot in state["holdings"]))
+    etf = money(state["etf_shares"] * price(state["etf_code"]))
+    cash = money(state["cash"])
+    total = positive(stock + etf + cash, "模拟盘总资产")
+    nav = total / number(base["total"]) if base else Decimal(1)
+    bench_nav = level / number(base["h00922"]) if base else Decimal(1)
+    return dict(zip(FIELDS, (day, f"{stock:.2f}", f"{etf:.2f}", f"{cash:.2f}", f"{total:.2f}",
+                             f"{nav:.4f}", str(level), f"{bench_nav:.4f}",
+                             f"{nav / bench_nav - 1:.6f}")))
+
+
+def weekly(row, history):
+    day = date.fromisoformat(row["date"])
+    monday = (day - timedelta(days=day.weekday())).isoformat()
+    lines = ["# 模拟盘周报", "", f"估值日 {day}", "",
+             "| 日期 | 股票市值 | ETF 市值 | 现金 | 总资产 | 净值 | H00922 | 基准净值 | 超额 |",
+             "| " + " | ".join(["---"] * len(FIELDS)) + " |",
+             "| " + " | ".join(row[field] for field in FIELDS) + " |", "",
+             f"- 建仓以来收益 {number(row['nav']) - 1:+.2%}",
+             f"- 基准同期收益 {number(row['bench_nav']) - 1:+.2%}",
+             f"- 建仓以来超额 {number(row['excess']):+.2%}", "", "## 本周入账分红", ""]
+    events = [event for event in history if monday <= event["booked_on"] <= row["date"]]
+    lines.extend(
+        f"- {e['code']} 除权除息日 {e['ex_date']}，入账日 {e['booked_on']}，"
+        f"净现金 {e['net_cash']:.2f} 元，新增 {e['extra_shares']} 股" for e in events)
+    if not events:
+        lines.append("- 无")
+    lines.extend(["", "ETF 现金分红按腾讯前复权和不复权收盘价的相邻复权因子变化估算，"
+                  "剔除可由报价取整造成的差异，按每份 0.001 元取整并全额入账。",
+                  "", "至少 2~3 年才有参考意义，不据此调参", ""])
+    return "\n".join(lines)
+
+
+def atomic_write(path, content):
+    temp = path.parent / ".paper-nav.tmp"
+    with temp.open("wb") as file:
+        if path.exists():
+            os.fchmod(file.fileno(), stat.S_IMODE(path.stat().st_mode))
+        file.write(content)
+        file.flush()
+        os.fsync(file.fileno())
+    temp.replace(path)
+
+
+def finish_update(journal, directory_fd):
+    """按记录的偏移补写，支持中途退出后继续，原有 CSV 和事件行保持原样。"""
+    for name, update in json.loads(journal.read_bytes()).items():
+        path = journal.parent / name
+        content = update["text"].encode("utf-8")
+        if "offset" not in update:
+            atomic_write(path, content)
+            continue
+        offset = update["offset"]
+        with path.open("a+b") as file:
+            file.seek(offset)
+            written = file.read()
+            if file.tell() < offset or not content.startswith(written):
+                raise ValueError(f"{name} 的追加位置与待完成的更新不一致")
+            file.write(content[len(written):])
+            file.flush()
+            os.fsync(file.fileno())
+    os.fsync(directory_fd)
+    journal.unlink()
+    os.fsync(directory_fd)
+
+
+def update(paper, requested, directory_fd):
+    journal = paper / ".paper-nav.pending"
+    if journal.exists():
+        finish_update(journal, directory_fd)
+    nav_file = paper / "nav.csv"
+    event_file = paper / "events.jsonl"
+    state = json.loads((paper / "holdings.json").read_bytes())
+    rows = {}
+    if nav_file.exists():
+        with nav_file.open(encoding="utf-8", newline="") as file:
+            rows = {row["date"]: row for row in csv.DictReader(file)}
+    if requested in rows:
+        return requested
+
+    cutoff = exchange_cutoff()
+    if requested and requested > cutoff:
+        raise ValueError(f"{requested} 尚无完整收盘行情")
+    cutoff = requested or cutoff
+    if cutoff < BASE:
+        raise ValueError(f"估值日早于建仓日 {BASE}")
+    codes = [state["etf_code"], *(lot["code"] for lot in state["holdings"])]
+    bars = {code: {day: close for day, close, _ in tencent.daily(code)}
+            for code in dict.fromkeys(codes)}
+    day = requested or max((d for prices in bars.values() for d in prices if BASE <= d <= cutoff),
+                           default=None)
+    if day is None:
+        raise ValueError("找不到建仓以来的交易日收盘价")
+    if day in rows:
+        return day
+    if rows and BASE not in rows:
+        raise ValueError("净值流水缺少建仓行")
+
+    needed = {day} if rows else {BASE, day}
+    levels = benchmark_levels(needed)
+    base = rows.get(BASE)
+    initial = None if base else nav_row(BASE, state, bars, levels[BASE])
+    history = []
+    if event_file.exists():
+        history = [json.loads(line) for line in event_file.read_text(encoding="utf-8").splitlines()]
+    if not rows and history:
+        raise ValueError("事件流水已有入账记录，缺少建仓净值")
+    backfill = bool(rows and day < max(rows))
+    if backfill:
+        rewind_distributions(state, history, day)
+    if day != BASE:
+        for code, prices in bars.items():
+            close_on(prices, code, day)
+    events = [] if day == BASE else apply_distributions(state, bars[state["etf_code"]], day, history)
+    if backfill and events:
+        raise ValueError("历史估值发现未入账分红，现有流水无法还原该日持仓")
+    latest = initial if day == BASE else nav_row(day, state, bars, levels[day], base or initial)
+
+    csv_out = io.StringIO(newline="")
+    writer = csv.DictWriter(csv_out, fieldnames=FIELDS, lineterminator="\n")
+    nav_size = nav_file.stat().st_size if nav_file.exists() else 0
+    if not nav_size:
+        writer.writeheader()
+    if initial and day != BASE:
+        writer.writerow(initial)
+    writer.writerow(latest)
+    updates = {"nav.csv": {"offset": nav_size, "text": csv_out.getvalue()}}
+    if not backfill:
+        updates["weekly.md"] = {"text": weekly(latest, history + events)}
+    if events:
+        event_size = event_file.stat().st_size if event_file.exists() else 0
+        updates["events.jsonl"] = {
+            "offset": event_size,
+            "text": "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events),
+        }
+        updates["holdings.json"] = {"text": dump(state)}
+    atomic_write(journal, dump(updates).encode("utf-8"))
+    os.fsync(directory_fd)
+    finish_update(journal, directory_fd)
+    return day
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--date", type=lambda value: date.fromisoformat(value).isoformat(),
+                        metavar="YYYY-MM-DD")
+    args = parser.parse_args(argv)
+    try:
+        directory_fd = os.open(PAPER, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(directory_fd, fcntl.LOCK_EX)
+            print(update(PAPER, args.date, directory_fd))
+        finally:
+            os.close(directory_fd)
+    except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError) as exc:
+        print(f"模拟盘净值更新失败：{exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

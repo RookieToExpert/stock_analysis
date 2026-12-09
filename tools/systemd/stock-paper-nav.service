@@ -1,0 +1,6 @@
+[Unit]
+Description=Update the stock paper portfolio NAV
+
+[Service]
+Type=oneshot
+ExecStart=/home/ecs-user/stock_analysis/tools/paper_weekly.sh

@@ -40,7 +40,7 @@ def _read(url):
 def _symbol(code):
     if not re.fullmatch(r"[0-9]{6}", code):
         raise ValueError(f"股票代码格式错误：{code}")
-    return ("sh" if code.startswith("6") else "sz") + code
+    return ("sh" if code.startswith(("5", "6")) else "sz") + code
 
 
 def _number(value):
@@ -74,16 +74,18 @@ def quotes(codes):
     return out
 
 
-def parse_daily(payload, code):
-    """解析原始日线响应，输出按日期升序的 (日期, 收, 高)。"""
+def parse_daily(payload, code, *, adjusted=False):
+    """解析日线响应，输出按日期升序的 (日期, 收, 高)。"""
     if payload.get("code") != 0:
         raise ValueError(f"腾讯日线接口异常：{payload.get('code')} {payload.get('msg')}")
     stock = payload["data"][_symbol(code)]
-    if "day" not in stock:
+    key = "qfqday" if adjusted and "qfqday" in stock else "day"
+    if key not in stock:
         raise ValueError(f"腾讯日线响应缺少 {code} 的不复权日线")
-    return sorted((row[0], float(row[2]), float(row[3])) for row in stock["day"])
+    return sorted((row[0], float(row[2]), float(row[3])) for row in stock[key])
 
 
-def daily(code):
-    payload = json.loads(_read(f"{DAILY_URL}{_symbol(code)},day,,,800,"))
-    return parse_daily(payload, code)
+def daily(code, *, adjusted=False):
+    adjustment = "qfq" if adjusted else ""
+    payload = json.loads(_read(f"{DAILY_URL}{_symbol(code)},day,,,800,{adjustment}"))
+    return parse_daily(payload, code, adjusted=adjusted)
