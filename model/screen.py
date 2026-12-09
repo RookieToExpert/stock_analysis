@@ -55,6 +55,16 @@ def _listed(key):
         return None
 
 
+def _delisted(key):
+    """pit 的 Baostock basic 有 outDate 即已退市。腾讯对退市股仍返回停牌前的最后价格，所以不能靠报价判断。"""
+    try:
+        with (PIT / f"{key}.json").open(encoding="utf-8") as file:
+            basic = json.load(file).get("basic") or []
+    except FileNotFoundError:
+        return False
+    return bool(basic and basic[0].get("outDate"))
+
+
 def _quote_batch(codes):
     for delay in (*_QUOTE_RETRIES, None):
         try:
@@ -88,7 +98,7 @@ def universe(page_sleep=0):
             for code in codes:
                 key = keys[code]
                 industry = industries[key] or {}
-                quote = quotes.get(code, {})
+                quote = {} if _delisted(key) else quotes.get(code, {})  # 退市股按无有效报价剔除
                 batch.append({"f12": code, "f14": quote.get("name") or industry.get("code_name"),
                               "f2": quote.get("price"), "f20": quote.get("mv"),
                               "f100": industry.get("industry"), "f26": _listed(key)})

@@ -84,6 +84,17 @@ class UniverseFetchTests(unittest.TestCase):
         self.assertEqual(cut, 40_000_000_000)
         self.assert_requested_batches(self.batches)
 
+    def test_delisted_stock_with_stale_tencent_price_is_dropped(self):
+        # 腾讯对退市股（如小天鹅A 000418）仍返回停牌前价格；以 pit basic.outDate 为准剔除
+        (self.pit / "sh.600001.json").write_text(json.dumps(
+            {"basic": [{"ipoDate": "2010-01-02", "outDate": "2019-06-21", "status": "0"}]}))
+        items, _ = screen.universe()
+        item = next(x for x in items if x["f12"] == "600001")
+        self.assertIsNone(item["f2"])
+        kept, dropped, _ = screen.prefilter(items)
+        self.assertNotIn("600001", [x["f12"] for x in kept])
+        self.assertEqual(dropped["无有效报价"], 3)
+
     def test_resumes_tencent_batches_after_error_and_partial_line(self):
         def fail_after_first(url):
             if url.endswith(",".join(self.batches[0])):
