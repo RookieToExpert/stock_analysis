@@ -20,6 +20,6 @@ else
     if [[ "$diff_status" -ne 1 ]]; then
         exit "$diff_status"
     fi
-    git commit --only -m "paper: weekly NAV $nav_date" -- portfolio/paper site/data.js
+    git commit --only -m "paper: daily NAV $nav_date" -- portfolio/paper site/data.js
 fi
 git push

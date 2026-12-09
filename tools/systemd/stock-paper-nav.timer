@@ -1,8 +1,8 @@
 [Unit]
-Description=Update the stock paper portfolio NAV on Fridays
+Description=Update the stock paper portfolio NAV after each trading day
 
 [Timer]
-OnCalendar=Fri *-*-* 09:00:00 UTC
+OnCalendar=Mon..Fri *-*-* 09:00:00 UTC
 Persistent=true
 
 [Install]
