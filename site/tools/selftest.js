@@ -679,7 +679,127 @@ function run() {
   assert(chart1Closed.svgHtml.includes('class="chart-pin-dot-bench" cx="0" cy="0" r="4"'), 'pin bench dot must be 8px (r=4)');
   assert(html.includes('id="hero-back-live"') && html.includes('回到实时'), 'page must include 回到实时 button');
 
-  // 18. Static design, tokens & accessibility constraints
+  // 18. Max drawdown pure function, summary (with trading estimate), and page/SVG markup
+  const ddBasic = Lib.maxDrawdown([1, 1.2, 1.02]);
+  approxEqual(ddBasic.mdd, -0.15, 1e-9, 'maxDrawdown([1,1.2,1.02]) mdd');
+  assert.strictEqual(ddBasic.peakIndex, 1, 'maxDrawdown([1,1.2,1.02]) peakIndex');
+  assert.strictEqual(ddBasic.troughIndex, 2, 'maxDrawdown([1,1.2,1.02]) troughIndex');
+  approxEqual(ddBasic.current, -0.15, 1e-9, 'maxDrawdown([1,1.2,1.02]) current');
+
+  const ddMono = Lib.maxDrawdown([1, 1.05, 1.15, 1.3]);
+  assert.strictEqual(ddMono.mdd, 0, 'monotonic increasing mdd must be 0');
+  assert.strictEqual(ddMono.peakIndex, null, 'monotonic increasing peakIndex must be null');
+  assert.strictEqual(ddMono.troughIndex, null, 'monotonic increasing troughIndex must be null');
+  assert.strictEqual(ddMono.current, 0, 'monotonic increasing current must be 0');
+
+  assert.deepStrictEqual(
+    { ...Lib.maxDrawdown([]) },
+    { mdd: 0, peakIndex: null, troughIndex: null, current: 0 },
+    'empty array maxDrawdown'
+  );
+  assert.deepStrictEqual(
+    { ...Lib.maxDrawdown([1.05]) },
+    { mdd: 0, peakIndex: null, troughIndex: null, current: 0 },
+    'single-point maxDrawdown'
+  );
+
+  // Equal-depth drawdowns must pick the earliest one (even across floating-point noise)
+  const ddTie = Lib.maxDrawdown([1, 0.9, 1, 1.2, 1.08]);
+  approxEqual(ddTie.mdd, -0.1, 1e-9, 'tie drawdown mdd');
+  assert.strictEqual(ddTie.peakIndex, 0, 'tie drawdown must keep earliest peakIndex');
+  assert.strictEqual(ddTie.troughIndex, 1, 'tie drawdown must keep earliest troughIndex');
+  approxEqual(ddTie.current, -0.1, 1e-9, 'tie drawdown current');
+
+  const ddTieRepeat = Lib.maxDrawdown([1, 1.2, 1.02, 1.2, 1.02]);
+  approxEqual(ddTieRepeat.mdd, -0.15, 1e-9, 'repeated tie drawdown mdd');
+  assert.strictEqual(ddTieRepeat.peakIndex, 1, 'repeated tie must keep earliest peakIndex');
+  assert.strictEqual(ddTieRepeat.troughIndex, 2, 'repeated tie must keep earliest troughIndex');
+
+  // current drawdown calculation (partial recovery & new peak)
+  const ddPartial = Lib.maxDrawdown([1, 1.2, 1.02, 1.14]);
+  approxEqual(ddPartial.mdd, -0.15, 1e-9, 'partial recovery mdd');
+  assert.strictEqual(ddPartial.peakIndex, 1);
+  assert.strictEqual(ddPartial.troughIndex, 2);
+  approxEqual(ddPartial.current, -0.05, 1e-9, 'partial recovery current');
+
+  const ddNewHigh = Lib.maxDrawdown([1, 1.2, 1.02, 1.25]);
+  approxEqual(ddNewHigh.mdd, -0.15, 1e-9, 'new high mdd preserved');
+  assert.strictEqual(ddNewHigh.current, 0, 'new high current must be 0');
+
+  const ddSecondPeak = Lib.maxDrawdown([1, 1.2, 1.02, 1.3, 1.17]);
+  approxEqual(ddSecondPeak.mdd, -0.15, 1e-9, 'deeper earlier mdd preserved');
+  assert.strictEqual(ddSecondPeak.peakIndex, 1);
+  assert.strictEqual(ddSecondPeak.troughIndex, 2);
+  approxEqual(ddSecondPeak.current, -0.1, 1e-9, 'current relative to new highest peak');
+
+  assert.strictEqual(Lib.formatDrawdownPct(0), '0.00%');
+  assert.strictEqual(Lib.formatDrawdownPct(-0.15), '-15.00%');
+  assert.strictEqual(Lib.formatDrawdownPct(-0.00001), '0.00%');
+  assert.strictEqual(Lib.formatDrawdownPct(null), '--');
+
+  // computeDrawdownSummary: closed vs trading (with estimated point appended)
+  const mddPaper = {
+    ...PAPER,
+    nav: [
+      { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, excess: 0 },
+      { date: '2026-12-09', total: 1200000, nav: 1.2, bench_nav: 1.1, excess: 0.1 },
+      { date: '2026-12-10', total: 1020000, nav: 1.02, bench_nav: 0.99, excess: 0.03 },
+    ],
+  };
+  const ddClosed = Lib.computeDrawdownSummary(mddPaper, portFull, new Date('2026-12-11T18:00:00+08:00'));
+  approxEqual(ddClosed.paper.mdd, -0.15, 1e-9, 'closed paper mdd');
+  assert.strictEqual(ddClosed.paper.peakIndex, 1);
+  assert.strictEqual(ddClosed.paper.troughIndex, 2);
+  approxEqual(ddClosed.bench.mdd, -0.1, 1e-9, 'closed bench mdd');
+  assert.strictEqual(ddClosed.bench.peakIndex, 1);
+  assert.strictEqual(ddClosed.bench.troughIndex, 2);
+  assert.strictEqual(ddClosed.paperEstimated, false);
+  assert.strictEqual(ddClosed.benchEstimated, false);
+
+  const portDown = {
+    allFailed: false,
+    totalAsset: 960000, // est nav = 0.96 -> dd from 1.2 = -0.20
+    etfItem: { hasQuote: true, dayPct: -0.05 }, // est bench = 0.99 * 0.95 = 0.9405 -> dd from 1.1 = -0.145
+  };
+  const ddTrading = Lib.computeDrawdownSummary(mddPaper, portDown, new Date('2026-12-11T10:30:00+08:00'));
+  approxEqual(ddTrading.paper.mdd, -0.2, 1e-9, 'trading estimated paper mdd');
+  assert.strictEqual(ddTrading.paper.peakIndex, 1);
+  assert.strictEqual(ddTrading.paper.troughIndex, 3);
+  approxEqual(ddTrading.bench.mdd, (0.99 * 0.95) / 1.1 - 1, 1e-9, 'trading estimated bench mdd');
+  assert.strictEqual(ddTrading.bench.peakIndex, 1);
+  assert.strictEqual(ddTrading.bench.troughIndex, 3);
+  assert.strictEqual(ddTrading.paperEstimated, true);
+  assert.strictEqual(ddTrading.benchEstimated, true);
+
+  // Page copy, title, and SVG drawdown highlight markup checks
+  assert(html.includes('id="hero-drawdown"'), 'page must include #hero-drawdown row');
+  assert(
+    html.includes('title="从此前最高点下跌的最大幅度，按每日收盘净值计算"'),
+    'drawdown row must include exact title attribute'
+  );
+  assert(
+    html.includes('最大回撤') && html.includes('id="mdd-paper"') && html.includes('id="mdd-bench"'),
+    'drawdown row must include 最大回撤, 模拟盘, and 基准 items'
+  );
+  const inspectIdx = html.indexOf('id="hero-inspect-metrics"');
+  const drawdownIdx = html.indexOf('id="hero-drawdown"');
+  assert(
+    inspectIdx > 0 && drawdownIdx > inspectIdx,
+    '#hero-drawdown must sit outside/below #hero-inspect-metrics so scrub/pin keeps it visible'
+  );
+  assert(chart1Closed.svgHtml.includes('class="chart-mdd-band-layer"'), 'chart SVG must contain drawdown band layer');
+  assert(chart1Closed.svgHtml.includes('class="chart-mdd-band"'), 'chart SVG must contain drawdown band rect');
+  assert(chart1Closed.svgHtml.includes('class="chart-mdd-dots-layer"'), 'chart SVG must contain drawdown dots layer');
+  assert(
+    chart1Closed.svgHtml.includes('class="chart-mdd-dot-peak" cx="0" cy="0" r="3"'),
+    'drawdown peak dot must be 6px (r=3)'
+  );
+  assert(
+    chart1Closed.svgHtml.includes('class="chart-mdd-dot-trough" cx="0" cy="0" r="3"'),
+    'drawdown trough dot must be 6px (r=3)'
+  );
+
+  // 19. Static design, tokens & accessibility constraints
   assert(!/\bfetch\s*\(/.test(html), 'index.html must not use fetch()');
   assert(!html.includes('·'), 'index.html must not use middle dot');
   assert(!html.includes('→'), 'index.html must not use arrow');

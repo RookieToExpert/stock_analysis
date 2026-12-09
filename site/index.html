@@ -260,6 +260,21 @@
       margin-left: 2px;
     }
 
+    .drawdown-metrics {
+      margin-top: 6px;
+      gap: 4px 16px;
+      min-height: 20px;
+    }
+
+    .mdd-item {
+      cursor: default;
+      transition: color 160ms ease;
+    }
+
+    .mdd-item.is-active .metric-label {
+      color: var(--text);
+    }
+
     .hero-clear-btn {
       padding: 0 4px;
       margin: 0;
@@ -870,6 +885,11 @@
         align-content: flex-start;
       }
 
+      .drawdown-metrics {
+        gap: 4px 12px;
+        min-height: 20px;
+      }
+
       .hero-right {
         width: 100%;
         align-items: flex-start;
@@ -936,6 +956,7 @@
 
       .total-asset,
       .metrics,
+      .mdd-item,
       .chart-tab,
       .chart-overlay-layer,
       .hero-scroll-cue,
@@ -988,6 +1009,17 @@
             </span>
           </div>
           <div id="hero-inspect-metrics" class="metrics" hidden></div>
+          <div id="hero-drawdown" class="metrics drawdown-metrics" title="从此前最高点下跌的最大幅度，按每日收盘净值计算">
+            <span class="metric-label">最大回撤</span>
+            <span id="mdd-paper" class="metric mdd-item" data-series="paper" tabindex="0">
+              <span class="metric-label">模拟盘</span>
+              <span id="metric-mdd-paper" class="num metric-primary">--</span>
+            </span>
+            <span id="mdd-bench" class="metric mdd-item" data-series="bench" tabindex="0">
+              <span class="metric-label">基准</span>
+              <span id="metric-mdd-bench" class="num metric-primary">--</span>
+            </span>
+          </div>
         </div>
 
         <div class="hero-right">
@@ -1720,6 +1752,51 @@
         return [];
       }
 
+      function maxDrawdown(values) {
+        if (!Array.isArray(values) || values.length <= 1) {
+          return { mdd: 0, peakIndex: null, troughIndex: null, current: 0 };
+        }
+        var validCount = 0;
+        var runningPeak = -Infinity;
+        var runningPeakIdx = null;
+        var mdd = 0;
+        var peakIndex = null;
+        var troughIndex = null;
+        var current = 0;
+
+        for (var i = 0; i < values.length; i++) {
+          var raw = values[i];
+          if (raw === null || raw === undefined || raw === '') continue;
+          var v = Number(raw);
+          if (!Number.isFinite(v) || v <= 0) continue;
+          validCount += 1;
+          if (v > runningPeak) {
+            runningPeak = v;
+            runningPeakIdx = i;
+            current = 0;
+          } else {
+            var dd = v / runningPeak - 1;
+            if (Math.abs(dd) < 1e-12) dd = 0;
+            current = dd;
+            if (dd < mdd - 1e-12) {
+              mdd = dd;
+              peakIndex = runningPeakIdx;
+              troughIndex = i;
+            }
+          }
+        }
+
+        if (validCount <= 1) {
+          return { mdd: 0, peakIndex: null, troughIndex: null, current: 0 };
+        }
+        return {
+          mdd: mdd === 0 ? 0 : mdd,
+          peakIndex: peakIndex,
+          troughIndex: troughIndex,
+          current: current === 0 ? 0 : current
+        };
+      }
+
       function computeBenchmarkSummary(paper, portfolio, now) {
         var navRows = getNavRows(paper);
         if (navRows.length === 0) {
@@ -1861,7 +1938,8 @@
         var points = [];
         for (var i = 0; i < navRows.length; i++) {
           var r = navRows[i];
-          var paperPct = Number(r.nav) - 1;
+          var paperNav = Number(r.nav);
+          var paperPct = paperNav - 1;
           var benchNav = Number(r.bench_nav);
           var benchPct = benchNav - 1;
           var rowTotal = Number.isFinite(Number(r.total))
@@ -1871,6 +1949,7 @@
             date: r.date,
             label: r.date,
             totalAsset: rowTotal,
+            nav: Number.isFinite(paperNav) ? paperNav : null,
             paperPct: Number.isFinite(paperPct) ? paperPct : null,
             benchNav: Number.isFinite(benchNav) ? benchNav : null,
             benchPct: Number.isFinite(benchPct) ? benchPct : null,
@@ -1885,7 +1964,8 @@
 
         if (isTradingTime(refDate) && portfolio && !portfolio.allFailed &&
           baseTotal > 0 && lastNav.date < todayStr) {
-          var estPaperPct = portfolio.totalAsset / baseTotal - 1;
+          var estPaperNav = portfolio.totalAsset / baseTotal;
+          var estPaperPct = estPaperNav - 1;
           var estBenchNav = (portfolio.etfItem && portfolio.etfItem.hasQuote &&
             Number.isFinite(portfolio.etfItem.dayPct) && Number.isFinite(Number(lastNav.bench_nav)))
             ? (Number(lastNav.bench_nav) * (1 + portfolio.etfItem.dayPct))
@@ -1895,6 +1975,7 @@
             date: todayStr,
             label: '今日估算',
             totalAsset: portfolio.totalAsset,
+            nav: Number.isFinite(estPaperNav) ? estPaperNav : null,
             paperPct: estPaperPct,
             benchNav: estBenchNav,
             benchPct: estBenchPct,
@@ -1913,6 +1994,35 @@
           isSparse: isSparse,
           notice: notice,
           baseTotal: baseTotal
+        };
+      }
+
+      function computeDrawdownSummary(paper, portfolio, now) {
+        var since = buildSinceSeries(paper, portfolio, now);
+        var points = since.points || [];
+        var paperVals = [];
+        var benchVals = [];
+        var hasPaper = false;
+        var hasBench = false;
+        for (var i = 0; i < points.length; i++) {
+          var pNav = points[i].nav;
+          var bNav = points[i].benchNav;
+          if (Number.isFinite(pNav) && pNav > 0) hasPaper = true;
+          if (Number.isFinite(bNav) && bNav > 0) hasBench = true;
+          paperVals.push(pNav);
+          benchVals.push(bNav);
+        }
+        var lastPt = points.length > 0 ? points[points.length - 1] : null;
+        var paperEstimated = Boolean(lastPt && lastPt.isEstimated && Number.isFinite(lastPt.nav) && lastPt.nav > 0);
+        var benchEstimated = Boolean(lastPt && lastPt.isEstimated && Number.isFinite(lastPt.benchNav) && lastPt.benchNav > 0);
+        return {
+          paper: maxDrawdown(paperVals),
+          bench: maxDrawdown(benchVals),
+          hasPaper: hasPaper,
+          hasBench: hasBench,
+          paperEstimated: paperEstimated,
+          benchEstimated: benchEstimated,
+          pointCount: points.length
         };
       }
 
@@ -2016,6 +2126,14 @@
         var pct = val * 100;
         var sign = pct > 0 ? '+' : '';
         return sign + pct.toFixed(2) + '%';
+      }
+
+      function formatDrawdownPct(val) {
+        if (!Number.isFinite(val)) return '--';
+        if (val >= 0 || Math.abs(val * 100) < 0.005) {
+          return '0.00%';
+        }
+        return (val * 100).toFixed(2) + '%';
       }
 
       function formatMoney(val) {
@@ -2190,6 +2308,9 @@
             date: pt.date || pt.time || '',
             totalAsset: Number.isFinite(pt.totalAsset) ? pt.totalAsset : null,
             x: x,
+            nav: Number.isFinite(pt.nav)
+              ? pt.nav
+              : (Number.isFinite(pt.paperPct) ? (1 + pt.paperPct) : null),
             paperPct: pt.paperPct,
             benchNav: Number.isFinite(pt.benchNav)
               ? pt.benchNav
@@ -2419,6 +2540,18 @@
             '" stroke="' + COLOR_ZERO_LINE + '" stroke-width="1" />' +
           '</g>';
 
+        var mddBandSvg =
+          '<g class="chart-mdd-band-layer" visibility="hidden" pointer-events="none">' +
+            '<rect class="chart-mdd-band" x="0" y="' + plotTop + '" width="0" height="' + plotHeight +
+            '" fill="' + COLOR_SURFACE_HOVER + '" />' +
+          '</g>';
+
+        var mddDotsSvg =
+          '<g class="chart-mdd-dots-layer" visibility="hidden" pointer-events="none">' +
+            '<circle class="chart-mdd-dot-peak" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
+            '<circle class="chart-mdd-dot-trough" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
+          '</g>';
+
         var crosshairSvg =
           '<g class="chart-crosshair" visibility="hidden">' +
             '<line class="chart-cross-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
@@ -2464,12 +2597,14 @@
               '</clipPath>' +
             '</defs>' +
             rangeSvg +
+            mddBandSvg +
             '<g class="chart-grid">' + gridSvg.join('') + '</g>' +
             '<g class="chart-xaxis">' + xAxisSvg.join('') + '</g>' +
             '<g class="chart-series-bright" clip-path="url(#chart-clip-left)">' + seriesMarkup + '</g>' +
             '<g class="chart-series-dim" clip-path="url(#chart-clip-right)" opacity="0.35">' + seriesMarkup + '</g>' +
             '<g class="chart-overlay-layer"></g>' +
             '<g class="chart-pulse-layer" clip-path="url(#chart-clip-left)">' + pulseSvg + '</g>' +
+            mddDotsSvg +
             emptySvg +
             crosshairSvg +
             pinSvg +
@@ -2675,7 +2810,9 @@
         diffFormattedNumber: diffFormattedNumber,
         computeHoldingSincePct: computeHoldingSincePct,
         computePortfolio: computePortfolio,
+        maxDrawdown: maxDrawdown,
         computeBenchmarkSummary: computeBenchmarkSummary,
+        computeDrawdownSummary: computeDrawdownSummary,
         buildIntradaySeries: buildIntradaySeries,
         buildSinceSeries: buildSinceSeries,
         computeYAxis: computeYAxis,
@@ -2683,6 +2820,7 @@
         renderMiniChartSvg: renderMiniChartSvg,
         renderDividendsSection: renderDividendsSection,
         formatSignedPct: formatSignedPct,
+        formatDrawdownPct: formatDrawdownPct,
         formatMoney: formatMoney,
         formatSignedMoney: formatSignedMoney,
         trendClass: trendClass,
@@ -2746,6 +2884,8 @@
         displayedScrubAsset: null,
         hoveredStockCode: null,
         pinnedStockCode: null,
+        drawdownSummary: null,
+        activeMddSeries: null,
         heroInView: true,
         quoteTimer: null,
         minuteTimer: null,
@@ -2761,6 +2901,11 @@
         heroFlashLine: document.getElementById('hero-flash-line'),
         heroMetrics: document.getElementById('hero-metrics'),
         heroInspectMetrics: document.getElementById('hero-inspect-metrics'),
+        heroDrawdown: document.getElementById('hero-drawdown'),
+        mddPaper: document.getElementById('mdd-paper'),
+        mddBench: document.getElementById('mdd-bench'),
+        metricMddPaper: document.getElementById('metric-mdd-paper'),
+        metricMddBench: document.getElementById('metric-mdd-bench'),
         metricDay: document.getElementById('metric-day'),
         metricSince: document.getElementById('metric-since'),
         metricBench: document.getElementById('metric-bench'),
@@ -3039,9 +3184,32 @@
         }
       }
 
+      function renderDrawdownSummary(portfolio) {
+        var now = state.lastQuoteRefresh || new Date();
+        var summary = Lib.computeDrawdownSummary(PAPER, portfolio, now);
+        state.drawdownSummary = summary;
+
+        if (summary.hasPaper) {
+          els.metricMddPaper.innerHTML =
+            '<span class="metric-primary">' + Lib.formatDrawdownPct(summary.paper.mdd) + '</span>' +
+            (summary.paperEstimated ? '<span class="metric-note">估算</span>' : '');
+        } else {
+          els.metricMddPaper.innerHTML = '<span class="muted">--</span>';
+        }
+
+        if (summary.hasBench) {
+          els.metricMddBench.innerHTML =
+            '<span class="metric-primary">' + Lib.formatDrawdownPct(summary.bench.mdd) + '</span>' +
+            (summary.benchEstimated ? '<span class="metric-note">估算</span>' : '');
+        } else {
+          els.metricMddBench.innerHTML = '<span class="muted">--</span>';
+        }
+      }
+
       function renderLiveSummary(portfolio, allowOdometer) {
         var now = state.lastQuoteRefresh || new Date();
         var benchInfo = Lib.computeBenchmarkSummary(PAPER, portfolio, now);
+        renderDrawdownSummary(portfolio);
 
         if (benchInfo.pct !== null) {
           els.metricBench.innerHTML =
@@ -3347,6 +3515,75 @@
         if (group) group.setAttribute('visibility', 'hidden');
         var line = svg.querySelector('.chart-cross-line');
         if (line) line.setAttribute('stroke-opacity', '0.45');
+      }
+
+      function hideDrawdownVisuals(svg) {
+        if (!svg) return;
+        var bandLayer = svg.querySelector('.chart-mdd-band-layer');
+        var dotsLayer = svg.querySelector('.chart-mdd-dots-layer');
+        if (bandLayer) bandLayer.setAttribute('visibility', 'hidden');
+        if (dotsLayer) dotsLayer.setAttribute('visibility', 'hidden');
+      }
+
+      function updateDrawdownHighlight() {
+        var series = state.activeMddSeries;
+        var svg = els.chartSvgHost.querySelector('svg');
+        var model = state.chartModel;
+
+        if (els.mddPaper) els.mddPaper.classList.toggle('is-active', series === 'paper');
+        if (els.mddBench) els.mddBench.classList.toggle('is-active', series === 'bench');
+
+        if (!series || !svg || !model || model.mode !== 'since' || !Array.isArray(model.points) || model.points.length < 2) {
+          hideDrawdownVisuals(svg);
+          return;
+        }
+
+        var isPaper = series === 'paper';
+        var vals = [];
+        for (var i = 0; i < model.points.length; i++) {
+          vals.push(isPaper ? model.points[i].nav : model.points[i].benchNav);
+        }
+        var dd = Lib.maxDrawdown(vals);
+        if (!(dd.mdd < 0) || dd.peakIndex === null || dd.troughIndex === null ||
+          dd.peakIndex < 0 || dd.troughIndex < 0 ||
+          dd.peakIndex >= model.points.length || dd.troughIndex >= model.points.length) {
+          hideDrawdownVisuals(svg);
+          return;
+        }
+
+        var peakPt = model.points[dd.peakIndex];
+        var troughPt = model.points[dd.troughIndex];
+        var peakY = isPaper ? peakPt.yPaper : peakPt.yBench;
+        var troughY = isPaper ? troughPt.yPaper : troughPt.yBench;
+        if (!Number.isFinite(peakPt.x) || !Number.isFinite(troughPt.x) ||
+          !Number.isFinite(peakY) || !Number.isFinite(troughY)) {
+          hideDrawdownVisuals(svg);
+          return;
+        }
+
+        var bandLayer = svg.querySelector('.chart-mdd-band-layer');
+        var bandRect = svg.querySelector('.chart-mdd-band');
+        var dotsLayer = svg.querySelector('.chart-mdd-dots-layer');
+        var dotPeak = svg.querySelector('.chart-mdd-dot-peak');
+        var dotTrough = svg.querySelector('.chart-mdd-dot-trough');
+        var dotColor = isPaper ? '#6F8FF5' : '#C2924A';
+
+        if (bandLayer && bandRect) {
+          var x1 = Math.min(peakPt.x, troughPt.x);
+          var x2 = Math.max(peakPt.x, troughPt.x);
+          bandRect.setAttribute('x', x1.toFixed(1));
+          bandRect.setAttribute('width', Math.max(2, x2 - x1).toFixed(1));
+          bandLayer.setAttribute('visibility', 'visible');
+        }
+        if (dotsLayer && dotPeak && dotTrough) {
+          dotPeak.setAttribute('cx', peakPt.x.toFixed(1));
+          dotPeak.setAttribute('cy', peakY.toFixed(1));
+          dotPeak.setAttribute('fill', dotColor);
+          dotTrough.setAttribute('cx', troughPt.x.toFixed(1));
+          dotTrough.setAttribute('cy', troughY.toFixed(1));
+          dotTrough.setAttribute('fill', dotColor);
+          dotsLayer.setAttribute('visibility', 'visible');
+        }
       }
 
       function pointKey(mode, pt) {
@@ -4228,6 +4465,7 @@
             animateChartDrawOnce();
           }
         }
+        updateDrawdownHighlight();
       }
 
       function switchChartMode(mode) {
@@ -4660,6 +4898,32 @@
           clearChartSelection(true);
         });
 
+        function bindMddItem(el, series) {
+          if (!el) return;
+          el.addEventListener('mouseenter', function () {
+            state.activeMddSeries = series;
+            updateDrawdownHighlight();
+          });
+          el.addEventListener('focus', function () {
+            state.activeMddSeries = series;
+            updateDrawdownHighlight();
+          });
+          el.addEventListener('mouseleave', function () {
+            if (state.activeMddSeries === series) {
+              state.activeMddSeries = null;
+              updateDrawdownHighlight();
+            }
+          });
+          el.addEventListener('blur', function () {
+            if (state.activeMddSeries === series) {
+              state.activeMddSeries = null;
+              updateDrawdownHighlight();
+            }
+          });
+        }
+        bindMddItem(els.mddPaper, 'paper');
+        bindMddItem(els.mddBench, 'bench');
+
         els.scrollHoldings.addEventListener('click', function () {
           els.belowFold.scrollIntoView({
             behavior: prefersReducedMotion() ? 'auto' : 'smooth',
@@ -4751,6 +5015,10 @@
               state.hoveredStockCode = null;
               state.pinnedStockCode = null;
               updateLinkedStockVisuals();
+            }
+            if (state.activeMddSeries) {
+              state.activeMddSeries = null;
+              updateDrawdownHighlight();
             }
           }
         });
