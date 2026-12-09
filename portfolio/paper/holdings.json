@@ -1,0 +1,155 @@
+{
+ "as_of": "2026-12-08",
+ "note": "v0.4 模拟盘建仓：虚拟 100 万，按 2026-12-08 收盘价成交（腾讯行情），扣佣金万2.5最低5元+滑点0.05%；源 results/2026-12-08-v0.3 + portfolio/paper/build-2026-12-08.md",
+ "cash": 9303.73,
+ "etf_code": "515080",
+ "etf_name": "中证红利ETF",
+ "etf_shares": 67300,
+ "etf_price": 1.566,
+ "holdings": [
+  {
+   "code": "601919",
+   "name": "中远海控",
+   "shares": 2700,
+   "cost": 18.1436,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600566",
+   "name": "济川药业",
+   "shares": 1500,
+   "cost": 32.4243,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600511",
+   "name": "国药股份",
+   "shares": 1700,
+   "cost": 29.332,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "601225",
+   "name": "陕西煤业",
+   "shares": 1700,
+   "cost": 28.5414,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600741",
+   "name": "华域汽车",
+   "shares": 3200,
+   "cost": 15.3515,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "603816",
+   "name": "顾家家居",
+   "shares": 1800,
+   "cost": 26.9402,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600295",
+   "name": "鄂尔多斯",
+   "shares": 3300,
+   "cost": 14.9412,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "603565",
+   "name": "中谷物流",
+   "shares": 3800,
+   "cost": 13.0198,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600803",
+   "name": "新奥股份",
+   "shares": 2300,
+   "cost": 21.4261,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600968",
+   "name": "海油发展",
+   "shares": 11100,
+   "cost": 4.4734,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "002415",
+   "name": "海康威视",
+   "shares": 1400,
+   "cost": 35.1163,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600406",
+   "name": "国电南瑞",
+   "shares": 2000,
+   "cost": 24.5984,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600660",
+   "name": "福耀玻璃",
+   "shares": 900,
+   "cost": 54.2206,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "601000",
+   "name": "唐山港",
+   "shares": 9400,
+   "cost": 5.294,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "002128",
+   "name": "电投能源",
+   "shares": 1800,
+   "cost": 27.1704,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "000429",
+   "name": "粤高速Ａ",
+   "shares": 3500,
+   "cost": 14.0005,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "601298",
+   "name": "青岛港",
+   "shares": 4700,
+   "cost": 10.5079,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  },
+  {
+   "code": "600256",
+   "name": "广汇能源",
+   "shares": 7000,
+   "cost": 7.0953,
+   "buy_date": "2026-12-08",
+   "missed_main_count": 0
+  }
+ ]
+}
