@@ -57,6 +57,24 @@ function approxEqual(actual, expected, eps = 1e-6, msg = '') {
   );
 }
 
+function assertNoCardBorderRadiusAbove2px(html) {
+  const styleBlocks = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n');
+  const decls = [...styleBlocks.matchAll(/border-radius\s*:\s*([^;}\n]+)/gi)];
+  for (const m of decls) {
+    const val = m[1].trim();
+    const nums = [...val.matchAll(/(\d+(?:\.\d+)?)\s*(px|rem|em|%)/gi)];
+    for (const n of nums) {
+      const amount = parseFloat(n[1]);
+      const unit = n[2].toLowerCase();
+      if (unit === 'px') {
+        assert(amount <= 2, `border-radius exceeds 2px: ${m[0]}`);
+      } else {
+        assert.fail(`border-radius must not exceed 2px: ${m[0]}`);
+      }
+    }
+  }
+}
+
 function testBuildDataPython() {
   // 1. Run build_data.py directly (works when portfolio/paper/events.jsonl does not exist)
   execFileSync('python3', ['-I', BUILD_PY_PATH], { cwd: ROOT, stdio: 'pipe' });
@@ -286,15 +304,15 @@ function run() {
   assert.strictEqual(Lib.formatQuoteTimestamp('20261209150000'), '12-09 15:00');
   assert.strictEqual(Lib.formatQuoteTimestamp('bad'), '');
 
-  // 6. Ribbon color interpolation (±3% cap, neutral #D4D8DE)
-  assert.strictEqual(Lib.ribbonColor(0), '#D4D8DE');
-  assert.strictEqual(Lib.ribbonColor(NaN), '#D4D8DE');
-  assert.strictEqual(Lib.ribbonColor(0.03), '#C8312B');
-  assert.strictEqual(Lib.ribbonColor(0.09), '#C8312B');
-  assert.strictEqual(Lib.ribbonColor(-0.03), '#1E8A5A');
-  assert.strictEqual(Lib.ribbonColor(-0.10), '#1E8A5A');
-  assert.strictEqual(Lib.ribbonColor(0.015), '#CE8585');
-  assert.strictEqual(Lib.ribbonColor(-0.015), '#79B19C');
+  // 6. Ribbon color interpolation (±3% cap, dark neutral #1C1E22, up #F2594B, down #3DBE7A)
+  assert.strictEqual(Lib.ribbonColor(0), '#1C1E22');
+  assert.strictEqual(Lib.ribbonColor(NaN), '#1C1E22');
+  assert.strictEqual(Lib.ribbonColor(0.03), '#F2594B');
+  assert.strictEqual(Lib.ribbonColor(0.09), '#F2594B');
+  assert.strictEqual(Lib.ribbonColor(-0.03), '#3DBE7A');
+  assert.strictEqual(Lib.ribbonColor(-0.10), '#3DBE7A');
+  assert.strictEqual(Lib.ribbonColor(0.015), '#873C37');
+  assert.strictEqual(Lib.ribbonColor(-0.015), '#2D6E4E');
 
   // 7. Lunch-compressed time -> x coordinate mapping (11:30 and 13:00 share the exact same x)
   assert.strictEqual(Lib.minuteIndex('0930'), 0);
@@ -325,7 +343,6 @@ function run() {
       { code: '000002', name: '乙股', shares: 250, cost: 20.0, initial_shares: 250, dividends_cash: 0 },
     ],
   };
-  // Prev total = 200*10 + 250*20 + 1000*2 + 1000 = 2000 + 5000 + 2000 + 1000 = 10000
   const miniQuotes = {
     '600001': { code: '600001', price: 10.5, prevClose: 10.0, changePct: 0.05 },
     '000002': { code: '000002', price: 20.4, prevClose: 20.0, changePct: 0.02 },
@@ -350,22 +367,16 @@ function run() {
   };
   const intraday = Lib.buildIntradaySeries(miniPaper, miniQuotes, miniMinutes);
   assert.strictEqual(intraday.points.length, 3);
-  // 0930: 200*10.2 + 250*20.2 + 1000*2.0 + 1000 = 2040 + 5050 + 2000 + 1000 = 10090 => +0.009
   approxEqual(intraday.points[0].paperPct, 0.009, 1e-9, 'intraday 0930 paper');
   approxEqual(intraday.points[0].benchPct, 0.0, 1e-9, 'intraday 0930 bench');
-  // 0931 (000002 missing -> keeps 20.2): 200*10.4 + 250*20.2 + 1000*2.01 + 1000 = 2080 + 5050 + 2010 + 1000 = 10140 => +0.014
   approxEqual(intraday.points[1].paperPct, 0.014, 1e-9, 'intraday 0931 paper (carry-forward)');
   approxEqual(intraday.points[1].benchPct, 0.005, 1e-9, 'intraday 0931 bench');
   approxEqual(intraday.points[1].diffPct, 0.009, 1e-9, 'intraday 0931 diff');
-  // 0932: 200*10.5 + 250*20.4 + 1000*2.02 + 1000 = 2100 + 5100 + 2020 + 1000 = 10220 => +0.022
   approxEqual(intraday.points[2].paperPct, 0.022, 1e-9, 'intraday 0932 paper');
   approxEqual(intraday.points[2].benchPct, 0.01, 1e-9, 'intraday 0932 bench');
 
   // 9. Dividend-inclusive since-inception return formula
-  // (price * shares + dividends_cash) / (cost * initial_shares) - 1
-  // Example: initial 1000 shares @ cost 10.0, got 200 bonus shares (now 1200) and 500 net cash dividend; price now 10.0 => (12000 + 500)/10000 - 1 = +25%
   approxEqual(Lib.computeHoldingSincePct(10.0, 1200, 10.0, 1000, 500), 0.25, 1e-9, 'div+bonus return');
-  // Cash-only dividend: 1000 shares @ cost 20.0, 1000 cash div, price 19.0 => (19000 + 1000)/20000 - 1 = 0%
   approxEqual(Lib.computeHoldingSincePct(19.0, 1000, 20.0, 1000, 1000), 0.0, 1e-9, 'cash-div breakeven');
   const divPaper = {
     cash: 500,
@@ -382,7 +393,7 @@ function run() {
   approxEqual(divPort.items[0].sincePct, 0.25, 1e-9, 'holding sincePct with dividends');
   approxEqual(divPort.etfItem.sincePct, 0.10, 1e-9, 'etf sincePct with dividends');
 
-  // 10. nav with 0 rows and 1 row (no errors, sparse notice, >= 8px dots, trading estimate)
+  // 10. nav with 0 rows and 1 row (no errors, sparse notice, >= 8px dots, trading estimate, 3 gridlines)
   const zeroNavPaper = { ...PAPER, nav: [], latest_nav: null };
   const portFull = Lib.computePortfolio(PAPER, {
     '515080': { code: '515080', price: 1.58166, prevClose: 1.566, changePct: 0.01, timestamp: '20261209103000' },
@@ -393,8 +404,8 @@ function run() {
   assert.strictEqual(bench0.pct, null);
   const chart0 = Lib.renderChartModel('since', zeroNavPaper, portFull, {}, new Date('2026-12-09T18:00:00+08:00'));
   assert(chart0.svgHtml.includes('role="img"'), '0-row chart must render accessible SVG');
+  assert.strictEqual(chart0.yAxis.ticks.length, 3, 'Chart must draw exactly 3 horizontal gridlines');
 
-  // 1-row nav (non-trading)
   const oneNavPaper = { ...PAPER, nav: [PAPER.nav[0]], latest_nav: PAPER.nav[0] };
   const since1Closed = Lib.buildSinceSeries(oneNavPaper, portFull, new Date('2026-12-09T18:00:00+08:00'));
   assert.strictEqual(since1Closed.points.length, 1);
@@ -405,11 +416,12 @@ function run() {
   );
   const chart1Closed = Lib.renderChartModel('since', oneNavPaper, portFull, {}, new Date('2026-12-09T18:00:00+08:00'));
   assert(chart1Closed.svgHtml.includes('r="4.5"'), '1-row nav dots must have radius >= 4 (diameter >= 8px)');
+  assert(chart1Closed.svgHtml.includes('#2A2D33'), '0% baseline must use #2A2D33');
+  assert(!chart1Closed.svgHtml.includes('chart-pulse-halo'), 'Non-trading chart must not render pulse halo');
   const benchClosed = Lib.computeBenchmarkSummary(oneNavPaper, portFull, new Date('2026-12-09T18:00:00+08:00'));
   approxEqual(benchClosed.pct, 0.0, 1e-9, 'closed bench summary');
   assert.strictEqual(benchClosed.isEstimated, false);
 
-  // 1-row nav (trading time: adds dashed "今日估算" point & estimated benchmark summary)
   const tradingTime = new Date('2026-12-09T10:30:00+08:00');
   const since1Trading = Lib.buildSinceSeries(oneNavPaper, portFull, tradingTime);
   assert.strictEqual(since1Trading.points.length, 2);
@@ -417,6 +429,8 @@ function run() {
   assert.strictEqual(since1Trading.points[1].isEstimated, true);
   const chart1Trading = Lib.renderChartModel('since', oneNavPaper, portFull, {}, tradingTime);
   assert(chart1Trading.svgHtml.includes('stroke-dasharray="4 4"'), 'trading since chart must connect estimate with dashed line');
+  assert(chart1Trading.svgHtml.includes('chart-pulse-halo'), 'trading chart must render live pulse halo');
+  assert(chart1Trading.svgHtml.includes('url(#paper-area-grad)'), 'chart must render paper area gradient');
   const benchTrading = Lib.computeBenchmarkSummary(oneNavPaper, portFull, tradingTime);
   approxEqual(benchTrading.pct, 0.01, 1e-9, 'trading estimated bench summary');
   assert.strictEqual(benchTrading.isEstimated, true);
@@ -482,22 +496,149 @@ function run() {
   assert.strictEqual(partialRes.quotedCount, 18);
   assert.strictEqual(partialRes.items[0].hasQuote, false);
 
-  // 13. Static design & accessibility constraints
+  // 13. Range return calculation (2 points, reversed order, missing bench, and 1-point dataset)
+  const rangePts = [
+    { label: '2026-12-08', paperPct: 0.10, benchPct: 0.05 },
+    { label: '2026-12-09', paperPct: 0.21, benchPct: 0.155 },
+    { label: '2026-12-10', paperPct: 0.089, benchPct: 0.05 },
+  ];
+  const r01 = Lib.computeRangeMetrics(rangePts, 0, 1);
+  assert.strictEqual(r01.valid, true);
+  assert.strictEqual(r01.singlePoint, false);
+  approxEqual(r01.paperReturn, 0.10, 1e-9, 'range 0..1 paperReturn (1.21/1.10 - 1)');
+  approxEqual(r01.benchReturn, 0.10, 1e-9, 'range 0..1 benchReturn (1.155/1.05 - 1)');
+  approxEqual(r01.diffReturn, 0.0, 1e-9, 'range 0..1 diffReturn');
+
+  // Reversed selection indices must normalize to chronological order (start < end)
+  const r20 = Lib.computeRangeMetrics(rangePts, 2, 0);
+  assert.strictEqual(r20.startIndex, 0);
+  assert.strictEqual(r20.endIndex, 2);
+  approxEqual(r20.paperReturn, 1.089 / 1.10 - 1, 1e-9, 'reversed range paperReturn');
+  approxEqual(r20.benchReturn, 0.0, 1e-9, 'reversed range benchReturn');
+  approxEqual(r20.diffReturn, 1.089 / 1.10 - 1, 1e-9, 'reversed range diffReturn');
+
+  // Direct two-point helper with null benchmark
+  const rNoBench = Lib.computeRangeReturn(
+    { paperPct: 0.02, benchPct: null },
+    { paperPct: 0.071, benchPct: null }
+  );
+  assert.strictEqual(rNoBench.valid, true);
+  approxEqual(rNoBench.paperReturn, 1.071 / 1.02 - 1, 1e-9, 'no-bench paperReturn');
+  assert.strictEqual(rNoBench.benchReturn, null);
+  assert.strictEqual(rNoBench.diffReturn, null);
+
+  // Single-point dataset must return 0 without NaN
+  const singlePt = [{ label: '2026-12-08', paperPct: 0.015, benchPct: 0.005 }];
+  const rSingle = Lib.computeRangeMetrics(singlePt, 0, 0);
+  assert.strictEqual(rSingle.valid, true);
+  assert.strictEqual(rSingle.singlePoint, true);
+  approxEqual(rSingle.paperReturn, 0.0, 1e-9, 'single point paperReturn');
+  approxEqual(rSingle.benchReturn, 0.0, 1e-9, 'single point benchReturn');
+  approxEqual(rSingle.diffReturn, 0.0, 1e-9, 'single point diffReturn');
+  assert.strictEqual(Lib.computeRangeMetrics([], 0, 0).valid, false);
+
+  // 14. Scrub nearest point lookup by x (including lunch boundary where 11:30 and 13:00 share x)
+  const lunchTimes = ['1129', '1130', '1300', '1301'];
+  const lunchPts = lunchTimes.map((t) => ({
+    time: t,
+    x: Lib.minuteToX(t, 0, 960),
+  }));
+  // With width=960, 1 minute = 4px: 1129 -> 476, 1130 -> 480, 1300 -> 480, 1301 -> 484
+  assert.strictEqual(lunchPts[1].x, 480);
+  assert.strictEqual(lunchPts[2].x, 480);
+  assert.strictEqual(Lib.findNearestPointIndex(lunchPts, 0), 0, 'far left clamps to first point');
+  assert.strictEqual(Lib.findNearestPointIndex(lunchPts, 477), 0, 'closer to 11:29');
+  assert.strictEqual(Lib.findNearestPointIndex(lunchPts, 479), 1, 'left of shared lunch x selects 11:30');
+  assert.strictEqual(Lib.findNearestPointIndex(lunchPts, 480), 1, 'exact shared lunch x selects 11:30');
+  assert.strictEqual(Lib.findNearestPointIndex(lunchPts, 481), 2, 'just right of shared lunch x selects 13:00');
+  assert.strictEqual(Lib.findNearestPointIndex(lunchPts, 483), 3, 'closer to 13:01');
+  assert.strictEqual(Lib.findNearestPointIndex(lunchPts, 999), 3, 'far right clamps to last point');
+  assert.strictEqual(Lib.findNearestPointIndex([], 100), -1);
+  assert.strictEqual(Lib.findNearestPointIndex([lunchPts[0]], 100), 0);
+
+  // 15. Single-stock intraday return series (carries forward last price on missing minutes) + mini chart
+  const stockMins = [
+    { time: '0931', price: 10.2 },
+    // missing 0932 -> carries forward 10.2
+    // missing 0933 -> carries forward 10.2
+    { time: '0934', price: 10.5 },
+  ];
+  const stockGrid = ['0930', '0931', '0932', '0933', '0934'];
+  const stockSeries = Lib.buildStockIntradaySeries(stockMins, 10.0, stockGrid);
+  assert.strictEqual(stockSeries.length, 5);
+  approxEqual(stockSeries[0].pct, 0.0, 1e-9, '0930 before first quote starts at prevClose');
+  approxEqual(stockSeries[1].pct, 0.02, 1e-9, '0931 quote');
+  approxEqual(stockSeries[2].pct, 0.02, 1e-9, '0932 carry-forward');
+  approxEqual(stockSeries[3].pct, 0.02, 1e-9, '0933 carry-forward');
+  approxEqual(stockSeries[4].pct, 0.05, 1e-9, '0934 quote');
+  assert.strictEqual(Lib.buildStockIntradaySeries([], 10.0, stockGrid).length, 0);
+
+  const miniSvg = Lib.renderMiniChartSvg(intraday.points, stockSeries, '中远海控', { width: 220, height: 80 });
+  assert(miniSvg.includes('width="220"') && miniSvg.includes('height="80"'), 'Mini chart must be 220x80');
+  assert(miniSvg.includes('#6F8FF5') && miniSvg.includes('#C2924A') && miniSvg.includes('#F2F2F0'), 'Mini chart must overlay all 3 lines');
+  assert(miniSvg.includes('中远海控'), 'Mini chart must label stock name');
+
+  // 16. Odometer digit-diff pure function (only changed positions roll)
+  const diffSame = Lib.diffFormattedNumber('1,002,345.67', '1,002,345.67');
+  assert.deepStrictEqual([...diffSame.changedIndices], []);
+  assert.strictEqual(diffSame.direction, 0);
+
+  const diffUp = Lib.diffFormattedNumber('1,002,345.67', '1,002,348.97');
+  assert.deepStrictEqual([...diffUp.changedIndices], [8, 10]);
+  assert.deepStrictEqual([...diffUp.changedDigitIndices], [8, 10]);
+  assert.strictEqual(diffUp.direction, 1);
+  assert.strictEqual(diffUp.slots[0].changed, false);
+  assert.strictEqual(diffUp.slots[8].prev, '5');
+  assert.strictEqual(diffUp.slots[8].next, '8');
+  assert.strictEqual(diffUp.slots[9].changed, false); // decimal point stays fixed
+  assert.strictEqual(diffUp.slots[10].prev, '6');
+  assert.strictEqual(diffUp.slots[10].next, '9');
+  assert.strictEqual(diffUp.slots[11].changed, false);
+
+  const diffDown = Lib.diffFormattedNumber('1,002,345.67', '1,002,345.60');
+  assert.deepStrictEqual([...diffDown.changedIndices], [11]);
+  assert.strictEqual(diffDown.direction, -1);
+
+  // Magnitude crossing preserves unchanged lower-place chars via right alignment
+  const diffCarry = Lib.diffFormattedNumber('999,999.90', '1,000,000.10');
+  assert.strictEqual(diffCarry.direction, 1);
+  assert.strictEqual(diffCarry.slots[5].changed, false);  // comma
+  assert.strictEqual(diffCarry.slots[9].changed, false);  // dot
+  assert.strictEqual(diffCarry.slots[11].changed, false); // trailing 0
+  assert.strictEqual(diffCarry.slots[10].changed, true);  // 9 -> 1
+  assert.strictEqual(diffCarry.slots[0].changed, true);   // new leading 1
+
+  // 17. Static design, tokens & accessibility constraints
   assert(!/\bfetch\s*\(/.test(html), 'index.html must not use fetch()');
-  assert(!html.includes('·'), 'index.html must not use middle dot ·');
-  assert(!html.includes('→'), 'index.html must not use arrow →');
+  assert(!html.includes('·'), 'index.html must not use middle dot');
+  assert(!html.includes('→'), 'index.html must not use arrow');
   assert(!/monospace/i.test(html), 'index.html must not use monospace font');
   assert(!/box-shadow/i.test(html), 'index.html must not use box-shadow');
-  assert(!/border-radius/i.test(html), 'index.html must not use border-radius');
-  assert(!/gradient/i.test(html), 'index.html must not use gradients');
+  assertNoCardBorderRadiusAbove2px(html);
   assert(!/text-transform\s*:\s*uppercase/i.test(html), 'index.html must not use uppercase transform');
-  assert(html.includes('#2F55B0'), 'index.html must use paper series color #2F55B0');
-  assert(html.includes('#A8792A'), 'index.html must use benchmark series color #A8792A');
-  assert(html.includes('IBM Plex Sans'), 'index.html must load IBM Plex Sans');
+  assert(html.includes('#050505'), 'index.html must use #050505 background');
+  assert(html.includes('#1C1E22'), 'index.html must use #1C1E22 divider/grid');
+  assert(html.includes('#111215'), 'index.html must use #111215 hover/selection');
+  assert(html.includes('#F2F2F0'), 'index.html must use #F2F2F0 primary text');
+  assert(html.includes('#8B8F96'), 'index.html must use #8B8F96 secondary text');
+  assert(html.includes('#6F8FF5'), 'index.html must use #6F8FF5 paper series color');
+  assert(html.includes('#C2924A'), 'index.html must use #C2924A benchmark series color');
+  assert(html.includes('#F2594B'), 'index.html must use #F2594B up color');
+  assert(html.includes('#3DBE7A'), 'index.html must use #3DBE7A down color');
+  assert(html.includes('#2A2D33'), 'index.html must use #2A2D33 0% baseline');
+  assert(html.includes('family=Geist:wght@300;400;500'), 'index.html must load Geist 300/400/500');
+  assert(html.includes('min-height: 100svh'), 'hero must fill initial viewport with min-height 100svh');
+  assert(html.includes('touch-action: pan-y'), 'chart must set touch-action: pan-y');
   assert(html.includes('aria-pressed'), 'chart toggle buttons must use aria-pressed');
-  assert(html.includes('查看数据表'), 'chart must include expandable data table');
+  assert(html.includes('查看数据表'), 'page must include expandable data table');
   assert(html.includes('title="含已到账分红"'), 'since column header must include dividend tooltip');
   assert(html.includes('prefers-reduced-motion'), 'index.html must respect prefers-reduced-motion');
+  assert(html.includes('stop-opacity="0.18"'), 'paper line area gradient must start at 18% opacity');
+
+  // Verify data table details is placed above holdings table
+  const detailsIdx = html.indexOf('id="chart-data-details"');
+  const holdingsTableIdx = html.indexOf('class="holdings-table"');
+  assert(detailsIdx > 0 && holdingsTableIdx > detailsIdx, '查看数据表 must appear above 持仓清单');
 
   console.log('selftest passed: all assertions succeeded.');
 }

@@ -6,18 +6,19 @@
   <title>模拟盘</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #EDEFF2;
-      --text: #1B1F24;
-      --muted-text: #5E6670;
-      --line: #D4D8DE;
-      --up: #C8312B;
-      --down: #1E8A5A;
-      --down-text: #17784D;
-      --series-paper: #2F55B0;
-      --series-bench: #A8792A;
+      --bg: #050505;
+      --surface-hover: #111215;
+      --line: #1C1E22;
+      --zero-line: #2A2D33;
+      --text: #F2F2F0;
+      --muted-text: #8B8F96;
+      --up: #F2594B;
+      --down: #3DBE7A;
+      --series-paper: #6F8FF5;
+      --series-bench: #C2924A;
     }
 
     *,
@@ -26,24 +27,23 @@
       box-sizing: border-box;
     }
 
+    html {
+      background: var(--bg);
+      scroll-behavior: smooth;
+    }
+
     html,
     body {
       margin: 0;
       padding: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: "IBM Plex Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+      font-family: "Geist", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
       font-size: 15px;
       line-height: 1.5;
       font-variant-numeric: tabular-nums;
       -webkit-font-smoothing: antialiased;
-    }
-
-    .page {
-      max-width: 1040px;
-      margin: 0 auto;
-      padding: 44px 32px 80px;
-      text-align: left;
+      -moz-osx-font-smoothing: grayscale;
     }
 
     .num {
@@ -55,7 +55,7 @@
     }
 
     .down {
-      color: var(--down-text);
+      color: var(--down);
     }
 
     .flat,
@@ -75,72 +75,158 @@
       border: 0;
     }
 
-    /* Keyboard focus visibility */
     :focus-visible {
-      outline: 2px solid var(--text);
+      outline: 2px solid var(--series-paper);
       outline-offset: 2px;
     }
 
-    /* 1. Top bar */
-    .topbar {
+    /* 1. Full-bleed dark hero */
+    .hero {
+      min-height: 100svh;
+      width: 100%;
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .hero-header {
+      width: 100%;
+      padding: 28px 36px 8px;
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
-      gap: 16px;
+      align-items: flex-start;
+      gap: 24px 32px;
       flex-wrap: wrap;
-      margin-bottom: 40px;
     }
 
-    .title {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 500;
-      color: var(--text);
+    .hero-left {
+      min-width: 0;
+      flex: 1 1 420px;
     }
 
-    .status {
+    .hero-title {
+      margin: 0 0 6px;
       font-size: 13px;
+      font-weight: 400;
       color: var(--muted-text);
-      font-variant-numeric: tabular-nums;
+      line-height: 1.4;
     }
 
-    /* Error banner */
-    .error-banner {
-      display: none;
-      margin: 0 0 28px;
-      padding: 12px 0;
-      border-top: 1px solid var(--line);
-      border-bottom: 1px solid var(--line);
-      font-size: 15px;
-      color: var(--up);
-    }
-
-    .error-banner.visible {
-      display: block;
-    }
-
-    /* 2. Total asset summary */
-    .summary {
-      margin-bottom: 64px;
+    .hero-value-wrap {
+      position: relative;
+      display: inline-block;
+      margin-bottom: 10px;
     }
 
     .total-asset {
-      font-size: 56px;
+      font-size: 64px;
       font-weight: 300;
-      line-height: 1.1;
-      letter-spacing: -0.02em;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
       color: var(--text);
       font-variant-numeric: tabular-nums;
-      margin-bottom: 14px;
+      white-space: nowrap;
+      transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .total-asset.is-returning {
+      opacity: 0.72;
+    }
+
+    .odo-slot {
+      display: inline-block;
+      position: relative;
+      vertical-align: bottom;
+    }
+
+    .odo-slot-anim {
+      display: inline-block;
+      overflow: hidden;
+      height: 1.08em;
+      vertical-align: bottom;
+    }
+
+    .odo-reel {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.08;
+      will-change: transform;
+    }
+
+    .odo-reel-up {
+      animation: odo-roll-up 400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .odo-reel-down {
+      animation: odo-roll-down 400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes odo-roll-up {
+      from {
+        transform: translateY(0);
+      }
+      to {
+        transform: translateY(-50%);
+      }
+    }
+
+    @keyframes odo-roll-down {
+      from {
+        transform: translateY(-50%);
+      }
+      to {
+        transform: translateY(0);
+      }
+    }
+
+    .hero-flash-line {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -2px;
+      height: 2px;
+      background: transparent;
+      opacity: 0;
+      transform: scaleX(0);
+      transform-origin: left center;
+      pointer-events: none;
+    }
+
+    .hero-flash-line.flash-up {
+      background: var(--up);
+      animation: hero-flash-sweep 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .hero-flash-line.flash-down {
+      background: var(--down);
+      animation: hero-flash-sweep 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes hero-flash-sweep {
+      0% {
+        opacity: 0.9;
+        transform: scaleX(0);
+      }
+      45% {
+        opacity: 0.9;
+        transform: scaleX(1);
+      }
+      100% {
+        opacity: 0;
+        transform: scaleX(1);
+      }
     }
 
     .metrics {
       display: flex;
       flex-wrap: wrap;
       align-items: baseline;
-      gap: 8px 28px;
+      gap: 6px 24px;
+      min-height: 22px;
       font-size: 13px;
       font-variant-numeric: tabular-nums;
+      transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .metric {
@@ -154,23 +240,47 @@
       color: var(--muted-text);
     }
 
+    .metric-primary {
+      color: var(--text);
+    }
+
     .metric-note {
       color: var(--muted-text);
       margin-left: 2px;
     }
 
-    /* 3. Hero trend chart */
-    .chart-section {
-      margin-bottom: 64px;
+    .hero-clear-btn {
+      padding: 0 4px;
+      margin: 0;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted-text);
+      font-family: inherit;
+      font-size: 13px;
+      line-height: 1.4;
+      cursor: pointer;
     }
 
-    .chart-header {
+    .hero-clear-btn:hover {
+      color: var(--text);
+      border-bottom-color: var(--muted-text);
+    }
+
+    .hero-right {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 12px 24px;
-      margin-bottom: 16px;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 12px;
+      flex-shrink: 0;
+      padding-top: 2px;
+    }
+
+    .status {
+      font-size: 13px;
+      color: var(--muted-text);
+      font-variant-numeric: tabular-nums;
+      text-align: right;
     }
 
     .chart-tabs {
@@ -180,16 +290,17 @@
     }
 
     .chart-tab {
-      padding: 4px 0 6px;
+      padding: 2px 0 4px;
       margin: 0;
       border: 0;
-      border-bottom: 2px solid transparent;
+      border-bottom: 1px solid transparent;
       background: transparent;
       color: var(--muted-text);
       font-family: inherit;
       font-size: 15px;
       font-weight: 400;
       cursor: pointer;
+      transition: color 160ms ease, border-color 160ms ease;
     }
 
     .chart-tab:hover {
@@ -206,7 +317,8 @@
       display: inline-flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 8px 20px;
+      justify-content: flex-end;
+      gap: 6px 18px;
       font-size: 13px;
       color: var(--muted-text);
     }
@@ -214,15 +326,15 @@
     .legend-item {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       white-space: nowrap;
     }
 
     .legend-swatch {
       display: inline-block;
-      width: 14px;
+      width: 12px;
       height: 2px;
-      flex: 0 0 14px;
+      flex: 0 0 12px;
     }
 
     .legend-swatch-paper {
@@ -233,8 +345,23 @@
       background: var(--series-bench);
     }
 
+    .error-banner {
+      display: none;
+      margin: 0 36px 8px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      font-size: 13px;
+      color: var(--up);
+    }
+
+    .error-banner.visible {
+      display: block;
+    }
+
     .chart-notice {
-      margin: 0 0 12px;
+      margin: 0;
+      padding: 0 36px 4px;
       font-size: 13px;
       color: var(--muted-text);
     }
@@ -243,11 +370,21 @@
       display: none;
     }
 
+    /* Full-width chart stage */
     .chart-stage {
       position: relative;
       width: 100%;
-      height: 380px;
+      height: 62svh;
+      min-height: 420px;
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
       touch-action: pan-y;
+    }
+
+    .chart-svg-host {
+      width: 100%;
+      height: 100%;
     }
 
     .chart-svg {
@@ -256,61 +393,160 @@
       height: 100%;
       user-select: none;
       -webkit-user-select: none;
+      touch-action: pan-y;
+      cursor: crosshair;
     }
 
-    .chart-tooltip {
-      position: absolute;
-      top: 12px;
-      left: 0;
-      min-width: 176px;
-      padding: 10px 12px;
+    .chart-svg:focus-visible {
+      outline: 2px solid var(--series-paper);
+      outline-offset: -2px;
+    }
+
+    .chart-overlay-layer {
+      opacity: 0;
+      transition: opacity 200ms ease;
+      pointer-events: none;
+    }
+
+    .chart-overlay-layer.visible {
+      opacity: 1;
+    }
+
+    @keyframes pulse-breath {
+      0% {
+        transform: scale(1.2);
+        opacity: 0.42;
+      }
+      50% {
+        transform: scale(3.1);
+        opacity: 0.06;
+      }
+      100% {
+        transform: scale(1.2);
+        opacity: 0.42;
+      }
+    }
+
+    .chart-pulse-halo {
+      animation: pulse-breath 2.4s ease-in-out infinite;
+    }
+
+    .hero-bottom {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 8px 16px 18px;
+    }
+
+    .hero-scroll-cue {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      margin: 0;
+      border: 0;
+      background: transparent;
+      color: var(--muted-text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 400;
+      cursor: pointer;
+      transition: color 160ms ease;
+    }
+
+    .hero-scroll-cue:hover {
+      color: var(--text);
+    }
+
+    /* 2. Below-the-fold sections */
+    .below-fold {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 72px 32px 88px;
+      text-align: left;
+    }
+
+    .ribbon-section,
+    .holdings-section,
+    .dividends-section {
+      margin-bottom: 96px;
+    }
+
+    .ribbon-caption {
+      margin: 0 0 12px;
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--muted-text);
+    }
+
+    .ribbon-wrap {
+      position: relative;
+    }
+
+    .ribbon {
+      display: flex;
+      width: 100%;
+      height: 24px;
+      gap: 2px;
       background: var(--bg);
+    }
+
+    .ribbon-seg {
+      flex: 1 1 0;
+      min-width: 2px;
+      height: 100%;
+      padding: 0;
+      margin: 0;
+      border: 0;
+      background: var(--line);
+      cursor: pointer;
+      appearance: none;
+      transition: background-color 0.35s ease, flex-grow 0.35s ease, opacity 0.16s ease;
+    }
+
+    .ribbon:hover .ribbon-seg {
+      opacity: 0.55;
+    }
+
+    .ribbon .ribbon-seg:hover,
+    .ribbon .ribbon-seg:focus-visible,
+    .ribbon .ribbon-seg.is-linked {
+      opacity: 1;
+    }
+
+    .ribbon-seg:focus-visible {
+      outline: 2px solid var(--series-paper);
+      outline-offset: 2px;
+      position: relative;
+      z-index: 2;
+    }
+
+    .ribbon-tooltip {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 0;
+      padding: 5px 10px;
+      background: var(--surface-hover);
       border: 1px solid var(--line);
       color: var(--text);
       font-size: 13px;
-      line-height: 1.55;
+      line-height: 1.4;
+      white-space: nowrap;
       pointer-events: none;
       opacity: 0;
       visibility: hidden;
-      z-index: 12;
+      z-index: 10;
       font-variant-numeric: tabular-nums;
     }
 
-    .chart-tooltip.visible {
+    .ribbon-tooltip.visible {
       opacity: 1;
       visibility: visible;
     }
 
-    .chart-tip-head {
-      color: var(--muted-text);
-      margin-bottom: 6px;
-      padding-bottom: 4px;
-      border-bottom: 1px solid var(--line);
-    }
-
-    .chart-tip-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 16px;
-    }
-
-    .chart-tip-key {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      color: var(--text);
-    }
-
-    .chart-tip-diff {
-      margin-top: 4px;
-      padding-top: 4px;
-      border-top: 1px solid var(--line);
-      color: var(--muted-text);
-    }
-
+    /* Expandable chart data table above holdings */
     .chart-data-details {
-      margin-top: 14px;
+      margin: 0 0 28px;
       font-size: 13px;
       color: var(--muted-text);
     }
@@ -320,6 +556,7 @@
       cursor: pointer;
       color: var(--muted-text);
       padding: 2px 0;
+      transition: color 160ms ease;
     }
 
     .chart-data-details summary:hover {
@@ -355,7 +592,7 @@
     .chart-data-table td {
       padding: 8px 0;
       color: var(--text);
-      border-bottom: 1px solid rgba(212, 216, 222, 0.5);
+      border-bottom: 1px solid var(--line);
     }
 
     .chart-data-table th.col-num,
@@ -364,77 +601,7 @@
       padding-left: 16px;
     }
 
-    /* 4. Holdings color ribbon (quiet footnote) */
-    .ribbon-section {
-      margin-bottom: 64px;
-    }
-
-    .ribbon-caption {
-      margin: 0 0 10px;
-      font-size: 13px;
-      font-weight: 400;
-      color: var(--muted-text);
-    }
-
-    .ribbon-wrap {
-      position: relative;
-    }
-
-    .ribbon {
-      display: flex;
-      width: 100%;
-      height: 24px;
-      gap: 2px;
-      background: var(--bg);
-    }
-
-    .ribbon-seg {
-      flex: 1 1 0;
-      min-width: 2px;
-      height: 100%;
-      padding: 0;
-      margin: 0;
-      border: 0;
-      background: var(--line);
-      cursor: pointer;
-      appearance: none;
-      transition: background-color 0.4s ease, flex-grow 0.4s ease;
-    }
-
-    .ribbon-seg:focus-visible {
-      outline: 2px solid var(--text);
-      outline-offset: 2px;
-      position: relative;
-      z-index: 2;
-    }
-
-    .ribbon-tooltip {
-      position: absolute;
-      bottom: calc(100% + 8px);
-      left: 0;
-      padding: 4px 10px;
-      background: var(--text);
-      color: var(--bg);
-      font-size: 13px;
-      line-height: 1.4;
-      white-space: nowrap;
-      pointer-events: none;
-      opacity: 0;
-      visibility: hidden;
-      z-index: 10;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .ribbon-tooltip.visible {
-      opacity: 1;
-      visibility: visible;
-    }
-
-    /* 5. Holdings table */
-    .holdings-section {
-      margin-bottom: 72px;
-    }
-
+    /* Holdings table */
     .holdings-table {
       width: 100%;
       border-collapse: collapse;
@@ -488,18 +655,39 @@
     }
 
     .holdings-table tbody tr {
-      height: 48px;
+      height: 52px;
+      cursor: pointer;
+      transition: background-color 140ms ease;
+    }
+
+    .holdings-table tbody tr:hover,
+    .holdings-table tbody tr.is-linked,
+    .holdings-table tbody tr:focus-visible {
+      background: var(--surface-hover);
+    }
+
+    .holdings-table tbody tr:focus-visible {
+      outline: 2px solid var(--series-paper);
+      outline-offset: -2px;
     }
 
     .holdings-table tbody td {
-      padding: 12px 0;
+      padding: 12px 6px;
       font-size: 15px;
       vertical-align: middle;
-      border-bottom: 1px solid rgba(212, 216, 222, 0.55);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .holdings-table tbody td:first-child {
+      padding-left: 8px;
+    }
+
+    .holdings-table tbody td:last-child {
+      padding-right: 8px;
     }
 
     .holdings-table tbody tr.etf-row td {
-      border-top: 1px solid var(--line);
+      border-top: 1px solid var(--zero-line);
       border-bottom: 0;
       padding-top: 16px;
     }
@@ -540,11 +728,7 @@
       height: 28px;
     }
 
-    /* 6. Dividends section */
-    .dividends-section {
-      margin-bottom: 72px;
-    }
-
+    /* Dividends section */
     .section-title {
       margin: 0 0 18px;
       font-size: 15px;
@@ -592,7 +776,7 @@
       padding: 12px 0;
       font-size: 15px;
       vertical-align: middle;
-      border-bottom: 1px solid rgba(212, 216, 222, 0.55);
+      border-bottom: 1px solid var(--line);
       white-space: nowrap;
     }
 
@@ -602,13 +786,13 @@
       padding-left: 16px;
     }
 
-    /* 7. Footer */
+    /* Footer */
     .footer {
-      padding-top: 20px;
+      padding-top: 24px;
       border-top: 1px solid var(--line);
       font-size: 13px;
       color: var(--muted-text);
-      line-height: 1.7;
+      line-height: 1.75;
       font-variant-numeric: tabular-nums;
     }
 
@@ -616,25 +800,97 @@
       margin: 0;
     }
 
+    .footer-shortcuts {
+      margin-top: 8px;
+      color: var(--muted-text);
+      font-size: 13px;
+    }
+
+    /* Floating mini-chart when hero is out of viewport */
+    .mini-chart-dock {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      width: 220px;
+      height: 80px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      z-index: 30;
+      transition: opacity 180ms ease;
+    }
+
+    .mini-chart-dock.visible {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    .mini-chart-svg {
+      display: block;
+      width: 220px;
+      height: 80px;
+    }
+
     @media (max-width: 639px) {
-      .page {
-        padding: 28px 16px 56px;
+      .hero-header {
+        padding: 20px 16px 8px;
+        flex-direction: column;
+        gap: 14px;
       }
 
-      .topbar {
-        margin-bottom: 28px;
+      .hero-left {
+        flex: none;
+        width: 100%;
       }
 
-      .summary,
-      .chart-section,
-      .ribbon-section,
-      .holdings-section,
-      .dividends-section {
-        margin-bottom: 64px;
+      .total-asset {
+        font-size: 44px;
+      }
+
+      .metrics {
+        gap: 4px 16px;
+        min-height: 44px;
+        align-content: flex-start;
+      }
+
+      .hero-right {
+        width: 100%;
+        align-items: flex-start;
+        gap: 8px;
+        padding-top: 0;
+      }
+
+      .status {
+        text-align: left;
+      }
+
+      .chart-legend {
+        justify-content: flex-start;
+      }
+
+      .error-banner {
+        margin: 0 16px 8px;
+      }
+
+      .chart-notice {
+        padding: 0 16px 4px;
       }
 
       .chart-stage {
-        height: 240px;
+        height: 62svh;
+        min-height: 280px;
+      }
+
+      .below-fold {
+        padding: 48px 16px 64px;
+      }
+
+      .ribbon-section,
+      .holdings-section,
+      .dividends-section {
+        margin-bottom: 96px;
       }
 
       .col-weight,
@@ -646,78 +902,110 @@
       .dividends-table tbody td.col-num {
         padding-left: 10px;
       }
+
+      .mini-chart-dock {
+        right: 12px;
+        bottom: 12px;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .ribbon-seg {
+      html {
+        scroll-behavior: auto;
+      }
+
+      .total-asset,
+      .metrics,
+      .chart-tab,
+      .chart-overlay-layer,
+      .hero-scroll-cue,
+      .ribbon-seg,
+      .holdings-table tbody tr,
+      .mini-chart-dock,
+      .chart-data-details summary {
         transition: none;
       }
 
-      .chart-line-anim {
-        transition: none !important;
+      .chart-pulse-halo {
+        animation: none;
+        opacity: 0;
+      }
+
+      .odo-reel-up,
+      .odo-reel-down,
+      .hero-flash-line.flash-up,
+      .hero-flash-line.flash-down {
+        animation: none;
       }
     }
   </style>
 </head>
 <body>
-  <main class="page">
-    <header class="topbar">
-      <h1 class="title">模拟盘</h1>
-      <div id="status" class="status" aria-live="polite">行情加载中</div>
-    </header>
-
-    <p id="error-banner" class="error-banner" role="alert">行情没有加载出来，检查网络后刷新页面</p>
-
-    <section class="summary" aria-label="总览">
-      <div id="total-asset" class="total-asset">--</div>
-      <div class="metrics">
-        <span class="metric">
-          <span class="metric-label">今日</span>
-          <span id="metric-day" class="num muted">--</span>
-        </span>
-        <span class="metric" title="含已到账分红，相对 100 万建仓本金">
-          <span class="metric-label">建仓以来</span>
-          <span id="metric-since" class="num muted">--</span>
-        </span>
-        <span class="metric">
-          <span class="metric-label">同期基准</span>
-          <span id="metric-bench" class="num muted">--</span>
-        </span>
-      </div>
-    </section>
-
-    <section class="chart-section" aria-label="走势图">
-      <div class="chart-header">
-        <div class="chart-tabs" role="group" aria-label="走势区间">
-          <button type="button" id="tab-today" class="chart-tab" data-mode="today" aria-pressed="false">今日</button>
-          <button type="button" id="tab-since" class="chart-tab" data-mode="since" aria-pressed="true">建仓以来</button>
+  <section id="hero" class="hero" aria-label="模拟盘总览与走势">
+    <div>
+      <header class="hero-header">
+        <div class="hero-left">
+          <h1 class="hero-title">模拟盘</h1>
+          <div class="hero-value-wrap">
+            <div id="total-asset" class="total-asset">--</div>
+            <div id="hero-flash-line" class="hero-flash-line" aria-hidden="true"></div>
+          </div>
+          <div id="hero-metrics" class="metrics">
+            <span class="metric">
+              <span class="metric-label">今日</span>
+              <span id="metric-day" class="num muted">--</span>
+            </span>
+            <span class="metric" title="含已到账分红，相对 100 万建仓本金">
+              <span class="metric-label">建仓以来</span>
+              <span id="metric-since" class="num muted">--</span>
+            </span>
+            <span class="metric">
+              <span class="metric-label">同期基准</span>
+              <span id="metric-bench" class="num muted">--</span>
+            </span>
+          </div>
+          <div id="hero-inspect-metrics" class="metrics" hidden></div>
         </div>
-        <div id="chart-legend" class="chart-legend" aria-hidden="true">
-          <span class="legend-item">
-            <span class="legend-swatch legend-swatch-paper"></span>
-            <span>模拟盘</span>
-          </span>
-          <span class="legend-item">
-            <span class="legend-swatch legend-swatch-bench"></span>
-            <span id="legend-bench-name">基准</span>
-          </span>
-        </div>
-      </div>
 
+        <div class="hero-right">
+          <div id="status" class="status" aria-live="polite">行情加载中</div>
+          <div class="chart-tabs" role="group" aria-label="走势区间">
+            <button type="button" id="tab-today" class="chart-tab" data-mode="today" aria-pressed="false">今日</button>
+            <button type="button" id="tab-since" class="chart-tab" data-mode="since" aria-pressed="true">建仓以来</button>
+          </div>
+          <div id="chart-legend" class="chart-legend" aria-hidden="true">
+            <span class="legend-item">
+              <span class="legend-swatch legend-swatch-paper"></span>
+              <span>模拟盘</span>
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch legend-swatch-bench"></span>
+              <span id="legend-bench-name">基准</span>
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <p id="error-banner" class="error-banner" role="alert">行情没有加载出来，检查网络后刷新页面</p>
       <p id="chart-notice" class="chart-notice"></p>
+    </div>
 
-      <div id="chart-stage" class="chart-stage">
-        <div id="chart-svg-host" style="width: 100%; height: 100%;"></div>
-        <div id="chart-tooltip" class="chart-tooltip" aria-hidden="true"></div>
-        <div id="chart-live" class="sr-only" aria-live="polite"></div>
-      </div>
+    <div id="chart-stage" class="chart-stage">
+      <div id="chart-svg-host" class="chart-svg-host"></div>
+      <div id="chart-live" class="sr-only" aria-live="polite"></div>
+    </div>
 
-      <details id="chart-data-details" class="chart-data-details">
-        <summary>查看数据表</summary>
-        <div id="chart-data-wrap" class="chart-data-scroll"></div>
-      </details>
-    </section>
+    <div class="hero-bottom">
+      <button type="button" id="scroll-holdings" class="hero-scroll-cue" aria-label="向下滚动查看持仓">
+        <span id="scroll-holdings-label">持仓 18 只</span>
+        <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true" focusable="false">
+          <path d="M1 1L5 5L9 1" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+    </div>
+  </section>
 
+  <main id="below-fold" class="below-fold">
     <section class="ribbon-section" aria-label="持仓色带">
       <p class="ribbon-caption">今日构成</p>
       <div class="ribbon-wrap">
@@ -726,7 +1014,12 @@
       </div>
     </section>
 
-    <section class="holdings-section" aria-label="持仓清单">
+    <section id="holdings-section" class="holdings-section" aria-label="持仓清单">
+      <details id="chart-data-details" class="chart-data-details">
+        <summary>查看数据表</summary>
+        <div id="chart-data-wrap" class="chart-data-scroll"></div>
+      </details>
+
       <table class="holdings-table" aria-label="持仓清单">
         <thead>
           <tr>
@@ -765,25 +1058,32 @@
 
     <footer class="footer">
       <p id="footer-text"></p>
+      <p class="footer-shortcuts">快捷键：1 今日，2 建仓以来，左右方向键逐点移动，Shift 加左右方向键扩展选区，Esc 清除选区</p>
     </footer>
   </main>
+
+  <div id="mini-chart-dock" class="mini-chart-dock" aria-hidden="true"></div>
 
   <script src="data.js"></script>
   <script>
     (function (root) {
       'use strict';
 
-      var BASE_RGB = [212, 216, 222]; // #D4D8DE
-      var UP_RGB = [200, 49, 43];     // #C8312B
-      var DOWN_RGB = [30, 138, 90];   // #1E8A5A
+      var BASE_RGB = [28, 30, 34];    // #1C1E22
+      var UP_RGB = [242, 89, 75];     // #F2594B
+      var DOWN_RGB = [61, 190, 122];  // #3DBE7A
       var COLOR_CAP = 0.03;
 
-      var SERIES_PAPER_COLOR = '#2F55B0';
-      var SERIES_BENCH_COLOR = '#A8792A';
-      var COLOR_TEXT = '#1B1F24';
-      var COLOR_MUTED = '#5E6670';
-      var COLOR_LINE = '#D4D8DE';
-      var COLOR_BG = '#EDEFF2';
+      var SERIES_PAPER_COLOR = '#6F8FF5';
+      var SERIES_BENCH_COLOR = '#C2924A';
+      var COLOR_TEXT = '#F2F2F0';
+      var COLOR_MUTED = '#8B8F96';
+      var COLOR_LINE = '#1C1E22';
+      var COLOR_ZERO_LINE = '#2A2D33';
+      var COLOR_SURFACE_HOVER = '#111215';
+      var COLOR_BG = '#050505';
+      var COLOR_UP = '#F2594B';
+      var COLOR_DOWN = '#3DBE7A';
 
       var DIVIDENDS_EMPTY_TEXT = '还没有分红到账。除息日当天收盘后自动入账，这里会出现记录。';
 
@@ -938,7 +1238,7 @@
 
       function ribbonColor(changePct) {
         if (!Number.isFinite(changePct) || changePct === 0) {
-          return '#D4D8DE';
+          return COLOR_LINE;
         }
         var t = Math.min(Math.abs(changePct) / COLOR_CAP, 1);
         var target = changePct > 0 ? UP_RGB : DOWN_RGB;
@@ -963,6 +1263,207 @@
         var left = Number.isFinite(plotLeft) ? plotLeft : 0;
         var width = Number.isFinite(plotWidth) ? plotWidth : 240;
         return left + (minuteIndex(hhmm) / 240) * width;
+      }
+
+      function findNearestPointIndex(points, targetX) {
+        if (!Array.isArray(points) || points.length === 0 || !Number.isFinite(targetX)) {
+          return -1;
+        }
+        if (points.length === 1) {
+          return 0;
+        }
+        var bestIdx = 0;
+        var bestDist = Infinity;
+        for (var i = 0; i < points.length; i++) {
+          var px = points[i].x;
+          if (!Number.isFinite(px)) continue;
+          var dist = Math.abs(px - targetX);
+          if (dist < bestDist - 1e-9) {
+            bestDist = dist;
+            bestIdx = i;
+          } else if (Math.abs(dist - bestDist) <= 1e-9) {
+            // Tie at identical x (e.g. lunch boundary 11:30 and 13:00):
+            // cursor on/left of shared x picks earlier point (11:30);
+            // cursor strictly right of shared x picks later point (13:00).
+            if (targetX > px) {
+              bestIdx = i;
+            }
+          }
+        }
+        return bestIdx;
+      }
+
+      function computeRangeReturn(startPt, endPt) {
+        if (!startPt || !endPt) {
+          return {
+            valid: false,
+            singlePoint: false,
+            paperReturn: null,
+            benchReturn: null,
+            diffReturn: null
+          };
+        }
+        var isSame = startPt === endPt;
+        var p0 = startPt.paperPct;
+        var p1 = endPt.paperPct;
+        var paperReturn = null;
+        if (Number.isFinite(p0) && Number.isFinite(p1) && (1 + p0) > 0) {
+          paperReturn = isSame ? 0 : ((1 + p1) / (1 + p0) - 1);
+        }
+
+        var b0 = startPt.benchPct;
+        var b1 = endPt.benchPct;
+        var benchReturn = null;
+        if (Number.isFinite(b0) && Number.isFinite(b1) && (1 + b0) > 0) {
+          benchReturn = isSame ? 0 : ((1 + b1) / (1 + b0) - 1);
+        }
+
+        var diffReturn = (paperReturn !== null && benchReturn !== null)
+          ? (paperReturn - benchReturn)
+          : null;
+
+        return {
+          valid: paperReturn !== null || benchReturn !== null,
+          singlePoint: isSame,
+          paperReturn: paperReturn,
+          benchReturn: benchReturn,
+          diffReturn: diffReturn
+        };
+      }
+
+      function computeRangeMetrics(points, idxA, idxB) {
+        if (!Array.isArray(points) || points.length === 0) {
+          return {
+            valid: false,
+            singlePoint: false,
+            startIndex: -1,
+            endIndex: -1,
+            startPoint: null,
+            endPoint: null,
+            paperReturn: null,
+            benchReturn: null,
+            diffReturn: null
+          };
+        }
+        var len = points.length;
+        var a = Number.isFinite(idxA) ? Math.max(0, Math.min(len - 1, Math.round(idxA))) : 0;
+        var b = Number.isFinite(idxB) ? Math.max(0, Math.min(len - 1, Math.round(idxB))) : (len - 1);
+        var startIdx = Math.min(a, b);
+        var endIdx = Math.max(a, b);
+        var startPt = points[startIdx];
+        var endPt = points[endIdx];
+        var res = computeRangeReturn(startPt, endPt);
+        return {
+          valid: res.valid,
+          singlePoint: len === 1 || startIdx === endIdx,
+          startIndex: startIdx,
+          endIndex: endIdx,
+          startPoint: startPt,
+          endPoint: endPt,
+          paperReturn: res.paperReturn,
+          benchReturn: res.benchReturn,
+          diffReturn: res.diffReturn
+        };
+      }
+
+      function buildStockIntradaySeries(stockMinutes, prevClose, timeGrid) {
+        var pts = Array.isArray(stockMinutes) ? stockMinutes : [];
+        var priceMap = Object.create(null);
+        var ownTimes = [];
+        var firstValidPrice = null;
+
+        for (var i = 0; i < pts.length; i++) {
+          var pt = pts[i];
+          if (pt && /^\d{4}$/.test(pt.time) && Number.isFinite(pt.price) && pt.price > 0) {
+            if (priceMap[pt.time] === undefined) {
+              ownTimes.push(pt.time);
+            }
+            priceMap[pt.time] = pt.price;
+            if (firstValidPrice === null) {
+              firstValidPrice = pt.price;
+            }
+          }
+        }
+
+        if (ownTimes.length === 0) {
+          return [];
+        }
+
+        var base = (Number.isFinite(prevClose) && prevClose > 0) ? prevClose : firstValidPrice;
+        if (!(base > 0)) {
+          return [];
+        }
+
+        var grid;
+        if (Array.isArray(timeGrid) && timeGrid.length > 0) {
+          grid = timeGrid.slice();
+        } else {
+          grid = ownTimes.slice().sort();
+        }
+
+        var out = [];
+        var lastPrice = base;
+        for (var t = 0; t < grid.length; t++) {
+          var hhmm = grid[t];
+          if (typeof hhmm !== 'string' || !/^\d{4}$/.test(hhmm)) continue;
+          var cur = priceMap[hhmm];
+          if (Number.isFinite(cur) && cur > 0) {
+            lastPrice = cur;
+          }
+          out.push({
+            time: hhmm,
+            label: hhmm.slice(0, 2) + ':' + hhmm.slice(2, 4),
+            xFrac: minuteIndex(hhmm) / 240,
+            price: lastPrice,
+            pct: lastPrice / base - 1
+          });
+        }
+        return out;
+      }
+
+      function diffFormattedNumber(prevStr, nextStr) {
+        var prev = typeof prevStr === 'string' ? prevStr : '';
+        var next = typeof nextStr === 'string' ? nextStr : '';
+        var slots = [];
+        var changedIndices = [];
+        var changedDigitIndices = [];
+        var lenDiff = next.length - prev.length;
+
+        for (var i = 0; i < next.length; i++) {
+          var prevIdx = i - lenDiff;
+          var prevCh = (prevIdx >= 0 && prevIdx < prev.length) ? prev.charAt(prevIdx) : '';
+          var nextCh = next.charAt(i);
+          var isDigit = nextCh >= '0' && nextCh <= '9';
+          var changed = prevCh !== nextCh;
+          if (changed) {
+            changedIndices.push(i);
+            if (isDigit) {
+              changedDigitIndices.push(i);
+            }
+          }
+          slots.push({
+            index: i,
+            prev: prevCh,
+            next: nextCh,
+            changed: changed,
+            isDigit: isDigit
+          });
+        }
+
+        var prevNum = parseFloat(prev.replace(/,/g, ''));
+        var nextNum = parseFloat(next.replace(/,/g, ''));
+        var direction = 0;
+        if (Number.isFinite(prevNum) && Number.isFinite(nextNum)) {
+          if (nextNum > prevNum) direction = 1;
+          else if (nextNum < prevNum) direction = -1;
+        }
+
+        return {
+          changedIndices: changedIndices,
+          changedDigitIndices: changedDigitIndices,
+          slots: slots,
+          direction: direction
+        };
       }
 
       function computeHoldingSincePct(price, shares, cost, initialShares, dividendsCash) {
@@ -1188,6 +1689,7 @@
             time: hhmm,
             label: hhmm.slice(0, 2) + ':' + hhmm.slice(2, 4),
             xFrac: minuteIndex(hhmm) / 240,
+            totalAsset: totalVal,
             paperPct: paperPct,
             benchPct: benchPct,
             diffPct: diffPct,
@@ -1213,14 +1715,19 @@
           };
         }
 
+        var baseTotal = Number(navRows[0].total) || Number(paper.initial_capital) || 1000000;
         var points = [];
         for (var i = 0; i < navRows.length; i++) {
           var r = navRows[i];
           var paperPct = Number(r.nav) - 1;
           var benchPct = Number(r.bench_nav) - 1;
+          var rowTotal = Number.isFinite(Number(r.total))
+            ? Number(r.total)
+            : (Number.isFinite(paperPct) ? baseTotal * (1 + paperPct) : null);
           points.push({
             date: r.date,
             label: r.date,
+            totalAsset: rowTotal,
             paperPct: Number.isFinite(paperPct) ? paperPct : null,
             benchPct: Number.isFinite(benchPct) ? benchPct : null,
             diffPct: (Number.isFinite(paperPct) && Number.isFinite(benchPct)) ? (paperPct - benchPct) : null,
@@ -1231,7 +1738,6 @@
         var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var todayStr = formatShanghaiDate(refDate);
         var lastNav = navRows[navRows.length - 1];
-        var baseTotal = Number(navRows[0].total) || Number(paper.initial_capital) || 1000000;
 
         if (isTradingTime(refDate) && portfolio && !portfolio.allFailed &&
           baseTotal > 0 && lastNav.date < todayStr) {
@@ -1243,6 +1749,7 @@
           points.push({
             date: todayStr,
             label: '今日估算',
+            totalAsset: portfolio.totalAsset,
             paperPct: estPaperPct,
             benchPct: estBenchPct,
             diffPct: estBenchPct !== null ? (estPaperPct - estBenchPct) : null,
@@ -1262,6 +1769,22 @@
         };
       }
 
+      function pickNiceStep(target) {
+        var candidates = [
+          0.001, 0.002, 0.0025, 0.005,
+          0.01, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05,
+          0.08, 0.10, 0.15, 0.20, 0.25, 0.30, 0.50, 1.0, 2.0
+        ];
+        for (var i = 0; i < candidates.length; i++) {
+          if (candidates[i] >= target) return candidates[i];
+        }
+        var exp = Math.pow(10, Math.floor(Math.log10(target || 0.01)));
+        var step = exp;
+        while (step < target) step *= 2;
+        return step;
+      }
+
+      // Always returns exactly 3 horizontal gridlines, including 0%.
       function computeYAxis(values) {
         var minV = 0;
         var maxV = 0;
@@ -1282,50 +1805,46 @@
         }
 
         var rawSpan = maxV - minV;
-        var pad = Math.max(rawSpan * 0.14, 0.001);
+        var pad = Math.max(rawSpan * 0.15, 0.001);
         var pMin = minV < 0 ? (minV - pad) : 0;
         var pMax = maxV > 0 ? (maxV + pad) : 0;
 
-        var candidates = [
-          0.001, 0.002, 0.0025, 0.005,
-          0.01, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05,
-          0.08, 0.10, 0.15, 0.20, 0.25, 0.30, 0.50, 1.0, 2.0
-        ];
-        var chosen = null;
-        for (var c = 0; c < candidates.length; c++) {
-          var step = candidates[c];
-          var loIdx = Math.floor(pMin / step);
-          var hiIdx = Math.ceil(pMax / step);
-          if (loIdx === hiIdx) {
-            loIdx -= 1;
-            hiIdx += 1;
-          }
-          var intervals = hiIdx - loIdx;
-          if (intervals >= 2 && intervals <= 3) {
-            chosen = { step: step, loIdx: loIdx, hiIdx: hiIdx };
-            break;
-          }
-        }
-        if (!chosen) {
-          var fallbackStep = Math.pow(10, Math.floor(Math.log10((pMax - pMin) / 2 || 0.01)));
-          while ((Math.ceil(pMax / fallbackStep) - Math.floor(pMin / fallbackStep)) > 3) {
-            fallbackStep *= 2;
-          }
-          chosen = {
-            step: fallbackStep,
-            loIdx: Math.floor(pMin / fallbackStep),
-            hiIdx: Math.ceil(pMax / fallbackStep)
-          };
+        var step;
+        var ticks;
+        var yMin;
+        var yMax;
+
+        if (minV >= 0) {
+          step = pickNiceStep(pMax / 2);
+          ticks = [0, step, Number((2 * step).toFixed(8))];
+          yMin = -step * 0.14;
+          yMax = ticks[2];
+        } else if (maxV <= 0) {
+          step = pickNiceStep(Math.abs(pMin) / 2);
+          ticks = [Number((-2 * step).toFixed(8)), -step, 0];
+          yMin = ticks[0];
+          yMax = step * 0.14;
+        } else if (maxV > Math.abs(minV) * 3) {
+          step = pickNiceStep(pMax / 2);
+          ticks = [0, step, Number((2 * step).toFixed(8))];
+          yMin = Math.min(pMin, -step * 0.18);
+          yMax = ticks[2];
+        } else if (Math.abs(minV) > maxV * 3) {
+          step = pickNiceStep(Math.abs(pMin) / 2);
+          ticks = [Number((-2 * step).toFixed(8)), -step, 0];
+          yMin = ticks[0];
+          yMax = Math.max(pMax, step * 0.18);
+        } else {
+          step = pickNiceStep(Math.max(Math.abs(pMin), Math.abs(pMax)));
+          ticks = [-step, 0, step];
+          yMin = -step;
+          yMax = step;
         }
 
-        var ticks = [];
-        for (var k = chosen.loIdx; k <= chosen.hiIdx; k++) {
-          ticks.push(k === 0 ? 0 : Number((k * chosen.step).toFixed(8)));
-        }
         return {
-          min: ticks[0],
-          max: ticks[ticks.length - 1],
-          step: chosen.step,
+          min: yMin,
+          max: yMax,
+          step: step,
           ticks: ticks
         };
       }
@@ -1422,21 +1941,49 @@
         '</table>';
       }
 
-      function renderChartModel(mode, paper, portfolio, minutesMap, now, dims) {
-        var width = (dims && dims.width > 120) ? Math.round(dims.width) : 976;
-        var height = (dims && dims.height > 120) ? Math.round(dims.height) : 380;
-        var isCompact = width < 560;
-        var padTop = 20;
+      function buildPathD(arr, yKey) {
+        var cmds = [];
+        for (var i = 0; i < arr.length; i++) {
+          var yv = arr[i][yKey];
+          if (!Number.isFinite(yv)) continue;
+          cmds.push((cmds.length === 0 ? 'M' : 'L') + arr[i].x.toFixed(1) + ' ' + yv.toFixed(1));
+        }
+        return cmds.join(' ');
+      }
+
+      function buildAreaPathD(arr, yKey, bottomY) {
+        var pts = [];
+        for (var i = 0; i < arr.length; i++) {
+          var yv = arr[i][yKey];
+          if (!Number.isFinite(yv)) continue;
+          pts.push({ x: arr[i].x, y: yv });
+        }
+        if (pts.length < 2) return '';
+        var cmds = ['M' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1)];
+        for (var j = 1; j < pts.length; j++) {
+          cmds.push('L' + pts[j].x.toFixed(1) + ' ' + pts[j].y.toFixed(1));
+        }
+        cmds.push('L' + pts[pts.length - 1].x.toFixed(1) + ' ' + bottomY.toFixed(1));
+        cmds.push('L' + pts[0].x.toFixed(1) + ' ' + bottomY.toFixed(1));
+        cmds.push('Z');
+        return cmds.join(' ');
+      }
+
+      function renderChartModel(mode, paper, portfolio, minutesMap, now, dims, extraVals) {
+        var width = (dims && dims.width > 120) ? Math.round(dims.width) : 1200;
+        var height = (dims && dims.height > 120) ? Math.round(dims.height) : 480;
+        var isCompact = width < 640;
+        var padTop = 26;
         var padBottom = 30;
-        var padLeft = isCompact ? 46 : 56;
-        var padRight = isCompact ? 112 : 136;
-        var plotLeft = padLeft;
-        var plotWidth = Math.max(80, width - padLeft - padRight);
+        var plotLeft = 0;
+        var plotWidth = width;
+        var dataRightPad = 10;
+        var dataWidth = Math.max(80, width - dataRightPad);
         var plotTop = padTop;
         var plotHeight = Math.max(80, height - padTop - padBottom);
+        var plotBottom = plotTop + plotHeight;
 
         var benchLabel = mode === 'today' ? '红利 ETF' : '中证红利全收益';
-        var benchShort = '基准';
 
         var quotesForIntraday = null;
         if (portfolio && portfolio._quotesMap) {
@@ -1458,11 +2005,18 @@
         var points = seriesData.points || [];
         var notice = mode === 'since' ? (seriesData.notice || '') : '';
         var isSparseSince = mode === 'since' && Boolean(seriesData.isSparse);
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
+        var tradingNow = isTradingTime(refDate);
 
         var vals = [];
         for (var i = 0; i < points.length; i++) {
           if (Number.isFinite(points[i].paperPct)) vals.push(points[i].paperPct);
           if (Number.isFinite(points[i].benchPct)) vals.push(points[i].benchPct);
+        }
+        if (Array.isArray(extraVals)) {
+          for (var ev = 0; ev < extraVals.length; ev++) {
+            if (Number.isFinite(extraVals[ev])) vals.push(extraVals[ev]);
+          }
         }
         var yAxis = computeYAxis(vals);
         var ySpan = (yAxis.max - yAxis.min) || 0.01;
@@ -1471,22 +2025,23 @@
           return plotTop + (1 - (v - yAxis.min) / ySpan) * plotHeight;
         }
 
-        // Compute plotted coordinates for each point
         var plotted = [];
         for (var j = 0; j < points.length; j++) {
           var pt = points[j];
           var x;
           if (mode === 'today') {
-            x = minuteToX(pt.time, plotLeft, plotWidth);
+            x = minuteToX(pt.time, plotLeft, dataWidth);
           } else if (points.length === 1) {
-            x = plotLeft + Math.min(plotWidth * 0.16, 80);
+            x = Math.min(dataWidth * 0.2, 140);
           } else {
-            x = plotLeft + (j / (points.length - 1)) * plotWidth;
+            x = plotLeft + (j / (points.length - 1)) * dataWidth;
           }
           plotted.push({
             index: j,
+            time: pt.time || '',
             label: pt.label,
             date: pt.date || pt.time || '',
+            totalAsset: Number.isFinite(pt.totalAsset) ? pt.totalAsset : null,
             x: x,
             paperPct: pt.paperPct,
             benchPct: pt.benchPct,
@@ -1497,21 +2052,23 @@
           });
         }
 
-        // Gridlines (3-4 horizontal thin lines) + 0% baseline
+        // Exactly 3 horizontal gridlines, 0% baseline in #2A2D33, inside-right Y labels
         var gridSvg = [];
         for (var g = 0; g < yAxis.ticks.length; g++) {
           var tickVal = yAxis.ticks[g];
           var gy = yOf(tickVal);
           var isZero = Math.abs(tickVal) < 1e-9;
           gridSvg.push(
-            '<line x1="' + plotLeft.toFixed(1) + '" y1="' + gy.toFixed(1) +
-            '" x2="' + (plotLeft + plotWidth).toFixed(1) + '" y2="' + gy.toFixed(1) +
-            '" stroke="' + COLOR_LINE + '" stroke-width="' + (isZero ? '1.2' : '1') +
-            '" stroke-opacity="' + (isZero ? '1' : '0.6') + '" />'
+            '<line x1="0" y1="' + gy.toFixed(1) +
+            '" x2="' + width + '" y2="' + gy.toFixed(1) +
+            '" stroke="' + (isZero ? COLOR_ZERO_LINE : COLOR_LINE) +
+            '" stroke-width="1" />'
           );
+          var labelY = gy - 6;
+          if (labelY < 13) labelY = gy + 15;
           gridSvg.push(
-            '<text x="' + (plotLeft - 10).toFixed(1) + '" y="' + gy.toFixed(1) +
-            '" dy="0.35em" text-anchor="end" font-size="13" fill="' + COLOR_MUTED + '">' +
+            '<text x="' + (width - 12).toFixed(1) + '" y="' + labelY.toFixed(1) +
+            '" text-anchor="end" font-size="13" fill="' + COLOR_MUTED + '">' +
             escapeHtml(formatAxisPct(tickVal, yAxis.step)) + '</text>'
           );
         }
@@ -1522,20 +2079,22 @@
         if (mode === 'today') {
           var ticksToday = isCompact
             ? [
-                { hhmm: '0930', text: '09:30', anchor: 'start' },
-                { hhmm: '1130', text: '11:30/13:00', anchor: 'middle' },
-                { hhmm: '1500', text: '15:00', anchor: 'end' }
+                { hhmm: '0930', text: '09:30', anchor: 'start', inset: 12 },
+                { hhmm: '1130', text: '11:30/13:00', anchor: 'middle', inset: 0 },
+                { hhmm: '1500', text: '15:00', anchor: 'end', inset: -12 }
               ]
             : [
-                { hhmm: '0930', text: '09:30', anchor: 'start' },
-                { hhmm: '1030', text: '10:30', anchor: 'middle' },
-                { hhmm: '1130', text: '11:30/13:00', anchor: 'middle' },
-                { hhmm: '1400', text: '14:00', anchor: 'middle' },
-                { hhmm: '1500', text: '15:00', anchor: 'end' }
+                { hhmm: '0930', text: '09:30', anchor: 'start', inset: 16 },
+                { hhmm: '1030', text: '10:30', anchor: 'middle', inset: 0 },
+                { hhmm: '1130', text: '11:30/13:00', anchor: 'middle', inset: 0 },
+                { hhmm: '1400', text: '14:00', anchor: 'middle', inset: 0 },
+                { hhmm: '1500', text: '15:00', anchor: 'end', inset: -12 }
               ];
           for (var tx = 0; tx < ticksToday.length; tx++) {
             var tk = ticksToday[tx];
-            var xPos = minuteToX(tk.hhmm, plotLeft, plotWidth);
+            var xPos = minuteToX(tk.hhmm, plotLeft, dataWidth);
+            if (tk.anchor === 'start') xPos = Math.max(tk.inset, xPos);
+            if (tk.anchor === 'end') xPos = Math.min(width + tk.inset, xPos);
             xAxisSvg.push(
               '<text x="' + xPos.toFixed(1) + '" y="' + xLabelY +
               '" text-anchor="' + tk.anchor + '" font-size="13" fill="' + COLOR_MUTED + '">' +
@@ -1559,30 +2118,26 @@
             var idx = tickIndices[k];
             var item = plotted[idx];
             var anchor = 'middle';
+            var lx = item.x;
             if (plotted.length > 1) {
-              if (k === 0) anchor = 'start';
-              else if (k === tickIndices.length - 1) anchor = 'end';
+              if (k === 0) {
+                anchor = 'start';
+                lx = Math.max(12, lx);
+              } else if (k === tickIndices.length - 1) {
+                anchor = 'end';
+                lx = Math.min(width - 12, lx);
+              }
             }
             var lbl = item.isEstimated ? '今日估算' : shortDateLabel(item.date, spanYears);
             xAxisSvg.push(
-              '<text x="' + item.x.toFixed(1) + '" y="' + xLabelY +
+              '<text x="' + lx.toFixed(1) + '" y="' + xLabelY +
               '" text-anchor="' + anchor + '" font-size="13" fill="' + COLOR_MUTED + '">' +
               escapeHtml(lbl) + '</text>'
             );
           }
         }
 
-        // Build solid and dashed paths
-        function buildPathD(arr, yKey) {
-          var cmds = [];
-          for (var i = 0; i < arr.length; i++) {
-            var yv = arr[i][yKey];
-            if (!Number.isFinite(yv)) continue;
-            cmds.push((cmds.length === 0 ? 'M' : 'L') + arr[i].x.toFixed(1) + ' ' + yv.toFixed(1));
-          }
-          return cmds.join(' ');
-        }
-
+        // Build solid and estimated paths + paper area gradient
         var solidPoints = [];
         var estPoint = null;
         for (var sp = 0; sp < plotted.length; sp++) {
@@ -1592,17 +2147,24 @@
 
         var benchSolidD = solidPoints.length >= 2 ? buildPathD(solidPoints, 'yBench') : '';
         var paperSolidD = solidPoints.length >= 2 ? buildPathD(solidPoints, 'yPaper') : '';
+        var paperAreaD = plotted.length >= 2 ? buildAreaPathD(plotted, 'yPaper', plotBottom) : '';
 
-        var pathsSvg = [];
+        var seriesSvg = [];
+        if (paperAreaD) {
+          seriesSvg.push(
+            '<path class="chart-area-paper" d="' + paperAreaD +
+            '" fill="url(#paper-area-grad)" stroke="none" />'
+          );
+        }
         if (benchSolidD) {
-          pathsSvg.push(
+          seriesSvg.push(
             '<path class="chart-line chart-line-bench" d="' + benchSolidD +
             '" fill="none" stroke="' + SERIES_BENCH_COLOR +
-            '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />'
+            '" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />'
           );
         }
         if (paperSolidD) {
-          pathsSvg.push(
+          seriesSvg.push(
             '<path class="chart-line chart-line-paper" d="' + paperSolidD +
             '" fill="none" stroke="' + SERIES_PAPER_COLOR +
             '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />'
@@ -1613,14 +2175,14 @@
         if (estPoint && solidPoints.length >= 1) {
           var prevReal = solidPoints[solidPoints.length - 1];
           if (Number.isFinite(prevReal.yBench) && Number.isFinite(estPoint.yBench)) {
-            pathsSvg.push(
+            seriesSvg.push(
               '<line x1="' + prevReal.x.toFixed(1) + '" y1="' + prevReal.yBench.toFixed(1) +
               '" x2="' + estPoint.x.toFixed(1) + '" y2="' + estPoint.yBench.toFixed(1) +
-              '" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="2" stroke-dasharray="4 4" />'
+              '" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="1.8" stroke-dasharray="4 4" />'
             );
           }
           if (Number.isFinite(prevReal.yPaper) && Number.isFinite(estPoint.yPaper)) {
-            pathsSvg.push(
+            seriesSvg.push(
               '<line x1="' + prevReal.x.toFixed(1) + '" y1="' + prevReal.yPaper.toFixed(1) +
               '" x2="' + estPoint.x.toFixed(1) + '" y2="' + estPoint.yPaper.toFixed(1) +
               '" stroke="' + SERIES_PAPER_COLOR + '" stroke-width="2" stroke-dasharray="4 4" />'
@@ -1628,8 +2190,7 @@
           }
         }
 
-        // Markers for sparse nav (1~2 rows: diameter >= 8px => r >= 4.5) and estimated endpoint
-        var dotsSvg = [];
+        // Sparse nav markers (r="4.5" => diameter >= 8px) and estimated endpoint
         if (isSparseSince) {
           for (var di = 0; di < solidPoints.length; di++) {
             var dp = solidPoints[di];
@@ -1637,19 +2198,19 @@
               Math.abs(dp.yPaper - dp.yBench) <= 4;
             if (Number.isFinite(dp.yBench)) {
               if (coincident) {
-                dotsSvg.push(
+                seriesSvg.push(
                   '<circle cx="' + dp.x.toFixed(1) + '" cy="' + dp.yBench.toFixed(1) +
-                  '" r="6.5" fill="none" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="2" />'
+                  '" r="6.5" fill="none" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="1.8" />'
                 );
               } else {
-                dotsSvg.push(
+                seriesSvg.push(
                   '<circle cx="' + dp.x.toFixed(1) + '" cy="' + dp.yBench.toFixed(1) +
                   '" r="4.5" fill="' + SERIES_BENCH_COLOR + '" stroke="' + COLOR_BG + '" stroke-width="1.5" />'
                 );
               }
             }
             if (Number.isFinite(dp.yPaper)) {
-              dotsSvg.push(
+              seriesSvg.push(
                 '<circle cx="' + dp.x.toFixed(1) + '" cy="' + dp.yPaper.toFixed(1) +
                 '" r="4.5" fill="' + SERIES_PAPER_COLOR + '" stroke="' + COLOR_BG + '" stroke-width="1.5" />'
               );
@@ -1658,20 +2219,20 @@
         }
         if (estPoint) {
           if (Number.isFinite(estPoint.yBench)) {
-            dotsSvg.push(
+            seriesSvg.push(
               '<circle cx="' + estPoint.x.toFixed(1) + '" cy="' + estPoint.yBench.toFixed(1) +
-              '" r="4.5" fill="' + COLOR_BG + '" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="2" />'
+              '" r="4.5" fill="' + COLOR_BG + '" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="1.8" />'
             );
           }
           if (Number.isFinite(estPoint.yPaper)) {
-            dotsSvg.push(
+            seriesSvg.push(
               '<circle cx="' + estPoint.x.toFixed(1) + '" cy="' + estPoint.yPaper.toFixed(1) +
               '" r="4.5" fill="' + COLOR_BG + '" stroke="' + SERIES_PAPER_COLOR + '" stroke-width="2" />'
             );
           }
         }
 
-        // Latest values and direct end-of-line labels
+        // Latest points for aria-label & live pulse
         var lastPaperPt = null;
         var lastBenchPt = null;
         for (var lp = plotted.length - 1; lp >= 0; lp--) {
@@ -1680,71 +2241,49 @@
           if (lastPaperPt && lastBenchPt) break;
         }
 
-        var endLabelsSvg = [];
-        var maxEndX = plotLeft;
-        if (lastPaperPt && lastPaperPt.x > maxEndX) maxEndX = lastPaperPt.x;
-        if (lastBenchPt && lastBenchPt.x > maxEndX) maxEndX = lastBenchPt.x;
-        var endX = maxEndX + 12;
-        var yPaperLbl = lastPaperPt ? lastPaperPt.yPaper : null;
-        var yBenchLbl = lastBenchPt ? lastBenchPt.yBench : null;
-
-        if (yPaperLbl !== null && yBenchLbl !== null) {
-          var minGap = 20;
-          if (Math.abs(yPaperLbl - yBenchLbl) < minGap) {
-            var mid = (yPaperLbl + yBenchLbl) / 2;
-            if (yPaperLbl <= yBenchLbl) {
-              yPaperLbl = mid - minGap / 2;
-              yBenchLbl = mid + minGap / 2;
-            } else {
-              yBenchLbl = mid - minGap / 2;
-              yPaperLbl = mid + minGap / 2;
-            }
-          }
-          var yMinBound = plotTop + 8;
-          var yMaxBound = plotTop + plotHeight - 8;
-          yPaperLbl = Math.max(yMinBound, Math.min(yMaxBound, yPaperLbl));
-          yBenchLbl = Math.max(yMinBound, Math.min(yMaxBound, yBenchLbl));
+        // Live 6px pulse dot + 2.4s breathing halo during trading hours
+        var pulseSvg = '';
+        if (tradingNow && lastPaperPt && Number.isFinite(lastPaperPt.yPaper)) {
+          pulseSvg =
+            '<g class="chart-pulse" transform="translate(' + lastPaperPt.x.toFixed(1) + ',' + lastPaperPt.yPaper.toFixed(1) + ')">' +
+              '<circle class="chart-pulse-halo" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
+              '<circle class="chart-pulse-core" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
+            '</g>';
         }
 
-        if (lastPaperPt && yPaperLbl !== null) {
-          endLabelsSvg.push(
-            '<g transform="translate(' + endX.toFixed(1) + ',' + yPaperLbl.toFixed(1) + ')">' +
-              '<line x1="0" y1="0" x2="10" y2="0" stroke="' + SERIES_PAPER_COLOR + '" stroke-width="2" />' +
-              '<text x="15" y="0" dy="0.35em" font-size="13" fill="' + COLOR_TEXT + '">模拟盘 ' +
-              escapeHtml(formatSignedPct(lastPaperPt.paperPct)) + '</text>' +
-            '</g>'
-          );
-        }
-        if (lastBenchPt && yBenchLbl !== null) {
-          endLabelsSvg.push(
-            '<g transform="translate(' + endX.toFixed(1) + ',' + yBenchLbl.toFixed(1) + ')">' +
-              '<line x1="0" y1="0" x2="10" y2="0" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="2" />' +
-              '<text x="15" y="0" dy="0.35em" font-size="13" fill="' + COLOR_TEXT + '">' + benchShort + ' ' +
-              escapeHtml(formatSignedPct(lastBenchPt.benchPct)) + '</text>' +
-            '</g>'
-          );
-        }
-
-        // Empty message inside SVG when no data points
         var emptySvg = '';
         if (plotted.length === 0) {
           var emptyMsg = mode === 'today' ? '暂无今日分时数据' : '暂无净值数据';
-          emptySvg = '<text x="' + (plotLeft + plotWidth / 2).toFixed(1) + '" y="' +
+          emptySvg = '<text x="' + (width / 2).toFixed(1) + '" y="' +
             (plotTop + plotHeight / 2).toFixed(1) + '" text-anchor="middle" font-size="13" fill="' +
             COLOR_MUTED + '">' + emptyMsg + '</text>';
         }
 
-        // Crosshair overlay (updated dynamically by JS)
+        var rangeSvg =
+          '<g class="chart-range-layer" visibility="hidden">' +
+            '<rect class="chart-range-band" x="0" y="' + plotTop + '" width="0" height="' + plotHeight +
+            '" fill="' + COLOR_SURFACE_HOVER + '" />' +
+            '<line class="chart-range-start" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
+            '" stroke="' + COLOR_ZERO_LINE + '" stroke-width="1" />' +
+            '<line class="chart-range-end" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
+            '" stroke="' + COLOR_ZERO_LINE + '" stroke-width="1" />' +
+          '</g>';
+
         var crosshairSvg =
           '<g class="chart-crosshair" visibility="hidden">' +
-            '<line class="chart-cross-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + (plotTop + plotHeight) +
-            '" stroke="' + COLOR_MUTED + '" stroke-width="1" stroke-opacity="0.55" />' +
-            '<circle class="chart-dot-bench" cx="0" cy="0" r="4.5" fill="' + SERIES_BENCH_COLOR +
+            '<line class="chart-cross-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
+            '" stroke="' + COLOR_MUTED + '" stroke-width="1" stroke-opacity="0.45" />' +
+            '<circle class="chart-dot-bench" cx="0" cy="0" r="4" fill="' + SERIES_BENCH_COLOR +
             '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
             '<circle class="chart-dot-paper" cx="0" cy="0" r="4.5" fill="' + SERIES_PAPER_COLOR +
             '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '<circle class="chart-dot-start-paper" cx="0" cy="0" r="4" fill="' + SERIES_PAPER_COLOR +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '<circle class="chart-dot-start-bench" cx="0" cy="0" r="3.5" fill="' + SERIES_BENCH_COLOR +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
           '</g>';
 
+        var seriesMarkup = seriesSvg.join('');
         var ariaLabel = (mode === 'today' ? '今日分时收益率走势' : '建仓以来收益率走势') + '：' +
           '模拟盘 ' + (lastPaperPt ? formatSignedPct(lastPaperPt.paperPct) : '暂无数据') + '，' +
           benchLabel + ' ' + (lastBenchPt ? formatSignedPct(lastBenchPt.benchPct) : '暂无数据');
@@ -1752,11 +2291,25 @@
         var svgHtml =
           '<svg class="chart-svg" role="img" tabindex="0" aria-label="' + escapeHtml(ariaLabel) +
           '" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' +
+            '<defs>' +
+              '<linearGradient id="paper-area-grad" x1="0" y1="0" x2="0" y2="1">' +
+                '<stop offset="0%" stop-color="' + SERIES_PAPER_COLOR + '" stop-opacity="0.18" />' +
+                '<stop offset="100%" stop-color="' + SERIES_PAPER_COLOR + '" stop-opacity="0" />' +
+              '</linearGradient>' +
+              '<clipPath id="chart-clip-left">' +
+                '<rect class="chart-clip-left-rect" x="0" y="0" width="' + width + '" height="' + height + '" />' +
+              '</clipPath>' +
+              '<clipPath id="chart-clip-right">' +
+                '<rect class="chart-clip-right-rect" x="' + width + '" y="0" width="0" height="' + height + '" />' +
+              '</clipPath>' +
+            '</defs>' +
+            rangeSvg +
             '<g class="chart-grid">' + gridSvg.join('') + '</g>' +
             '<g class="chart-xaxis">' + xAxisSvg.join('') + '</g>' +
-            '<g class="chart-paths">' + pathsSvg.join('') + '</g>' +
-            '<g class="chart-dots">' + dotsSvg.join('') + '</g>' +
-            '<g class="chart-end-labels">' + endLabelsSvg.join('') + '</g>' +
+            '<g class="chart-series-bright" clip-path="url(#chart-clip-left)">' + seriesMarkup + '</g>' +
+            '<g class="chart-series-dim" clip-path="url(#chart-clip-right)" opacity="0.35">' + seriesMarkup + '</g>' +
+            '<g class="chart-overlay-layer"></g>' +
+            '<g class="chart-pulse-layer" clip-path="url(#chart-clip-left)">' + pulseSvg + '</g>' +
             emptySvg +
             crosshairSvg +
           '</svg>';
@@ -1769,16 +2322,114 @@
           svgHtml: svgHtml,
           tableHtml: buildChartDataTableHtml(mode, points),
           points: plotted,
-          hasSolidLine: Boolean(paperSolidD || benchSolidD),
+          yAxis: yAxis,
+          hasSolidLine: Boolean(paperSolidD || benchSolidD || plotted.length >= 2),
           bounds: {
             width: width,
             height: height,
             plotLeft: plotLeft,
             plotWidth: plotWidth,
+            dataWidth: dataWidth,
             plotTop: plotTop,
-            plotHeight: plotHeight
+            plotHeight: plotHeight,
+            plotBottom: plotBottom
           }
         };
+      }
+
+      function renderMiniChartSvg(intradayPoints, stockSeries, stockName, dims) {
+        var W = (dims && dims.width > 40) ? Math.round(dims.width) : 220;
+        var H = (dims && dims.height > 20) ? Math.round(dims.height) : 80;
+        var padTop = 20;
+        var padBottom = 6;
+        var padLeft = 6;
+        var padRight = 6;
+        var plotW = W - padLeft - padRight;
+        var plotH = H - padTop - padBottom;
+
+        var paperPts = Array.isArray(intradayPoints) ? intradayPoints : [];
+        var stkPts = Array.isArray(stockSeries) ? stockSeries : [];
+
+        var vals = [0];
+        for (var i = 0; i < paperPts.length; i++) {
+          if (Number.isFinite(paperPts[i].paperPct)) vals.push(paperPts[i].paperPct);
+          if (Number.isFinite(paperPts[i].benchPct)) vals.push(paperPts[i].benchPct);
+        }
+        for (var s = 0; s < stkPts.length; s++) {
+          if (Number.isFinite(stkPts[s].pct)) vals.push(stkPts[s].pct);
+        }
+
+        var minV = 0;
+        var maxV = 0;
+        for (var v = 0; v < vals.length; v++) {
+          if (vals[v] < minV) minV = vals[v];
+          if (vals[v] > maxV) maxV = vals[v];
+        }
+        var span = maxV - minV;
+        if (span < 0.004) {
+          minV -= 0.002;
+          maxV += 0.002;
+          span = maxV - minV;
+        } else {
+          var extra = span * 0.12;
+          minV -= extra;
+          maxV += extra;
+          span = maxV - minV;
+        }
+
+        function yOf(val) {
+          return padTop + (1 - (val - minV) / span) * plotH;
+        }
+
+        function xOf(hhmm) {
+          return minuteToX(hhmm, padLeft, plotW);
+        }
+
+        var paperCoords = [];
+        var benchCoords = [];
+        for (var j = 0; j < paperPts.length; j++) {
+          var px = xOf(paperPts[j].time);
+          if (Number.isFinite(paperPts[j].paperPct)) {
+            paperCoords.push(px.toFixed(1) + ',' + yOf(paperPts[j].paperPct).toFixed(1));
+          }
+          if (Number.isFinite(paperPts[j].benchPct)) {
+            benchCoords.push(px.toFixed(1) + ',' + yOf(paperPts[j].benchPct).toFixed(1));
+          }
+        }
+
+        var stkCoords = [];
+        var lastStkPct = null;
+        for (var k = 0; k < stkPts.length; k++) {
+          if (!Number.isFinite(stkPts[k].pct)) continue;
+          stkCoords.push(xOf(stkPts[k].time).toFixed(1) + ',' + yOf(stkPts[k].pct).toFixed(1));
+          lastStkPct = stkPts[k].pct;
+        }
+
+        var zeroY = yOf(0).toFixed(1);
+        var pctText = lastStkPct !== null ? formatSignedPct(lastStkPct) : '--';
+        var pctFill = COLOR_MUTED;
+        if (Number.isFinite(lastStkPct)) {
+          if (lastStkPct > 0) pctFill = COLOR_UP;
+          else if (lastStkPct < 0) pctFill = COLOR_DOWN;
+        }
+        var title = (stockName || '') + ' 今日分时对比：' + pctText;
+
+        return '<svg class="mini-chart-svg" role="img" aria-label="' + escapeHtml(title) +
+          '" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' +
+          '<text x="8" y="14" font-size="13" fill="' + COLOR_TEXT + '">' + escapeHtml(stockName || '') + '</text>' +
+          '<text x="' + (W - 8) + '" y="14" text-anchor="end" font-size="13" fill="' + pctFill + '">' + escapeHtml(pctText) + '</text>' +
+          '<line x1="' + padLeft + '" y1="' + zeroY + '" x2="' + (W - padRight) + '" y2="' + zeroY +
+          '" stroke="' + COLOR_ZERO_LINE + '" stroke-width="1" />' +
+          (benchCoords.length >= 2
+            ? '<polyline fill="none" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" points="' + benchCoords.join(' ') + '" />'
+            : '') +
+          (paperCoords.length >= 2
+            ? '<polyline fill="none" stroke="' + SERIES_PAPER_COLOR + '" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" points="' + paperCoords.join(' ') + '" />'
+            : '') +
+          (stkCoords.length >= 2
+            ? '<polyline fill="none" stroke="' + COLOR_TEXT + '" stroke-opacity="0.55" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" points="' + stkCoords.join(' ') + '" />'
+            : '') +
+          '</svg>';
       }
 
       function renderDividendsSection(events) {
@@ -1849,6 +2500,11 @@
         ribbonColor: ribbonColor,
         minuteIndex: minuteIndex,
         minuteToX: minuteToX,
+        findNearestPointIndex: findNearestPointIndex,
+        computeRangeReturn: computeRangeReturn,
+        computeRangeMetrics: computeRangeMetrics,
+        buildStockIntradaySeries: buildStockIntradaySeries,
+        diffFormattedNumber: diffFormattedNumber,
         computeHoldingSincePct: computeHoldingSincePct,
         computePortfolio: computePortfolio,
         computeBenchmarkSummary: computeBenchmarkSummary,
@@ -1856,6 +2512,7 @@
         buildSinceSeries: buildSinceSeries,
         computeYAxis: computeYAxis,
         renderChartModel: renderChartModel,
+        renderMiniChartSvg: renderMiniChartSvg,
         renderDividendsSection: renderDividendsSection,
         formatSignedPct: formatSignedPct,
         formatMoney: formatMoney,
@@ -1882,6 +2539,10 @@
       var QUOTE_INTERVAL_MS = 30000;
       var MINUTE_INTERVAL_MS = 120000;
       var SCRIPT_TIMEOUT_MS = 10000;
+      var DRAW_ANIM_MS = 700;
+      var RETURN_LIVE_MS = 300;
+      var ODO_ANIM_MS = 400;
+      var LONG_PRESS_MS = 300;
 
       var state = {
         quotes: {},
@@ -1890,19 +2551,42 @@
         sortDir: 'desc',
         chartMode: Lib.getDefaultChartMode(new Date()),
         chartModel: null,
+        baseYAxis: null,
+        baseYAxisExpanded: false,
+        overlayRestoreTimer: null,
         activeChartIdx: -1,
+        rangeAnchorIdx: -1,
+        rangeFocusIdx: -1,
+        rangeLocked: false,
+        lastRangeLockTs: 0,
+        inspectMode: 'live', // 'live' | 'scrub' | 'range'
         hasAnimatedChart: false,
+        drawRafId: null,
+        returnRafId: null,
+        returnTimerId: null,
+        odoTimerId: null,
         lastQuoteRefresh: null,
         hasLoadedQuotes: false,
+        latestPortfolio: null,
+        prevFormattedAsset: null,
+        prevTotalAsset: null,
+        displayedScrubAsset: null,
+        hoveredStockCode: null,
+        pinnedStockCode: null,
+        heroInView: true,
         quoteTimer: null,
         minuteTimer: null,
         ribbonNodes: Object.create(null)
       };
 
       var els = {
+        hero: document.getElementById('hero'),
         status: document.getElementById('status'),
         errorBanner: document.getElementById('error-banner'),
         totalAsset: document.getElementById('total-asset'),
+        heroFlashLine: document.getElementById('hero-flash-line'),
+        heroMetrics: document.getElementById('hero-metrics'),
+        heroInspectMetrics: document.getElementById('hero-inspect-metrics'),
         metricDay: document.getElementById('metric-day'),
         metricSince: document.getElementById('metric-since'),
         metricBench: document.getElementById('metric-bench'),
@@ -1912,15 +2596,18 @@
         chartNotice: document.getElementById('chart-notice'),
         chartStage: document.getElementById('chart-stage'),
         chartSvgHost: document.getElementById('chart-svg-host'),
-        chartTooltip: document.getElementById('chart-tooltip'),
         chartLive: document.getElementById('chart-live'),
         chartDataWrap: document.getElementById('chart-data-wrap'),
+        scrollHoldings: document.getElementById('scroll-holdings'),
+        scrollHoldingsLabel: document.getElementById('scroll-holdings-label'),
+        belowFold: document.getElementById('below-fold'),
         ribbonWrap: document.querySelector('.ribbon-wrap'),
         ribbon: document.getElementById('ribbon'),
         ribbonTooltip: document.getElementById('ribbon-tooltip'),
         tbody: document.getElementById('holdings-body'),
         dividendsContent: document.getElementById('dividends-content'),
-        footerText: document.getElementById('footer-text')
+        footerText: document.getElementById('footer-text'),
+        miniChartDock: document.getElementById('mini-chart-dock')
       };
 
       function prefersReducedMotion() {
@@ -1999,7 +2686,7 @@
           state.quotes = nextQuotes;
           state.lastQuoteRefresh = new Date();
           state.hasLoadedQuotes = true;
-          render();
+          render(true);
         }).catch(function () {
           for (var i = 0; i < symbols.length; i++) {
             clearGlobal('v_' + symbols[i].secid);
@@ -2007,7 +2694,7 @@
           state.quotes = {};
           state.lastQuoteRefresh = new Date();
           state.hasLoadedQuotes = true;
-          render();
+          render(false);
         });
       }
 
@@ -2046,8 +2733,12 @@
         }
         return Promise.all(runners).then(function () {
           var portfolio = computeCurrentPortfolio();
-          renderChart(portfolio);
+          state.latestPortfolio = portfolio;
+          if (!state.rangeLocked && state.inspectMode === 'live') {
+            renderChart(portfolio);
+          }
           renderTable(portfolio);
+          updateLinkedStockVisuals();
         });
       }
 
@@ -2060,6 +2751,84 @@
       function formatPrice(val, isEtf) {
         if (!Number.isFinite(val)) return '暂无报价';
         return val.toFixed(isEtf ? 3 : 2);
+      }
+
+      function cancelReturnAnimation() {
+        if (state.returnRafId !== null) {
+          root.cancelAnimationFrame(state.returnRafId);
+          state.returnRafId = null;
+        }
+        if (state.returnTimerId !== null) {
+          clearTimeout(state.returnTimerId);
+          state.returnTimerId = null;
+        }
+        els.totalAsset.classList.remove('is-returning');
+      }
+
+      function cancelDrawAnimation() {
+        if (state.drawRafId !== null) {
+          root.cancelAnimationFrame(state.drawRafId);
+          state.drawRafId = null;
+        }
+      }
+
+      function triggerHeroFlash(direction) {
+        if (prefersReducedMotion() || !direction) return;
+        var line = els.heroFlashLine;
+        line.classList.remove('flash-up', 'flash-down');
+        void line.offsetWidth;
+        line.classList.add(direction > 0 ? 'flash-up' : 'flash-down');
+      }
+
+      function renderOdometerValue(prevStr, nextStr) {
+        if (state.odoTimerId !== null) {
+          clearTimeout(state.odoTimerId);
+          state.odoTimerId = null;
+        }
+        els.totalAsset.className = 'total-asset';
+        els.totalAsset.setAttribute('aria-label', '总资产 ' + nextStr + ' 元');
+
+        if (!prevStr || prevStr === nextStr || prefersReducedMotion()) {
+          els.totalAsset.textContent = nextStr;
+          return;
+        }
+
+        var diff = Lib.diffFormattedNumber(prevStr, nextStr);
+        if (diff.changedIndices.length === 0) {
+          els.totalAsset.textContent = nextStr;
+          return;
+        }
+
+        var up = diff.direction >= 0;
+        var html = [];
+        for (var i = 0; i < diff.slots.length; i++) {
+          var s = diff.slots[i];
+          if (s.changed && s.isDigit) {
+            var oldCh = s.prev || '\u00A0';
+            var topCh = up ? oldCh : s.next;
+            var botCh = up ? s.next : oldCh;
+            var cls = up ? 'odo-reel odo-reel-up' : 'odo-reel odo-reel-down';
+            html.push(
+              '<span class="odo-slot-anim" aria-hidden="true">' +
+                '<span class="' + cls + '">' +
+                  '<span>' + Lib.escapeHtml(topCh) + '</span>' +
+                  '<span>' + Lib.escapeHtml(botCh) + '</span>' +
+                '</span>' +
+              '</span>'
+            );
+          } else {
+            html.push('<span class="odo-slot" aria-hidden="true">' + Lib.escapeHtml(s.next) + '</span>');
+          }
+        }
+        els.totalAsset.innerHTML = html.join('');
+        triggerHeroFlash(diff.direction);
+
+        state.odoTimerId = setTimeout(function () {
+          state.odoTimerId = null;
+          if (state.inspectMode === 'live') {
+            els.totalAsset.textContent = nextStr;
+          }
+        }, ODO_ANIM_MS + 30);
       }
 
       function renderStatus(portfolio) {
@@ -2088,7 +2857,7 @@
         }
       }
 
-      function renderSummary(portfolio) {
+      function renderLiveSummary(portfolio, allowOdometer) {
         var now = state.lastQuoteRefresh || new Date();
         var benchInfo = Lib.computeBenchmarkSummary(PAPER, portfolio, now);
 
@@ -2102,7 +2871,10 @@
 
         if (state.hasLoadedQuotes && portfolio.allFailed) {
           els.errorBanner.classList.add('visible');
-          els.totalAsset.textContent = '--';
+          if (state.inspectMode === 'live') {
+            els.totalAsset.className = 'total-asset';
+            els.totalAsset.textContent = '--';
+          }
           els.metricDay.textContent = '--';
           els.metricDay.className = 'num muted';
           els.metricSince.textContent = '--';
@@ -2115,9 +2887,7 @@
           return;
         }
 
-        els.totalAsset.textContent = Lib.formatMoney(portfolio.totalAsset);
-        els.totalAsset.setAttribute('aria-label', '总资产 ' + Lib.formatMoney(portfolio.totalAsset) + ' 元');
-
+        var nextFormatted = Lib.formatMoney(portfolio.totalAsset);
         els.metricDay.textContent = Lib.formatSignedMoney(portfolio.dayChangeTotal) +
           ' (' + Lib.formatSignedPct(portfolio.dayChangePct) + ')';
         els.metricDay.className = 'num ' + Lib.trendClass(portfolio.dayChangeTotal);
@@ -2125,62 +2895,266 @@
         els.metricSince.textContent = Lib.formatSignedMoney(portfolio.sinceChangeTotal) +
           ' (' + Lib.formatSignedPct(portfolio.sinceChangePct) + ')';
         els.metricSince.className = 'num ' + Lib.trendClass(portfolio.sinceChangeTotal);
-      }
 
-      function animateChartLinesOnce() {
-        if (state.hasAnimatedChart || prefersReducedMotion()) {
-          return;
-        }
-        var lines = els.chartSvgHost.querySelectorAll('.chart-line');
-        if (!lines || lines.length === 0) {
-          return;
-        }
-        state.hasAnimatedChart = true;
-        for (var i = 0; i < lines.length; i++) {
-          var path = lines[i];
-          if (typeof path.getTotalLength !== 'function') continue;
-          var len = path.getTotalLength();
-          if (!Number.isFinite(len) || len <= 0) continue;
-          path.style.strokeDasharray = String(len);
-          path.style.strokeDashoffset = String(len);
-          path.classList.add('chart-line-anim');
-        }
-        root.requestAnimationFrame(function () {
-          for (var j = 0; j < lines.length; j++) {
-            var p = lines[j];
-            p.style.transition = 'stroke-dashoffset 600ms cubic-bezier(0.22, 1, 0.36, 1)';
-            p.style.strokeDashoffset = '0';
+        if (state.inspectMode === 'live') {
+          els.heroMetrics.hidden = false;
+          els.heroInspectMetrics.hidden = true;
+          if (allowOdometer && state.prevFormattedAsset !== null && state.prevFormattedAsset !== nextFormatted) {
+            renderOdometerValue(state.prevFormattedAsset, nextFormatted);
+          } else {
+            els.totalAsset.className = 'total-asset';
+            els.totalAsset.textContent = nextFormatted;
+            els.totalAsset.setAttribute('aria-label', '总资产 ' + nextFormatted + ' 元');
           }
-          setTimeout(function () {
-            for (var k = 0; k < lines.length; k++) {
-              lines[k].style.strokeDasharray = '';
-              lines[k].style.strokeDashoffset = '';
-              lines[k].style.transition = '';
-            }
-          }, 640);
-        });
+        }
+
+        state.prevFormattedAsset = nextFormatted;
+        state.prevTotalAsset = portfolio.totalAsset;
       }
 
-      function hideChartCrosshair() {
+      function renderHeroScrub(pt, mode) {
+        cancelReturnAnimation();
+        state.inspectMode = 'scrub';
+        els.heroMetrics.hidden = true;
+        els.heroInspectMetrics.hidden = false;
+
+        var benchName = mode === 'today' ? '红利 ETF' : '同期基准';
+        var benchStr = pt.benchPct !== null ? Lib.formatSignedPct(pt.benchPct) : '--';
+        var benchCls = pt.benchPct !== null ? Lib.trendClass(pt.benchPct) : 'muted';
+        var diffStr = pt.diffPct !== null ? Lib.formatSignedPct(pt.diffPct) : '--';
+        var diffCls = pt.diffPct !== null ? Lib.trendClass(pt.diffPct) : 'muted';
+
+        if (mode === 'today') {
+          state.displayedScrubAsset = null;
+          var pctStr = Lib.formatSignedPct(pt.paperPct);
+          els.totalAsset.className = 'total-asset ' + Lib.trendClass(pt.paperPct);
+          els.totalAsset.textContent = pctStr;
+          els.totalAsset.setAttribute('aria-label', pt.label + ' 组合涨跌 ' + pctStr);
+          els.heroInspectMetrics.innerHTML =
+            '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
+            '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + benchCls + '">' + benchStr + '</span></span>' +
+            '<span class="metric"><span class="metric-label">差值</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>';
+        } else {
+          var assetVal = Number.isFinite(pt.totalAsset) ? pt.totalAsset : state.prevTotalAsset;
+          state.displayedScrubAsset = Number.isFinite(assetVal) ? assetVal : null;
+          var assetStr = Number.isFinite(assetVal) ? Lib.formatMoney(assetVal) : '--';
+          els.totalAsset.className = 'total-asset';
+          els.totalAsset.textContent = assetStr;
+          els.totalAsset.setAttribute('aria-label', pt.label + ' 总资产 ' + assetStr + ' 元');
+          var paperStr = Lib.formatSignedPct(pt.paperPct);
+          var paperCls = Lib.trendClass(pt.paperPct);
+          var estNote = pt.isEstimated ? '<span class="metric-note">估算</span>' : '';
+          els.heroInspectMetrics.innerHTML =
+            '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
+            '<span class="metric"><span class="metric-label">模拟盘</span><span class="num ' + paperCls + '">' + paperStr + '</span></span>' +
+            '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + benchCls + '">' + benchStr + '</span>' + estNote + '</span>' +
+            '<span class="metric"><span class="metric-label">差值</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>';
+        }
+      }
+
+      function renderHeroRange(metrics, mode) {
+        cancelReturnAnimation();
+        state.inspectMode = 'range';
+        state.displayedScrubAsset = null;
+        els.heroMetrics.hidden = true;
+        els.heroInspectMetrics.hidden = false;
+
+        var benchName = mode === 'today' ? '红利 ETF' : '基准';
+        var pStr = metrics.paperReturn !== null ? Lib.formatSignedPct(metrics.paperReturn) : '--';
+        var pCls = metrics.paperReturn !== null ? Lib.trendClass(metrics.paperReturn) : 'muted';
+        var bStr = metrics.benchReturn !== null ? Lib.formatSignedPct(metrics.benchReturn) : '--';
+        var bCls = metrics.benchReturn !== null ? Lib.trendClass(metrics.benchReturn) : 'muted';
+        var dStr = metrics.diffReturn !== null ? Lib.formatSignedPct(metrics.diffReturn) : '--';
+        var dCls = metrics.diffReturn !== null ? Lib.trendClass(metrics.diffReturn) : 'muted';
+
+        var spanText = metrics.singlePoint
+          ? metrics.startPoint.label
+          : (metrics.startPoint.label + ' 至 ' + metrics.endPoint.label);
+
+        els.totalAsset.className = 'total-asset ' + pCls;
+        els.totalAsset.textContent = pStr;
+        els.totalAsset.setAttribute('aria-label', '区间 ' + spanText + ' 模拟盘收益 ' + pStr);
+
+        els.heroInspectMetrics.innerHTML =
+          '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(spanText) + '</span></span>' +
+          '<span class="metric"><span class="metric-label">模拟盘</span><span class="num ' + pCls + '">' + pStr + '</span></span>' +
+          '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + bCls + '">' + bStr + '</span></span>' +
+          '<span class="metric"><span class="metric-label">差值</span><span class="num ' + dCls + '">' + dStr + '</span></span>' +
+          '<button type="button" id="hero-clear-range" class="hero-clear-btn">清除</button>';
+
+        var clearBtn = document.getElementById('hero-clear-range');
+        if (clearBtn) {
+          clearBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            clearChartSelection(true);
+          });
+        }
+      }
+
+      function restoreHeroToLive(animateReturn) {
+        cancelReturnAnimation();
+        var prevScrubAsset = state.displayedScrubAsset;
+        var wasInspecting = state.inspectMode !== 'live';
+        state.inspectMode = 'live';
+        state.displayedScrubAsset = null;
+
+        els.heroMetrics.hidden = false;
+        els.heroInspectMetrics.hidden = true;
+
+        var portfolio = state.latestPortfolio || computeCurrentPortfolio();
+        if (!state.hasLoadedQuotes || portfolio.allFailed) {
+          renderLiveSummary(portfolio, false);
+          return;
+        }
+
+        var targetAsset = portfolio.totalAsset;
+        var targetStr = Lib.formatMoney(targetAsset);
+
+        if (!animateReturn || !wasInspecting || prefersReducedMotion()) {
+          els.totalAsset.className = 'total-asset';
+          els.totalAsset.textContent = targetStr;
+          els.totalAsset.setAttribute('aria-label', '总资产 ' + targetStr + ' 元');
+          renderLiveSummary(portfolio, false);
+          return;
+        }
+
+        if (Number.isFinite(prevScrubAsset) && Math.abs(prevScrubAsset - targetAsset) >= 0.01) {
+          els.totalAsset.className = 'total-asset';
+          var startTime = null;
+          function tick(nowTs) {
+            if (startTime === null) startTime = nowTs;
+            var p = Math.min(1, Math.max(0, (nowTs - startTime) / RETURN_LIVE_MS));
+            var eased = 1 - Math.pow(1 - p, 3);
+            var val = prevScrubAsset + (targetAsset - prevScrubAsset) * eased;
+            els.totalAsset.textContent = Lib.formatMoney(val);
+            if (p < 1 && state.inspectMode === 'live') {
+              state.returnRafId = root.requestAnimationFrame(tick);
+            } else {
+              state.returnRafId = null;
+              if (state.inspectMode === 'live') {
+                els.totalAsset.textContent = targetStr;
+                els.totalAsset.setAttribute('aria-label', '总资产 ' + targetStr + ' 元');
+              }
+            }
+          }
+          state.returnRafId = root.requestAnimationFrame(tick);
+        } else {
+          els.totalAsset.className = 'total-asset is-returning';
+          els.totalAsset.textContent = targetStr;
+          els.totalAsset.setAttribute('aria-label', '总资产 ' + targetStr + ' 元');
+          root.requestAnimationFrame(function () {
+            els.totalAsset.classList.remove('is-returning');
+          });
+          state.returnTimerId = setTimeout(function () {
+            state.returnTimerId = null;
+            els.totalAsset.classList.remove('is-returning');
+          }, RETURN_LIVE_MS + 20);
+        }
+      }
+
+      function setChartClipSplit(splitX) {
+        var svg = els.chartSvgHost.querySelector('svg');
+        var model = state.chartModel;
+        if (!svg || !model) return;
+        var leftRect = svg.querySelector('.chart-clip-left-rect');
+        var rightRect = svg.querySelector('.chart-clip-right-rect');
+        if (!leftRect || !rightRect) return;
+        var W = model.bounds.width;
+        if (splitX === null || !Number.isFinite(splitX)) {
+          leftRect.setAttribute('x', '0');
+          leftRect.setAttribute('width', String(W));
+          rightRect.setAttribute('x', String(W));
+          rightRect.setAttribute('width', '0');
+          return;
+        }
+        var clamped = Math.max(0, Math.min(W, splitX));
+        leftRect.setAttribute('x', '0');
+        leftRect.setAttribute('width', clamped.toFixed(1));
+        rightRect.setAttribute('x', clamped.toFixed(1));
+        rightRect.setAttribute('width', Math.max(0, W - clamped).toFixed(1));
+      }
+
+      function animateChartDrawOnce() {
+        var model = state.chartModel;
+        if (!model || !model.hasSolidLine || state.hasAnimatedChart || prefersReducedMotion()) {
+          return;
+        }
+        var svg = els.chartSvgHost.querySelector('svg');
+        if (!svg) return;
+        var leftRect = svg.querySelector('.chart-clip-left-rect');
+        var rightRect = svg.querySelector('.chart-clip-right-rect');
+        if (!leftRect || !rightRect) return;
+
+        state.hasAnimatedChart = true;
+        cancelDrawAnimation();
+        var W = model.bounds.width;
+        leftRect.setAttribute('width', '0');
+        rightRect.setAttribute('x', String(W));
+        rightRect.setAttribute('width', '0');
+
+        var startTime = null;
+        function step(ts) {
+          if (startTime === null) startTime = ts;
+          var progress = Math.min(1, Math.max(0, (ts - startTime) / DRAW_ANIM_MS));
+          var eased = 1 - Math.pow(1 - progress, 3);
+          leftRect.setAttribute('width', (W * eased).toFixed(1));
+          if (progress < 1) {
+            state.drawRafId = root.requestAnimationFrame(step);
+          } else {
+            state.drawRafId = null;
+            leftRect.setAttribute('width', String(W));
+          }
+        }
+        state.drawRafId = root.requestAnimationFrame(step);
+      }
+
+      function hideRangeVisuals(svg) {
+        if (!svg) return;
+        var rangeGroup = svg.querySelector('.chart-range-layer');
+        if (rangeGroup) rangeGroup.setAttribute('visibility', 'hidden');
+        var startPaper = svg.querySelector('.chart-dot-start-paper');
+        var startBench = svg.querySelector('.chart-dot-start-bench');
+        if (startPaper) startPaper.setAttribute('visibility', 'hidden');
+        if (startBench) startBench.setAttribute('visibility', 'hidden');
+      }
+
+      function clearChartSelection(animateReturn) {
         state.activeChartIdx = -1;
+        state.rangeAnchorIdx = -1;
+        state.rangeFocusIdx = -1;
+        state.rangeLocked = false;
         var svg = els.chartSvgHost.querySelector('svg');
         if (svg) {
           var group = svg.querySelector('.chart-crosshair');
           if (group) group.setAttribute('visibility', 'hidden');
+          var pulse = svg.querySelector('.chart-pulse-layer');
+          if (pulse) pulse.setAttribute('visibility', 'visible');
+          hideRangeVisuals(svg);
         }
-        els.chartTooltip.classList.remove('visible');
+        setChartClipSplit(null);
+        restoreHeroToLive(Boolean(animateReturn));
       }
 
-      function showChartCrosshair(idx, announce) {
+      function showChartScrub(idx, announce) {
         var model = state.chartModel;
         if (!model || !model.points || idx < 0 || idx >= model.points.length) {
-          hideChartCrosshair();
+          clearChartSelection(true);
           return;
         }
+        cancelDrawAnimation();
         state.activeChartIdx = idx;
+        state.rangeAnchorIdx = -1;
+        state.rangeFocusIdx = -1;
+        state.rangeLocked = false;
+
         var pt = model.points[idx];
         var svg = els.chartSvgHost.querySelector('svg');
         if (!svg) return;
+
+        hideRangeVisuals(svg);
+        var pulse = svg.querySelector('.chart-pulse-layer');
+        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setChartClipSplit(pt.x);
 
         var group = svg.querySelector('.chart-crosshair');
         var line = svg.querySelector('.chart-cross-line');
@@ -2189,6 +3163,7 @@
 
         if (group && line) {
           group.setAttribute('visibility', 'visible');
+          line.setAttribute('visibility', 'visible');
           line.setAttribute('x1', pt.x.toFixed(1));
           line.setAttribute('x2', pt.x.toFixed(1));
         }
@@ -2211,120 +3186,505 @@
           }
         }
 
-        var benchName = model.mode === 'today' ? '红利 ETF' : '基准';
-        var tip = els.chartTooltip;
-        tip.innerHTML =
-          '<div class="chart-tip-head">' + Lib.escapeHtml(pt.label) + '</div>' +
-          '<div class="chart-tip-row">' +
-            '<span class="chart-tip-key"><span class="legend-swatch legend-swatch-paper"></span>模拟盘</span>' +
-            '<span class="num">' + Lib.formatSignedPct(pt.paperPct) + '</span>' +
-          '</div>' +
-          '<div class="chart-tip-row">' +
-            '<span class="chart-tip-key"><span class="legend-swatch legend-swatch-bench"></span>' + benchName + '</span>' +
-            '<span class="num">' + (pt.benchPct !== null ? Lib.formatSignedPct(pt.benchPct) : '--') + '</span>' +
-          '</div>' +
-          '<div class="chart-tip-row chart-tip-diff">' +
-            '<span>差值</span>' +
-            '<span class="num ' + Lib.trendClass(pt.diffPct) + '">' +
-              (pt.diffPct !== null ? Lib.formatSignedPct(pt.diffPct) : '--') +
-            '</span>' +
-          '</div>';
-        tip.classList.add('visible');
-
-        var stageW = els.chartStage.clientWidth || model.bounds.width;
-        var tipW = tip.offsetWidth || 184;
-        var left = pt.x + 14;
-        if (left + tipW > stageW - 4) {
-          left = pt.x - tipW - 14;
-        }
-        if (left < 4) left = 4;
-        tip.style.left = left.toFixed(0) + 'px';
+        renderHeroScrub(pt, model.mode);
 
         if (announce) {
+          var benchName = model.mode === 'today' ? '红利 ETF' : '基准';
           els.chartLive.textContent = pt.label + '，模拟盘 ' + Lib.formatSignedPct(pt.paperPct) +
             '，' + benchName + ' ' + (pt.benchPct !== null ? Lib.formatSignedPct(pt.benchPct) : '无数据') +
             (pt.diffPct !== null ? '，差值 ' + Lib.formatSignedPct(pt.diffPct) : '');
         }
       }
 
-      function nearestPointIndex(clientX) {
+      function showChartRange(idxA, idxB, announce) {
+        var model = state.chartModel;
+        if (!model || !model.points || model.points.length === 0) return;
+        cancelDrawAnimation();
+
+        var metrics = Lib.computeRangeMetrics(model.points, idxA, idxB);
+        if (!metrics.valid) return;
+
+        state.rangeAnchorIdx = idxA;
+        state.rangeFocusIdx = idxB;
+        state.activeChartIdx = idxB;
+
+        var startPt = metrics.startPoint;
+        var endPt = metrics.endPoint;
+        var svg = els.chartSvgHost.querySelector('svg');
+        if (!svg) return;
+
+        var pulse = svg.querySelector('.chart-pulse-layer');
+        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setChartClipSplit(null);
+
+        var rangeGroup = svg.querySelector('.chart-range-layer');
+        var band = svg.querySelector('.chart-range-band');
+        var startLine = svg.querySelector('.chart-range-start');
+        var endLine = svg.querySelector('.chart-range-end');
+
+        if (rangeGroup && band && startLine && endLine) {
+          var x1 = Math.min(startPt.x, endPt.x);
+          var x2 = Math.max(startPt.x, endPt.x);
+          rangeGroup.setAttribute('visibility', 'visible');
+          band.setAttribute('x', x1.toFixed(1));
+          band.setAttribute('width', Math.max(2, x2 - x1).toFixed(1));
+          startLine.setAttribute('x1', x1.toFixed(1));
+          startLine.setAttribute('x2', x1.toFixed(1));
+          endLine.setAttribute('x1', x2.toFixed(1));
+          endLine.setAttribute('x2', x2.toFixed(1));
+        }
+
+        var crossGroup = svg.querySelector('.chart-crosshair');
+        var crossLine = svg.querySelector('.chart-cross-line');
+        var dotPaper = svg.querySelector('.chart-dot-paper');
+        var dotBench = svg.querySelector('.chart-dot-bench');
+        var dotStartPaper = svg.querySelector('.chart-dot-start-paper');
+        var dotStartBench = svg.querySelector('.chart-dot-start-bench');
+
+        if (crossGroup) crossGroup.setAttribute('visibility', 'visible');
+        if (crossLine) crossLine.setAttribute('visibility', 'hidden');
+
+        if (dotPaper) {
+          if (Number.isFinite(endPt.yPaper)) {
+            dotPaper.setAttribute('cx', endPt.x.toFixed(1));
+            dotPaper.setAttribute('cy', endPt.yPaper.toFixed(1));
+            dotPaper.setAttribute('visibility', 'visible');
+          } else {
+            dotPaper.setAttribute('visibility', 'hidden');
+          }
+        }
+        if (dotBench) {
+          if (Number.isFinite(endPt.yBench)) {
+            dotBench.setAttribute('cx', endPt.x.toFixed(1));
+            dotBench.setAttribute('cy', endPt.yBench.toFixed(1));
+            dotBench.setAttribute('visibility', 'visible');
+          } else {
+            dotBench.setAttribute('visibility', 'hidden');
+          }
+        }
+        if (dotStartPaper) {
+          if (!metrics.singlePoint && Number.isFinite(startPt.yPaper)) {
+            dotStartPaper.setAttribute('cx', startPt.x.toFixed(1));
+            dotStartPaper.setAttribute('cy', startPt.yPaper.toFixed(1));
+            dotStartPaper.setAttribute('visibility', 'visible');
+          } else {
+            dotStartPaper.setAttribute('visibility', 'hidden');
+          }
+        }
+        if (dotStartBench) {
+          if (!metrics.singlePoint && Number.isFinite(startPt.yBench)) {
+            dotStartBench.setAttribute('cx', startPt.x.toFixed(1));
+            dotStartBench.setAttribute('cy', startPt.yBench.toFixed(1));
+            dotStartBench.setAttribute('visibility', 'visible');
+          } else {
+            dotStartBench.setAttribute('visibility', 'hidden');
+          }
+        }
+
+        renderHeroRange(metrics, model.mode);
+
+        if (announce) {
+          var benchName = model.mode === 'today' ? '红利 ETF' : '基准';
+          var spanText = metrics.singlePoint
+            ? startPt.label
+            : (startPt.label + ' 至 ' + endPt.label);
+          els.chartLive.textContent = '区间 ' + spanText +
+            '，模拟盘 ' + Lib.formatSignedPct(metrics.paperReturn) +
+            '，' + benchName + ' ' + (metrics.benchReturn !== null ? Lib.formatSignedPct(metrics.benchReturn) : '无数据') +
+            (metrics.diffReturn !== null ? '，差值 ' + Lib.formatSignedPct(metrics.diffReturn) : '');
+        }
+      }
+
+      function nearestPointIndexFromClientX(clientX) {
         var model = state.chartModel;
         if (!model || !model.points || model.points.length === 0) return -1;
         var rect = els.chartStage.getBoundingClientRect();
         var relX = clientX - rect.left;
-        var bestIdx = 0;
-        var bestDist = Infinity;
-        for (var i = 0; i < model.points.length; i++) {
-          var dist = Math.abs(model.points[i].x - relX);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestIdx = i;
-          }
-        }
-        return bestIdx;
+        return Lib.findNearestPointIndex(model.points, relX);
       }
 
       function bindSvgInteractions() {
         var svg = els.chartSvgHost.querySelector('svg');
         if (!svg) return;
 
-        svg.addEventListener('pointermove', function (e) {
-          var idx = nearestPointIndex(e.clientX);
-          if (idx >= 0) showChartCrosshair(idx, false);
+        var mouseState = {
+          down: false,
+          downX: 0,
+          anchorIdx: -1,
+          draggingRange: false
+        };
+
+        svg.addEventListener('pointerdown', function (e) {
+          if (e.pointerType === 'touch' || e.button !== 0) return;
+          var idx = nearestPointIndexFromClientX(e.clientX);
+          if (idx < 0) return;
+          mouseState.down = true;
+          mouseState.downX = e.clientX;
+          mouseState.anchorIdx = idx;
+          mouseState.draggingRange = false;
+          if (typeof svg.setPointerCapture === 'function') {
+            try { svg.setPointerCapture(e.pointerId); } catch (err) {}
+          }
         });
 
-        svg.addEventListener('pointerleave', function () {
-          hideChartCrosshair();
+        svg.addEventListener('pointermove', function (e) {
+          if (e.pointerType === 'touch') return;
+          var idx = nearestPointIndexFromClientX(e.clientX);
+          if (idx < 0) return;
+          if (mouseState.down) {
+            if (!mouseState.draggingRange && Math.abs(e.clientX - mouseState.downX) >= 6) {
+              mouseState.draggingRange = true;
+            }
+            if (mouseState.draggingRange) {
+              showChartRange(mouseState.anchorIdx, idx, false);
+            }
+            return;
+          }
+          if (!state.rangeLocked) {
+            showChartScrub(idx, false);
+          }
         });
+
+        svg.addEventListener('pointerup', function (e) {
+          if (e.pointerType === 'touch') return;
+          if (typeof svg.releasePointerCapture === 'function') {
+            try { svg.releasePointerCapture(e.pointerId); } catch (err) {}
+          }
+          if (!mouseState.down) return;
+          var wasDrag = mouseState.draggingRange;
+          mouseState.down = false;
+          mouseState.draggingRange = false;
+          if (wasDrag) {
+            state.rangeLocked = true;
+            state.lastRangeLockTs = Date.now();
+          } else if (state.rangeLocked) {
+            clearChartSelection(true);
+          }
+        });
+
+        svg.addEventListener('pointercancel', function (e) {
+          if (e.pointerType === 'touch') return;
+          mouseState.down = false;
+          mouseState.draggingRange = false;
+        });
+
+        svg.addEventListener('pointerleave', function (e) {
+          if (e.pointerType === 'touch') return;
+          if (!mouseState.down && !state.rangeLocked) {
+            clearChartSelection(true);
+          }
+        });
+
+        // Mobile touch state machine:
+        // - Vertical swipe -> native page scroll (touch-action: pan-y)
+        // - Horizontal drag -> scrub
+        // - Two fingers OR long-press 300ms then drag -> range measurement
+        var touchState = {
+          mode: 'idle', // 'idle' | 'pending' | 'scroll' | 'scrub' | 'longpress-range' | 'pinch-range'
+          startX: 0,
+          startY: 0,
+          anchorIdx: -1,
+          longPressTimer: null
+        };
+
+        function clearLongPressTimer() {
+          if (touchState.longPressTimer !== null) {
+            clearTimeout(touchState.longPressTimer);
+            touchState.longPressTimer = null;
+          }
+        }
 
         svg.addEventListener('touchstart', function (e) {
-          if (e.touches && e.touches.length > 0) {
-            var idx = nearestPointIndex(e.touches[0].clientX);
-            if (idx >= 0) showChartCrosshair(idx, false);
+          if (!e.touches || e.touches.length === 0) return;
+          if (e.touches.length >= 2) {
+            clearLongPressTimer();
+            touchState.mode = 'pinch-range';
+            var i1 = nearestPointIndexFromClientX(e.touches[0].clientX);
+            var i2 = nearestPointIndexFromClientX(e.touches[1].clientX);
+            if (i1 >= 0 && i2 >= 0) {
+              showChartRange(i1, i2, false);
+            }
+            return;
           }
+
+          var t0 = e.touches[0];
+          touchState.mode = 'pending';
+          touchState.startX = t0.clientX;
+          touchState.startY = t0.clientY;
+          touchState.anchorIdx = nearestPointIndexFromClientX(t0.clientX);
+          clearLongPressTimer();
+          touchState.longPressTimer = setTimeout(function () {
+            touchState.longPressTimer = null;
+            if (touchState.mode === 'pending' && touchState.anchorIdx >= 0) {
+              touchState.mode = 'longpress-range';
+              showChartRange(touchState.anchorIdx, touchState.anchorIdx, false);
+            }
+          }, LONG_PRESS_MS);
         }, { passive: true });
 
         svg.addEventListener('touchmove', function (e) {
-          if (e.touches && e.touches.length > 0) {
-            var idx = nearestPointIndex(e.touches[0].clientX);
-            if (idx >= 0) showChartCrosshair(idx, false);
+          if (!e.touches || e.touches.length === 0) return;
+          if (touchState.mode === 'pinch-range' && e.touches.length >= 2) {
+            e.preventDefault();
+            var i1 = nearestPointIndexFromClientX(e.touches[0].clientX);
+            var i2 = nearestPointIndexFromClientX(e.touches[1].clientX);
+            if (i1 >= 0 && i2 >= 0) {
+              showChartRange(i1, i2, false);
+            }
+            return;
           }
-        }, { passive: true });
 
-        svg.addEventListener('keydown', function (e) {
-          var model = state.chartModel;
-          if (!model || !model.points || model.points.length === 0) return;
-          var len = model.points.length;
-          if (e.key === 'ArrowRight') {
+          var t = e.touches[0];
+          if (touchState.mode === 'longpress-range') {
             e.preventDefault();
-            var next = state.activeChartIdx < 0 ? 0 : Math.min(len - 1, state.activeChartIdx + 1);
-            showChartCrosshair(next, true);
-          } else if (e.key === 'ArrowLeft') {
-            e.preventDefault();
-            var prev = state.activeChartIdx < 0 ? (len - 1) : Math.max(0, state.activeChartIdx - 1);
-            showChartCrosshair(prev, true);
-          } else if (e.key === 'Home') {
-            e.preventDefault();
-            showChartCrosshair(0, true);
-          } else if (e.key === 'End') {
-            e.preventDefault();
-            showChartCrosshair(len - 1, true);
-          } else if (e.key === 'Escape') {
-            hideChartCrosshair();
+            var curIdx = nearestPointIndexFromClientX(t.clientX);
+            if (curIdx >= 0) {
+              showChartRange(touchState.anchorIdx, curIdx, false);
+            }
+            return;
           }
-        });
 
-        svg.addEventListener('blur', function () {
-          hideChartCrosshair();
-        });
+          if (touchState.mode === 'pending') {
+            var dx = t.clientX - touchState.startX;
+            var dy = t.clientY - touchState.startY;
+            if (Math.hypot(dx, dy) > 8) {
+              clearLongPressTimer();
+              if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+                touchState.mode = 'scrub';
+                var sIdx = nearestPointIndexFromClientX(t.clientX);
+                if (sIdx >= 0) showChartScrub(sIdx, false);
+              } else {
+                touchState.mode = 'scroll';
+              }
+            }
+            return;
+          }
+
+          if (touchState.mode === 'scrub') {
+            e.preventDefault();
+            var idx = nearestPointIndexFromClientX(t.clientX);
+            if (idx >= 0) showChartScrub(idx, false);
+          }
+        }, { passive: false });
+
+        function endTouch(e) {
+          clearLongPressTimer();
+          if (touchState.mode === 'pinch-range' || touchState.mode === 'longpress-range') {
+            if (!e.touches || e.touches.length === 0) {
+              state.rangeLocked = true;
+              state.lastRangeLockTs = Date.now();
+              touchState.mode = 'idle';
+            }
+            return;
+          }
+          if (touchState.mode === 'scrub') {
+            clearChartSelection(true);
+          } else if (touchState.mode === 'pending' && state.rangeLocked) {
+            clearChartSelection(true);
+          }
+          touchState.mode = 'idle';
+        }
+
+        svg.addEventListener('touchend', endTouch, { passive: true });
+        svg.addEventListener('touchcancel', endTouch, { passive: true });
       }
 
-      function renderChart(portfolio) {
+      function getLinkedStockCode() {
+        return state.hoveredStockCode || state.pinnedStockCode || null;
+      }
+
+      function getStockMeta(code) {
+        if (!code) return null;
+        var holdings = Array.isArray(PAPER.holdings) ? PAPER.holdings : [];
+        for (var i = 0; i < holdings.length; i++) {
+          if (holdings[i].code === code) return holdings[i];
+        }
+        if (PAPER.etf && PAPER.etf.code === code) return PAPER.etf;
+        return null;
+      }
+
+      function computeLinkedStockSeries(code) {
+        if (!code || state.chartMode !== 'today') return null;
+        var meta = getStockMeta(code);
+        if (!meta) return null;
+        var model = state.chartModel;
+        var timeGrid = (model && Array.isArray(model.points) && model.points.length > 0)
+          ? model.points.map(function (p) { return p.time; }).filter(Boolean)
+          : null;
+        var q = state.quotes[code];
+        var prevClose = (q && Number.isFinite(q.prevClose) && q.prevClose > 0)
+          ? q.prevClose
+          : (Number(meta.cost) || 0);
+        var pts = Lib.buildStockIntradaySeries(state.minutes[code], prevClose, timeGrid);
+        if (!pts || pts.length === 0) return null;
+        return {
+          code: code,
+          name: meta.name,
+          points: pts
+        };
+      }
+
+      function drawOverlayOnMainSvg(overlay) {
+        var svg = els.chartSvgHost.querySelector('svg');
+        var model = state.chartModel;
+        if (!svg || !model) return;
+        var layer = svg.querySelector('.chart-overlay-layer');
+        if (!layer) return;
+
+        if (!overlay || !overlay.points || overlay.points.length === 0) {
+          layer.classList.remove('visible');
+          return;
+        }
+
+        var b = model.bounds;
+        var yAxis = model.yAxis;
+        var ySpan = (yAxis.max - yAxis.min) || 0.01;
+        function yOf(v) {
+          return b.plotTop + (1 - (v - yAxis.min) / ySpan) * b.plotHeight;
+        }
+
+        var cmds = [];
+        var lastX = 0;
+        var lastY = 0;
+        for (var i = 0; i < overlay.points.length; i++) {
+          var pt = overlay.points[i];
+          if (!Number.isFinite(pt.pct)) continue;
+          var x = Lib.minuteToX(pt.time, b.plotLeft, b.dataWidth);
+          var y = yOf(pt.pct);
+          cmds.push((cmds.length === 0 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1));
+          lastX = x;
+          lastY = y;
+        }
+        if (cmds.length === 0) {
+          layer.classList.remove('visible');
+          return;
+        }
+
+        var labelAnchor = 'start';
+        var labelX = lastX + 8;
+        var labelY = Math.max(b.plotTop + 14, Math.min(b.plotBottom - 8, lastY));
+        if (labelX > b.width - 116) {
+          labelAnchor = 'end';
+          labelX = Math.max(64, Math.min(lastX - 8, b.width - 68));
+          labelY = Math.max(b.plotTop + 14, lastY - 10);
+        }
+        if (Array.isArray(yAxis.ticks)) {
+          for (var t = 0; t < yAxis.ticks.length; t++) {
+            var gy = yOf(yAxis.ticks[t]);
+            var tickLblY = gy - 6 < 13 ? gy + 15 : gy - 6;
+            if (Math.abs(labelY - tickLblY) < 15 && labelX > b.width - 120) {
+              labelY = labelY >= tickLblY ? Math.min(b.plotBottom - 8, tickLblY + 16) : Math.max(b.plotTop + 14, tickLblY - 16);
+            }
+          }
+        }
+
+        layer.innerHTML =
+          '<path d="' + cmds.join(' ') +
+          '" fill="none" stroke="#F2F2F0" stroke-opacity="0.55" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />' +
+          '<circle cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) +
+          '" r="2.5" fill="#F2F2F0" fill-opacity="0.8" />' +
+          '<text x="' + labelX.toFixed(1) + '" y="' + labelY.toFixed(1) +
+          '" dy="0.32em" text-anchor="' + labelAnchor + '" font-size="13" fill="#F2F2F0">' +
+          Lib.escapeHtml(overlay.name) + '</text>';
+
+        if (prefersReducedMotion()) {
+          layer.classList.add('visible');
+        } else {
+          root.requestAnimationFrame(function () {
+            layer.classList.add('visible');
+          });
+        }
+      }
+
+      function syncRowAndRibbonHighlight(code) {
+        var rows = els.tbody.querySelectorAll('tr[data-code]');
+        for (var i = 0; i < rows.length; i++) {
+          rows[i].classList.toggle('is-linked', Boolean(code && rows[i].dataset.code === code));
+        }
+        var segCodes = Object.keys(state.ribbonNodes);
+        for (var j = 0; j < segCodes.length; j++) {
+          var seg = state.ribbonNodes[segCodes[j]];
+          seg.classList.toggle('is-linked', Boolean(code && segCodes[j] === code));
+        }
+      }
+
+      function updateLinkedStockVisuals() {
+        var code = getLinkedStockCode();
+        syncRowAndRibbonHighlight(code);
+
+        if (state.overlayRestoreTimer !== null) {
+          clearTimeout(state.overlayRestoreTimer);
+          state.overlayRestoreTimer = null;
+        }
+
+        if (!code || state.chartMode !== 'today') {
+          drawOverlayOnMainSvg(null);
+          els.miniChartDock.classList.remove('visible');
+          els.miniChartDock.setAttribute('aria-hidden', 'true');
+          if (state.baseYAxisExpanded) {
+            var delay = prefersReducedMotion() ? 0 : 210;
+            state.overlayRestoreTimer = setTimeout(function () {
+              state.overlayRestoreTimer = null;
+              if (!getLinkedStockCode() && state.baseYAxisExpanded) {
+                state.baseYAxisExpanded = false;
+                renderChart(state.latestPortfolio || computeCurrentPortfolio(), null);
+              }
+            }, delay);
+          }
+          return;
+        }
+
+        var overlay = computeLinkedStockSeries(code);
+        if (!overlay) {
+          drawOverlayOnMainSvg(null);
+          els.miniChartDock.classList.remove('visible');
+          els.miniChartDock.setAttribute('aria-hidden', 'true');
+          return;
+        }
+
+        var refAxis = state.baseYAxis || (state.chartModel && state.chartModel.yAxis);
+        if (refAxis) {
+          var stockMin = Infinity;
+          var stockMax = -Infinity;
+          var extraVals = [];
+          for (var i = 0; i < overlay.points.length; i++) {
+            var v = overlay.points[i].pct;
+            if (!Number.isFinite(v)) continue;
+            if (v < stockMin) stockMin = v;
+            if (v > stockMax) stockMax = v;
+            extraVals.push(v);
+          }
+          var outOfBounds = stockMin < refAxis.min || stockMax > refAxis.max;
+          if (outOfBounds || state.baseYAxisExpanded) {
+            state.baseYAxisExpanded = outOfBounds;
+            var port = state.latestPortfolio || computeCurrentPortfolio();
+            renderChart(port, outOfBounds ? extraVals : null);
+          }
+        }
+
+        drawOverlayOnMainSvg(overlay);
+
+        if (!state.heroInView && state.chartModel && state.chartModel.points.length > 0) {
+          els.miniChartDock.innerHTML = Lib.renderMiniChartSvg(
+            state.chartModel.points,
+            overlay.points,
+            overlay.name,
+            { width: 220, height: 80 }
+          );
+          els.miniChartDock.classList.add('visible');
+          els.miniChartDock.setAttribute('aria-hidden', 'false');
+        } else {
+          els.miniChartDock.classList.remove('visible');
+          els.miniChartDock.setAttribute('aria-hidden', 'true');
+        }
+      }
+
+      function renderChart(portfolio, extraVals) {
         els.tabToday.setAttribute('aria-pressed', state.chartMode === 'today' ? 'true' : 'false');
         els.tabSince.setAttribute('aria-pressed', state.chartMode === 'since' ? 'true' : 'false');
 
-        var stageW = els.chartStage.clientWidth || 976;
-        var stageH = els.chartStage.clientHeight || (stageW < 600 ? 240 : 380);
+        var stageW = els.chartStage.clientWidth || 1200;
+        var stageH = els.chartStage.clientHeight || (stageW < 640 ? 280 : 420);
         var now = state.lastQuoteRefresh || new Date();
 
         var model = Lib.renderChartModel(
@@ -2333,20 +3693,44 @@
           portfolio,
           state.minutes,
           now,
-          { width: stageW, height: stageH }
+          { width: stageW, height: stageH },
+          extraVals
         );
 
         state.chartModel = model;
-        els.legendBenchName.textContent = '基准（' + model.benchLabel + '）';
+        if (!extraVals) {
+          state.baseYAxis = model.yAxis;
+        }
+        els.legendBenchName.textContent = model.benchLabel;
         els.chartNotice.textContent = model.notice;
         els.chartSvgHost.innerHTML = model.svgHtml;
         els.chartDataWrap.innerHTML = model.tableHtml;
-        hideChartCrosshair();
         bindSvgInteractions();
 
-        if (model.hasSolidLine) {
-          animateChartLinesOnce();
+        if (state.rangeLocked && state.rangeAnchorIdx >= 0 && state.rangeFocusIdx >= 0) {
+          showChartRange(state.rangeAnchorIdx, state.rangeFocusIdx, false);
         }
+        if (!extraVals) {
+          if (state.inspectMode === 'live') {
+            setChartClipSplit(null);
+          }
+          if (model.hasSolidLine) {
+            animateChartDrawOnce();
+          }
+        }
+      }
+
+      function switchChartMode(mode) {
+        if (mode !== 'today' && mode !== 'since') return;
+        if (state.chartMode === mode) return;
+        state.chartMode = mode;
+        state.baseYAxisExpanded = false;
+        state.hoveredStockCode = null;
+        state.pinnedStockCode = null;
+        clearChartSelection(false);
+        var portfolio = state.latestPortfolio || computeCurrentPortfolio();
+        renderChart(portfolio);
+        updateLinkedStockVisuals();
       }
 
       function showRibbonTooltip(seg, text) {
@@ -2381,12 +3765,40 @@
             seg.dataset.code = item.code;
             seg.addEventListener('mouseenter', function () {
               showRibbonTooltip(this, this.dataset.tip || '');
+              state.hoveredStockCode = this.dataset.code;
+              updateLinkedStockVisuals();
             });
             seg.addEventListener('focus', function () {
               showRibbonTooltip(this, this.dataset.tip || '');
+              state.hoveredStockCode = this.dataset.code;
+              updateLinkedStockVisuals();
             });
-            seg.addEventListener('mouseleave', hideRibbonTooltip);
-            seg.addEventListener('blur', hideRibbonTooltip);
+            seg.addEventListener('mouseleave', function () {
+              hideRibbonTooltip();
+              if (state.hoveredStockCode === this.dataset.code) {
+                state.hoveredStockCode = null;
+                updateLinkedStockVisuals();
+              }
+            });
+            seg.addEventListener('blur', function () {
+              hideRibbonTooltip();
+              if (state.hoveredStockCode === this.dataset.code) {
+                state.hoveredStockCode = null;
+                updateLinkedStockVisuals();
+              }
+            });
+            seg.addEventListener('click', function (e) {
+              e.stopPropagation();
+              var code = this.dataset.code;
+              if (state.pinnedStockCode === code) {
+                state.pinnedStockCode = null;
+                hideRibbonTooltip();
+              } else {
+                state.pinnedStockCode = code;
+                showRibbonTooltip(this, this.dataset.tip || '');
+              }
+              updateLinkedStockVisuals();
+            });
             state.ribbonNodes[item.code] = seg;
           }
 
@@ -2397,7 +3809,7 @@
           var label = item.name + '  ' + changeStr + '  占比 ' + weightStr;
 
           seg.style.flexGrow = String(Math.max(item.marketValue, 1));
-          seg.style.backgroundColor = item.hasQuote ? Lib.ribbonColor(item.dayPct) : '#D4D8DE';
+          seg.style.backgroundColor = item.hasQuote ? Lib.ribbonColor(item.dayPct) : '#1C1E22';
           seg.title = label;
           seg.dataset.tip = label;
           seg.setAttribute('aria-label', label);
@@ -2442,13 +3854,13 @@
         }
 
         var baseY = yOf(prevClose).toFixed(1);
-        var stroke = '#5E6670';
-        if (Number.isFinite(dayPct) && dayPct > 0) stroke = '#C8312B';
-        else if (Number.isFinite(dayPct) && dayPct < 0) stroke = '#1E8A5A';
+        var stroke = '#8B8F96';
+        if (Number.isFinite(dayPct) && dayPct > 0) stroke = '#F2594B';
+        else if (Number.isFinite(dayPct) && dayPct < 0) stroke = '#3DBE7A';
 
         return '<span class="spark-wrap" aria-hidden="true">' +
           '<svg class="spark-svg" width="120" height="28" viewBox="0 0 120 28" focusable="false">' +
-          '<line x1="0" y1="' + baseY + '" x2="120" y2="' + baseY + '" stroke="#5E6670" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="2 2" />' +
+          '<line x1="0" y1="' + baseY + '" x2="120" y2="' + baseY + '" stroke="#2A2D33" stroke-width="1" stroke-dasharray="2 2" />' +
           '<polyline fill="none" stroke="' + stroke + '" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" points="' + coords.join(' ') + '" />' +
           '</svg>' +
           '</span>';
@@ -2510,6 +3922,7 @@
         stocks.sort(compareItems);
         var ordered = etf ? stocks.concat([etf]) : stocks;
 
+        var linkedCode = getLinkedStockCode();
         var html = [];
         for (var j = 0; j < ordered.length; j++) {
           var item = ordered[j];
@@ -2530,8 +3943,13 @@
             ? buildSparklineSvg(state.minutes[item.code], item.prevClose, item.dayPct)
             : '<span class="spark-wrap" aria-hidden="true"></span>';
 
+          var trClasses = [];
+          if (item.isEtf) trClasses.push('etf-row');
+          if (linkedCode === item.code) trClasses.push('is-linked');
+          var clsAttr = trClasses.length > 0 ? (' class="' + trClasses.join(' ') + '"') : '';
+
           html.push(
-            '<tr' + (item.isEtf ? ' class="etf-row"' : '') + '>' +
+            '<tr' + clsAttr + ' data-code="' + Lib.escapeHtml(item.code) + '" tabindex="0">' +
               '<td><span class="stock-name">' + Lib.escapeHtml(item.name) + '</span><span class="stock-sub">' + Lib.escapeHtml(sub) + '</span></td>' +
               '<td class="col-num">' + (Number(item.cost) > 0 ? formatPrice(item.cost, item.isEtf) : '<span class="muted">--</span>') + '</td>' +
               '<td class="col-num">' + priceCell + '</td>' +
@@ -2564,13 +3982,117 @@
         els.footerText.textContent = base;
       }
 
-      function render() {
+      function render(allowOdometer) {
         var portfolio = computeCurrentPortfolio();
+        state.latestPortfolio = portfolio;
+        var count = Array.isArray(PAPER.holdings) ? PAPER.holdings.length : 0;
+        els.scrollHoldingsLabel.textContent = '持仓 ' + count + ' 只';
         renderStatus(portfolio);
-        renderSummary(portfolio);
-        renderChart(portfolio);
+        renderLiveSummary(portfolio, Boolean(allowOdometer));
+        if (!state.rangeLocked && state.inspectMode === 'live') {
+          renderChart(portfolio);
+        }
         renderRibbon(portfolio);
         renderTable(portfolio);
+        updateLinkedStockVisuals();
+      }
+
+      function setupHeroObserver() {
+        function updateHeroVisibility() {
+          var rect = els.chartStage.getBoundingClientRect();
+          var inView = rect.bottom > 40 && rect.top < (root.innerHeight || 800);
+          if (state.heroInView !== inView) {
+            state.heroInView = inView;
+            updateLinkedStockVisuals();
+          }
+        }
+
+        if (typeof root.IntersectionObserver === 'function') {
+          var observer = new root.IntersectionObserver(function (entries) {
+            if (!entries || entries.length === 0) return;
+            var inView = entries[0].isIntersecting && entries[0].intersectionRatio > 0.1;
+            if (state.heroInView !== inView) {
+              state.heroInView = inView;
+              updateLinkedStockVisuals();
+            }
+          }, { threshold: [0, 0.1, 0.25] });
+          observer.observe(els.chartStage);
+        } else {
+          root.addEventListener('scroll', updateHeroVisibility, { passive: true });
+        }
+      }
+
+      function bindTableLinkage() {
+        els.tbody.addEventListener('mouseover', function (e) {
+          var tr = e.target && e.target.closest ? e.target.closest('tr[data-code]') : null;
+          var code = tr ? tr.dataset.code : null;
+          if (state.hoveredStockCode !== code) {
+            state.hoveredStockCode = code;
+            updateLinkedStockVisuals();
+          }
+        });
+
+        els.tbody.addEventListener('mouseleave', function () {
+          if (state.hoveredStockCode !== null) {
+            state.hoveredStockCode = null;
+            updateLinkedStockVisuals();
+          }
+        });
+
+        els.tbody.addEventListener('focusin', function (e) {
+          var tr = e.target && e.target.closest ? e.target.closest('tr[data-code]') : null;
+          if (tr && tr.dataset.code) {
+            state.hoveredStockCode = tr.dataset.code;
+            updateLinkedStockVisuals();
+          }
+        });
+
+        els.tbody.addEventListener('focusout', function (e) {
+          var related = e.relatedTarget;
+          if (!related || !els.tbody.contains(related)) {
+            if (state.hoveredStockCode !== null) {
+              state.hoveredStockCode = null;
+              updateLinkedStockVisuals();
+            }
+          }
+        });
+
+        els.tbody.addEventListener('click', function (e) {
+          var tr = e.target && e.target.closest ? e.target.closest('tr[data-code]') : null;
+          if (!tr || !tr.dataset.code) return;
+          e.stopPropagation();
+          var code = tr.dataset.code;
+          state.pinnedStockCode = state.pinnedStockCode === code ? null : code;
+          updateLinkedStockVisuals();
+        });
+      }
+
+      function handleChartArrowKey(e) {
+        var model = state.chartModel;
+        if (!model || !model.points || model.points.length === 0) return;
+        var len = model.points.length;
+        var step = e.key === 'ArrowRight' ? 1 : -1;
+
+        if (e.shiftKey) {
+          var anchor = state.rangeAnchorIdx >= 0
+            ? state.rangeAnchorIdx
+            : (state.activeChartIdx >= 0 ? state.activeChartIdx : (step > 0 ? 0 : len - 1));
+          var curFocus = state.rangeFocusIdx >= 0
+            ? state.rangeFocusIdx
+            : anchor;
+          var nextFocus = Math.max(0, Math.min(len - 1, curFocus + step));
+          state.rangeLocked = true;
+          showChartRange(anchor, nextFocus, true);
+          return;
+        }
+
+        var nextIdx;
+        if (state.activeChartIdx < 0) {
+          nextIdx = step > 0 ? 0 : (len - 1);
+        } else {
+          nextIdx = Math.max(0, Math.min(len - 1, state.activeChartIdx + step));
+        }
+        showChartScrub(nextIdx, true);
       }
 
       function bindEvents() {
@@ -2584,24 +4106,79 @@
               state.sortKey = key;
               state.sortDir = 'desc';
             }
-            renderTable(computeCurrentPortfolio());
+            renderTable(state.latestPortfolio || computeCurrentPortfolio());
           });
         }
 
-        function onTabClick() {
-          var mode = this.dataset.mode;
-          if (mode !== 'today' && mode !== 'since') return;
-          if (state.chartMode === mode) return;
-          state.chartMode = mode;
-          renderChart(computeCurrentPortfolio());
-        }
-        els.tabToday.addEventListener('click', onTabClick);
-        els.tabSince.addEventListener('click', onTabClick);
+        els.tabToday.addEventListener('click', function () {
+          switchChartMode('today');
+        });
+        els.tabSince.addEventListener('click', function () {
+          switchChartMode('since');
+        });
+
+        els.scrollHoldings.addEventListener('click', function () {
+          els.belowFold.scrollIntoView({
+            behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+            block: 'start'
+          });
+        });
+
+        bindTableLinkage();
+
+        document.addEventListener('click', function (e) {
+          var target = e.target;
+          if (state.rangeLocked && (Date.now() - state.lastRangeLockTs > 250) &&
+            (!target || !els.chartStage.contains(target))) {
+            clearChartSelection(true);
+          }
+          if (state.pinnedStockCode && (!target || (!els.tbody.contains(target) && !els.ribbon.contains(target)))) {
+            state.pinnedStockCode = null;
+            hideRibbonTooltip();
+            updateLinkedStockVisuals();
+          }
+        });
 
         document.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape') {
+          var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+          if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) {
+            return;
+          }
+          if (e.ctrlKey || e.metaKey || e.altKey) {
+            return;
+          }
+
+          if (e.key === '1') {
+            e.preventDefault();
+            switchChartMode('today');
+          } else if (e.key === '2') {
+            e.preventDefault();
+            switchChartMode('since');
+          } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            e.preventDefault();
+            handleChartArrowKey(e);
+          } else if (e.key === 'Home') {
+            if (state.chartModel && state.chartModel.points.length > 0 &&
+              document.activeElement && els.chartStage.contains(document.activeElement)) {
+              e.preventDefault();
+              showChartScrub(0, true);
+            }
+          } else if (e.key === 'End') {
+            if (state.chartModel && state.chartModel.points.length > 0 &&
+              document.activeElement && els.chartStage.contains(document.activeElement)) {
+              e.preventDefault();
+              showChartScrub(state.chartModel.points.length - 1, true);
+            }
+          } else if (e.key === 'Escape') {
             hideRibbonTooltip();
-            hideChartCrosshair();
+            if (state.inspectMode !== 'live' || state.rangeLocked) {
+              clearChartSelection(true);
+            }
+            if (state.hoveredStockCode || state.pinnedStockCode) {
+              state.hoveredStockCode = null;
+              state.pinnedStockCode = null;
+              updateLinkedStockVisuals();
+            }
           }
         });
 
@@ -2609,7 +4186,10 @@
         root.addEventListener('resize', function () {
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = setTimeout(function () {
-            renderChart(computeCurrentPortfolio());
+            if (!state.rangeLocked && state.inspectMode === 'live') {
+              renderChart(state.latestPortfolio || computeCurrentPortfolio());
+              updateLinkedStockVisuals();
+            }
           }, 120);
         });
       }
@@ -2633,7 +4213,7 @@
         state.quoteTimer = setInterval(function () {
           if (!Lib.isTradingTime(new Date())) {
             stopTimers();
-            renderStatus(computeCurrentPortfolio());
+            renderStatus(state.latestPortfolio || computeCurrentPortfolio());
             return;
           }
           fetchQuotes();
@@ -2652,7 +4232,8 @@
         renderDividends();
         renderFooter();
         bindEvents();
-        render();
+        setupHeroObserver();
+        render(false);
         fetchQuotes().then(function () {
           return fetchAllMinutes();
         });
