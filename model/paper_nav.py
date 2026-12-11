@@ -248,7 +248,63 @@ def finish_update(journal, directory_fd):
     os.fsync(directory_fd)
 
 
-def update(paper, requested, directory_fd):
+class PartialUpdateError(RuntimeError):
+    """追赶模式中途失败时携带最后成功写入的日期。"""
+
+    def __init__(self, cause, last_written):
+        super().__init__(str(cause))
+        self.cause = cause
+        self.last_written = last_written
+
+
+def load_bars(state):
+    codes = [state["etf_code"], *(lot["code"] for lot in state["holdings"])]
+    return {code: {day: close for day, close, _ in tencent.daily(code)}
+            for code in dict.fromkeys(codes)}
+
+
+def catch_up(paper, directory_fd):
+    journal = paper / ".paper-nav.pending"
+    if journal.exists():
+        finish_update(journal, directory_fd)
+    nav_file = paper / "nav.csv"
+    state = json.loads((paper / "holdings.json").read_bytes())
+    rows = {}
+    if nav_file.exists():
+        with nav_file.open(encoding="utf-8", newline="") as file:
+            rows = {row["date"]: row for row in csv.DictReader(file)}
+    if rows and BASE not in rows:
+        raise ValueError("净值流水缺少建仓行")
+
+    cutoff = exchange_cutoff()
+    if cutoff < BASE:
+        raise ValueError(f"估值日早于建仓日 {BASE}")
+    bars = load_bars(state)
+    trading_days = sorted({d for prices in bars.values() for d in prices if BASE <= d <= cutoff})
+    if rows:
+        last_recorded = max(rows)
+        pending = [d for d in trading_days if d > last_recorded]
+        if not pending:
+            return last_recorded
+    else:
+        if not trading_days:
+            raise ValueError("找不到建仓以来的交易日收盘价")
+        pending = trading_days
+
+    last_written = None
+    for day in pending:
+        try:
+            last_written = update(paper, day, directory_fd, bars=bars)
+        except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError) as exc:
+            if last_written is not None:
+                raise PartialUpdateError(exc, last_written) from exc
+            raise
+    return last_written
+
+
+def update(paper, requested, directory_fd, *, bars=None):
+    if requested is None:
+        return catch_up(paper, directory_fd)
     journal = paper / ".paper-nav.pending"
     if journal.exists():
         finish_update(journal, directory_fd)
@@ -263,20 +319,13 @@ def update(paper, requested, directory_fd):
         return requested
 
     cutoff = exchange_cutoff()
-    if requested and requested > cutoff:
+    if requested > cutoff:
         raise ValueError(f"{requested} 尚无完整收盘行情")
-    cutoff = requested or cutoff
-    if cutoff < BASE:
+    if requested < BASE:
         raise ValueError(f"估值日早于建仓日 {BASE}")
-    codes = [state["etf_code"], *(lot["code"] for lot in state["holdings"])]
-    bars = {code: {day: close for day, close, _ in tencent.daily(code)}
-            for code in dict.fromkeys(codes)}
-    day = requested or max((d for prices in bars.values() for d in prices if BASE <= d <= cutoff),
-                           default=None)
-    if day is None:
-        raise ValueError("找不到建仓以来的交易日收盘价")
-    if day in rows:
-        return day
+    if bars is None:
+        bars = load_bars(state)
+    day = requested
     if rows and BASE not in rows:
         raise ValueError("净值流水缺少建仓行")
 
@@ -336,6 +385,11 @@ def main(argv=None):
             print(update(PAPER, args.date, directory_fd))
         finally:
             os.close(directory_fd)
+    except PartialUpdateError as exc:
+        if exc.last_written:
+            print(exc.last_written)
+        print(f"模拟盘净值更新失败：{exc.cause}", file=sys.stderr)
+        return 1
     except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError) as exc:
         print(f"模拟盘净值更新失败：{exc}", file=sys.stderr)
         return 1

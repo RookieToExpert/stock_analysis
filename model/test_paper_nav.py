@@ -185,6 +185,42 @@ class PaperNavTests(unittest.TestCase):
         self.assertEqual(day, WED)
         self.assertEqual(self.rows()[-1]["date"], WED)
 
+    def test_catch_up_backfills_two_missing_days_in_ascending_order(self):
+        self.run_nav(BASE)
+        self.add_dividend(A, WED, "10派5元")
+        paper_nav.exchange_cutoff.return_value = FRI
+        day, _ = self.run_nav(None)
+        self.assertEqual(day, FRI)
+        self.assertEqual([r["date"] for r in self.rows()], [BASE, WED, FRI])
+        self.assertEqual(self.rows()[1]["cash"], "140.00")
+        self.assertEqual(self.rows()[2]["cash"], "140.00")
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(self.events()[0]["booked_on"], WED)
+        self.assertIn(f"估值日 {FRI}", self.weekly_path.read_text())
+
+    def test_catch_up_stops_on_missing_benchmark_and_keeps_earlier_days(self):
+        self.run_nav(BASE)
+        del self.levels[FRI]
+        paper_nav.exchange_cutoff.return_value = NEXT_FRI
+        day, err = self.run_nav(None, expected=1)
+        self.assertEqual(day, WED)
+        self.assertIn("更新失败", err)
+        self.assertEqual([r["date"] for r in self.rows()], [BASE, WED])
+        self.assertIn(f"估值日 {WED}", self.weekly_path.read_text())
+
+    def test_catch_up_is_idempotent_when_already_up_to_date(self):
+        self.run_nav(BASE)
+        paper_nav.exchange_cutoff.return_value = FRI
+        day1, _ = self.run_nav(None)
+        self.assertEqual(day1, FRI)
+        before = self.snapshot()
+        paper_nav.benchmark_levels.reset_mock()
+        day2, err2 = self.run_nav(None)
+        self.assertEqual(day2, FRI)
+        self.assertEqual(err2, "")
+        self.assertEqual(self.snapshot(), before)
+        paper_nav.benchmark_levels.assert_not_called()
+
     def test_backfill_restores_pre_distribution_holdings_for_valuation(self):
         self.add_dividend(A, FRI, "10转2派5元")
         self.run_nav(FRI)
