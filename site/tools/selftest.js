@@ -179,7 +179,7 @@ function testBuildDataPython() {
   }
 }
 
-function run() {
+async function run() {
   // 0. Python build_data.py tests (including missing events.jsonl)
   testBuildDataPython();
 
@@ -799,7 +799,305 @@ function run() {
     'drawdown trough dot must be 6px (r=3)'
   );
 
-  // 19. Static design, tokens & accessibility constraints
+  // 19. Hover must not trigger scrub / crosshair / stock overlay; click pins, left-drag measures range
+  assert.deepStrictEqual(
+    { ...Lib.resolveChartPointerAction('move', { down: false, dx: 40, dy: 0 }, { inspectMode: 'live', rangeLocked: false }, 2) },
+    { type: 'noop' },
+    'Mouse hover move in live mode must be noop'
+  );
+  assert.deepStrictEqual(
+    { ...Lib.resolveChartPointerAction('move', { down: false, dx: 40, dy: 0 }, { inspectMode: 'pinned', pinnedIdx: 1, rangeLocked: false }, 2) },
+    { type: 'noop' },
+    'Mouse hover move in pinned mode must be noop'
+  );
+  assert.deepStrictEqual(
+    { ...Lib.resolveChartPointerAction('leave', { down: false }, { inspectMode: 'live', rangeLocked: false }, -1) },
+    { type: 'noop' },
+    'Mouse hover leave must be noop'
+  );
+  assert.deepStrictEqual(
+    { ...Lib.resolveChartPointerAction('move', { down: true, dx: 12, dy: 0, anchorIdx: 1, draggingRange: false }, { inspectMode: 'live' }, 3) },
+    { type: 'range', anchorIdx: 1, focusIdx: 3 },
+    'Left-button drag > 4px must enter range measurement'
+  );
+  assert.deepStrictEqual(
+    { ...Lib.resolveChartPointerAction('up', { down: true, peakDx: 2, peakDy: 1, ms: 90, pointerType: 'mouse', anchorIdx: 2, draggingRange: false }, { inspectMode: 'live', rangeLocked: false }, 2) },
+    { type: 'pin', idx: 2 },
+    'Left click tap must pin point'
+  );
+  assert.deepStrictEqual(
+    { ...Lib.resolveChartPointerAction('up', { down: true, peakDx: 1, peakDy: 0, ms: 90, pointerType: 'mouse', anchorIdx: 2, draggingRange: false }, { inspectMode: 'pinned', pinnedIdx: 2, rangeLocked: false }, 2) },
+    { type: 'clear' },
+    'Clicking same pinned point must unpin'
+  );
+  assert.deepStrictEqual(
+    { ...Lib.resolveChartPointerAction('up', { down: true, peakDx: 20, peakDy: 0, ms: 200, pointerType: 'mouse', anchorIdx: 1, draggingRange: true }, { inspectMode: 'range', rangeLocked: false }, 3) },
+    { type: 'lock-range' },
+    'Releasing after drag must lock range'
+  );
+  assert(!html.includes('hoveredStockCode'), 'Holdings/ribbon hover must no longer trigger stock overlay');
+  const tableLinkageBlock = html.slice(html.indexOf('function bindTableLinkage()'), html.indexOf('function handleChartArrowKey('));
+  assert(!tableLinkageBlock.includes('mouseover') && !tableLinkageBlock.includes('mouseenter'),
+    'Holdings table must not trigger overlay on mouseover/mouseenter');
+
+  // 20. Permanent refresh scheduler: auto start/stop across trading sessions, post-close final pull, visibility/focus, data.js cadence
+  const sched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    dataOpenIntervalMs: 600000,
+    dataClosedIntervalMs: 1800000,
+    focusDebounceMs: 2000,
+  });
+  sched.markInitialLoad(new Date('2026-12-11T09:20:00+08:00'));
+
+  const tPre = sched.tick(new Date('2026-12-11T09:25:00+08:00'));
+  assert.strictEqual(tPre.phase, 'pre_open');
+  assert.strictEqual(tPre.fetchQuotes, false, 'Pre-open must not poll quotes');
+  assert.strictEqual(tPre.fetchMinutes, false, 'Pre-open must not poll minutes');
+  assert.strictEqual(tPre.reloadData, false, 'Only 5 min since load; data.js not due yet');
+
+  const tOpen = sched.tick(new Date('2026-12-11T09:30:00+08:00'));
+  assert.strictEqual(tOpen.phase, 'trading');
+  assert.strictEqual(tOpen.fetchQuotes, true, 'Entering trading must start polling quotes immediately');
+  assert.strictEqual(tOpen.fetchMinutes, true, 'Entering trading must start polling minutes immediately');
+  assert.strictEqual(tOpen.reloadData, true, '10 min elapsed during non-closed must reload data.js');
+
+  const tMid30s = sched.tick(new Date('2026-12-11T09:30:30+08:00'));
+  assert.strictEqual(tMid30s.fetchQuotes, true, '30s tick during trading polls quotes');
+  assert.strictEqual(tMid30s.fetchMinutes, false, 'Minutes wait for 120s interval');
+  assert.strictEqual(tMid30s.reloadData, false);
+
+  const tMid2m = sched.tick(new Date('2026-12-11T09:32:00+08:00'));
+  assert.strictEqual(tMid2m.fetchQuotes, true);
+  assert.strictEqual(tMid2m.fetchMinutes, true, '120s tick during trading polls minutes');
+
+  const tLunch = sched.tick(new Date('2026-12-11T11:30:30+08:00'));
+  assert.strictEqual(tLunch.phase, 'lunch');
+  assert.strictEqual(tLunch.fetchQuotes, false, 'Lunch break must stop quote polling');
+  assert.strictEqual(tLunch.fetchMinutes, false, 'Lunch break must stop minute polling');
+  assert.strictEqual(tLunch.isPostClosePull, false);
+
+  const tPmOpen = sched.tick(new Date('2026-12-11T13:00:00+08:00'));
+  assert.strictEqual(tPmOpen.phase, 'trading');
+  assert.strictEqual(tPmOpen.fetchQuotes, true, 'Afternoon open must resume quote polling');
+  assert.strictEqual(tPmOpen.fetchMinutes, true, 'Afternoon open must resume minute polling');
+
+  const tPostClose1 = sched.tick(new Date('2026-12-11T15:00:30+08:00'));
+  assert.strictEqual(tPostClose1.phase, 'closed');
+  assert.strictEqual(tPostClose1.isPostClosePull, true, 'First check after 15:00 must run post-close pull');
+  assert.strictEqual(tPostClose1.fetchQuotes, true, 'Post-close pull must fetch closing quotes');
+  assert.strictEqual(tPostClose1.fetchMinutes, true, 'Post-close pull must fetch closing minutes');
+
+  const tPostClose2 = sched.tick(new Date('2026-12-11T15:01:00+08:00'));
+  assert.strictEqual(tPostClose2.isPostClosePull, false, 'Second check after 15:00 must not repeat post-close pull');
+  assert.strictEqual(tPostClose2.fetchQuotes, false, 'After post-close pull, quote polling stops');
+  assert.strictEqual(tPostClose2.fetchMinutes, false);
+  assert.strictEqual(tPostClose2.reloadData, false);
+
+  // After close, data.js reloads every 30 min (not 10 min)
+  const tClosed10m = sched.tick(new Date('2026-12-11T15:10:30+08:00'));
+  assert.strictEqual(tClosed10m.reloadData, false, 'Closed phase uses 30-min data.js cadence, not 10-min');
+  const tClosed30m = sched.tick(new Date('2026-12-11T15:30:30+08:00'));
+  assert.strictEqual(tClosed30m.reloadData, true, 'Closed phase reloads data.js after 30 min');
+
+  // Immediate refresh on visibilitychange / focus with deduplication
+  const imm1 = sched.onImmediateRefresh(new Date('2026-12-11T15:35:00+08:00'));
+  assert.strictEqual(imm1.throttled, false);
+  assert.strictEqual(imm1.fetchQuotes, true);
+  assert.strictEqual(imm1.fetchMinutes, true);
+  assert.strictEqual(imm1.reloadData, true);
+  const imm2 = sched.onImmediateRefresh(new Date('2026-12-11T15:35:00.500+08:00'));
+  assert.strictEqual(imm2.throttled, true, 'Focus right after visibilitychange must coalesce');
+  assert.strictEqual(imm2.fetchQuotes, false);
+
+  // Page opened after close must not double-trigger post-close pull on next tick
+  const schedEvening = Lib.createRefreshScheduler();
+  schedEvening.markInitialLoad(new Date('2026-12-11T18:00:00+08:00'));
+  const tEve = schedEvening.tick(new Date('2026-12-11T18:00:30+08:00'));
+  assert.strictEqual(tEve.isPostClosePull, false);
+  assert.strictEqual(tEve.fetchQuotes, false);
+
+  // Weekend must stay idle
+  const schedWeekend = Lib.createRefreshScheduler();
+  schedWeekend.markInitialLoad(new Date('2026-12-12T10:00:00+08:00'));
+  const tSat = schedWeekend.tick(new Date('2026-12-12T10:00:30+08:00'));
+  assert.strictEqual(tSat.fetchQuotes, false);
+  assert.strictEqual(tSat.isPostClosePull, false);
+
+  // Status updated timestamp formatting (Beijing time HH:MM)
+  assert.strictEqual(Lib.formatDataUpdated(new Date('2026-12-11T05:45:00Z')), '数据更新于 13:45');
+  assert(html.includes('visibilitychange') && html.includes("addEventListener('focus'"),
+    'index.html must bind visibilitychange and window focus immediate refresh');
+  assert(!/XMLHttpRequest/i.test(html), 'index.html must not use XMLHttpRequest');
+
+  // 21. data.js hot reload controller (script tag URL with timestamp, rerender on nav change, silent keep on failure)
+  let mockGlobalPaper = {
+    ...PAPER,
+    nav: [
+      { date: '2026-12-08', stock_value: 884562, etf_value: 105391.8, cash: 9303.73, total: 999257.53, nav: 1.0, h00922: 12070.82, bench_nav: 1.0, excess: 0 },
+    ],
+  };
+  let nextScriptPayload = null;
+  let shouldFailLoad = false;
+  const loadedUrls = [];
+  let rerenderCount = 0;
+  let appliedPaper = null;
+
+  const reloadCtrl = Lib.createDataReloadController({
+    initialPaper: mockGlobalPaper,
+    loadScript: (url) => {
+      loadedUrls.push(url);
+      if (shouldFailLoad) return Promise.reject(new Error('network error'));
+      mockGlobalPaper = nextScriptPayload;
+      return Promise.resolve();
+    },
+    getGlobalPaper: () => mockGlobalPaper,
+    setGlobalPaper: (v) => { mockGlobalPaper = v; },
+    onReloadApplied: (p) => {
+      rerenderCount += 1;
+      appliedPaper = p;
+    },
+  });
+
+  // 21a. Unchanged nav -> ok=true, changed=false, no rerender
+  nextScriptPayload = JSON.parse(JSON.stringify(mockGlobalPaper));
+  const resSame = await reloadCtrl.reload(new Date('2026-12-11T17:10:00+08:00'));
+  assert.strictEqual(resSame.ok, true);
+  assert.strictEqual(resSame.changed, false);
+  assert.strictEqual(rerenderCount, 0, 'Unchanged data.js must not trigger rerender');
+  assert(/^data\.js\?t=\d+$/.test(loadedUrls[0]), 'data.js reload must append timestamp query string');
+
+  // 21b. Updated nav (new row added) -> ok=true, changed=true, triggers rerender & updates derived state
+  const updatedPaper = JSON.parse(JSON.stringify(mockGlobalPaper));
+  updatedPaper.nav.push({
+    date: '2026-12-09', stock_value: 890000, etf_value: 106000, cash: 9303.73,
+    total: 1005303.73, nav: 1.0061, h00922: 12100.0, bench_nav: 1.0024, excess: 0.003691,
+  });
+  nextScriptPayload = updatedPaper;
+  const resChanged = await reloadCtrl.reload(new Date('2026-12-11T17:40:00+08:00'));
+  assert.strictEqual(resChanged.ok, true);
+  assert.strictEqual(resChanged.changed, true);
+  assert.strictEqual(rerenderCount, 1, 'Changed nav in data.js must trigger rerender');
+  assert.strictEqual(appliedPaper.nav.length, 2);
+  assert.strictEqual(mockGlobalPaper.nav.length, 2);
+  const recomputedChart = Lib.renderChartModel('since', appliedPaper, portFull, {}, new Date('2026-12-11T18:00:00+08:00'));
+  assert.strictEqual(recomputedChart.points.length, 2, 'Derived chart model must reflect reloaded nav');
+
+  // 21c. Failed reload -> silent retain previous data, no rerender
+  shouldFailLoad = true;
+  const resFail = await reloadCtrl.reload(new Date('2026-12-11T18:10:00+08:00'));
+  assert.strictEqual(resFail.ok, false);
+  assert.strictEqual(resFail.changed, false);
+  assert.strictEqual(rerenderCount, 1, 'Failed reload must not trigger rerender');
+  assert.strictEqual(mockGlobalPaper.nav.length, 2, 'Failed reload must preserve old window.PAPER');
+  assert.strictEqual(reloadCtrl.getPaper().nav.length, 2);
+
+  // 22. Daily range views (1w, 1m, 1y, since): calendar slicing, independent rebasing, insufficient notice, single-point rendering, MDD/pin/range per view
+  assert.strictEqual(Lib.subtractCalendarRange('2026-12-18', '1w'), '2026-12-11');
+  assert.strictEqual(Lib.subtractCalendarRange('2027-03-31', '1m'), '2027-02-28');
+  assert.strictEqual(Lib.subtractCalendarRange('2027-01-15', '1m'), '2026-12-15');
+  assert.strictEqual(Lib.subtractCalendarRange('2028-02-29', '1y'), '2027-02-28');
+
+  const multiYearPaper = {
+    ...PAPER,
+    inception_date: '2025-11-01',
+    nav: [
+      { date: '2025-11-01', total: 1000000, nav: 1.00, bench_nav: 1.00, excess: 0 },
+      { date: '2025-12-15', total: 1100000, nav: 1.10, bench_nav: 1.05, excess: 0.0476 },
+      { date: '2026-06-01', total: 880000, nav: 0.88, bench_nav: 1.00, excess: -0.12 },   // -20% dd from 1.10
+      { date: '2026-11-20', total: 1200000, nav: 1.20, bench_nav: 1.10, excess: 0.0909 },
+      { date: '2026-12-14', total: 1250000, nav: 1.25, bench_nav: 1.20, excess: 0.0417 },
+      { date: '2026-12-18', total: 1200000, nav: 1.20, bench_nav: 1.26, excess: -0.0476 }, // -4% dd within 1w
+      { date: '2026-12-21', total: 1375000, nav: 1.375, bench_nav: 1.32, excess: 0.0417 },
+    ],
+  };
+  const closedRef = new Date('2026-12-21T18:00:00+08:00');
+
+  // 22a. 1w view (2026-12-14 .. 2026-12-21): sliced & independently rebased to 0
+  const s1w = Lib.buildDailySeries(multiYearPaper, portFull, closedRef, '1w');
+  assert.deepStrictEqual([...s1w.points.map((p) => p.date)], ['2026-12-14', '2026-12-18', '2026-12-21']);
+  assert.strictEqual(s1w.isInsufficient, false);
+  assert.strictEqual(s1w.notice, '');
+  approxEqual(s1w.points[0].paperPct, 0, 1e-9, '1w start paperPct must rebase to 0');
+  approxEqual(s1w.points[0].benchPct, 0, 1e-9, '1w start benchPct must rebase to 0');
+  approxEqual(s1w.points[2].paperPct, 1.375 / 1.25 - 1, 1e-9, '1w end paperPct rebased (+10%)');
+  approxEqual(s1w.points[2].benchPct, 1.32 / 1.20 - 1, 1e-9, '1w end benchPct rebased (+10%)');
+  approxEqual(s1w.points[2].diffPct, 0, 1e-9, '1w end diffPct');
+
+  // Pin & MDD & range in 1w use 1w view data (not since-inception)
+  const dd1w = Lib.computeDrawdownSummary(multiYearPaper, portFull, closedRef, '1w');
+  const ddSinceAll = Lib.computeDrawdownSummary(multiYearPaper, portFull, closedRef, 'since');
+  approxEqual(dd1w.paper.mdd, 1.20 / 1.25 - 1, 1e-9, '1w paper mdd must be -4% (not -20%)');
+  approxEqual(ddSinceAll.paper.mdd, 0.88 / 1.10 - 1, 1e-9, 'since paper mdd must be -20%');
+  const pin1wEnd = Lib.pinnedValues('1w', s1w.points[2], { baseTotal: s1w.baseTotal });
+  approxEqual(pin1wEnd.paperValue, 1375000, 1e-6, '1w pinned paperValue');
+  approxEqual(pin1wEnd.benchValue, 1250000 * (1.32 / 1.20), 1e-6, '1w pinned benchValue uses 1w start baseTotal');
+  approxEqual(pin1wEnd.diff, 0, 1e-6, '1w pinned diff');
+  const range1w = Lib.computeRangeMetrics(s1w.points, 0, 1);
+  approxEqual(range1w.paperReturn, 1.20 / 1.25 - 1, 1e-9, '1w range measurement paperReturn');
+  approxEqual(range1w.benchReturn, 1.26 / 1.20 - 1, 1e-9, '1w range measurement benchReturn');
+
+  // 22b. 1m view (cutoff 2026-11-21 -> slices 2026-12-14..2026-12-21) & 1y view (cutoff 2025-12-21)
+  const s1m = Lib.buildDailySeries(multiYearPaper, portFull, closedRef, '1m');
+  assert.strictEqual(s1m.isInsufficient, false);
+  assert.strictEqual(s1m.points[0].date, '2026-12-14');
+  approxEqual(s1m.points[0].paperPct, 0, 1e-9, '1m start paperPct');
+  approxEqual(s1m.points[0].benchPct, 0, 1e-9, '1m start benchPct');
+
+  const s1y = Lib.buildDailySeries(multiYearPaper, portFull, closedRef, '1y');
+  assert.strictEqual(s1y.isInsufficient, false);
+  assert.strictEqual(s1y.points[0].date, '2026-06-01');
+  approxEqual(s1y.points[0].paperPct, 0, 1e-9, '1y start paperPct');
+  approxEqual(s1y.points[s1y.points.length - 1].paperPct, 1.375 / 0.88 - 1, 1e-9, '1y end paperPct rebased');
+
+  // 22c. Insufficient data (< range) -> draws available from inception, shows "数据自 2026-12-08 起"
+  const shortPaper = {
+    ...PAPER,
+    inception_date: '2026-12-08',
+    nav: [
+      { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, excess: 0 },
+      { date: '2026-12-09', total: 1010000, nav: 1.01, bench_nav: 1.005, excess: 0.005 },
+      { date: '2026-12-10', total: 1020000, nav: 1.02, bench_nav: 1.01, excess: 0.01 },
+    ],
+  };
+  for (const rMode of ['1w', '1m', '1y']) {
+    const sShort = Lib.buildDailySeries(shortPaper, portFull, new Date('2026-12-10T18:00:00+08:00'), rMode);
+    assert.strictEqual(sShort.points.length, 3, `${rMode} insufficient keeps all 3 points`);
+    assert.strictEqual(sShort.points[0].date, '2026-12-08', `${rMode} start never earlier than inception`);
+    assert.strictEqual(sShort.isInsufficient, true, `${rMode} marks isInsufficient`);
+    assert.strictEqual(sShort.notice, '数据自 2026-12-08 起', `${rMode} notice`);
+    approxEqual(sShort.points[0].paperPct, 0, 1e-9);
+    approxEqual(sShort.points[2].paperPct, 0.02, 1e-9);
+    // Trading hours estimate still appended and dashed in 1w/1m/1y
+    const cEst = Lib.renderChartModel(rMode, shortPaper, portFull, {}, new Date('2026-12-11T10:30:00+08:00'));
+    assert.strictEqual(cEst.points.length, 4, `${rMode} trading appends estimate point`);
+    assert.strictEqual(cEst.points[3].isEstimated, true);
+    assert(cEst.svgHtml.includes('stroke-dasharray="4 4"'), `${rMode} trading renders dashed estimate`);
+  }
+
+  // 22d. Single-point dataset in all 4 daily modes must still render dots (never blank)
+  for (const dMode of ['1w', '1m', '1y', 'since']) {
+    const c1 = Lib.renderChartModel(dMode, oneNavPaper, portFull, {}, new Date('2026-12-09T18:00:00+08:00'));
+    assert.strictEqual(c1.points.length, 1, `${dMode} 1-point has 1 point`);
+    approxEqual(c1.points[0].paperPct, 0, 1e-9, `${dMode} 1-point paperPct`);
+    approxEqual(c1.points[0].benchPct, 0, 1e-9, `${dMode} 1-point benchPct`);
+    assert(c1.svgHtml.includes('r="4.5"'), `${dMode} 1-point must draw visible dot (not blank)`);
+    if (dMode !== 'since') {
+      assert.strictEqual(c1.notice, '数据自 2026-12-08 起', `${dMode} 1-point notice`);
+    }
+  }
+
+  // Verify 5 view tabs and shortcuts 1~5 in HTML
+  for (const tabId of ['tab-today', 'tab-1w', 'tab-1m', 'tab-1y', 'tab-since']) {
+    assert(html.includes(`id="${tabId}"`), `index.html must include #${tabId}`);
+  }
+  assert(
+    html.includes('1 今日') && html.includes('2 近1周') && html.includes('3 近1月') &&
+    html.includes('4 近1年') && html.includes('5 建仓以来'),
+    'footer shortcuts must document keys 1~5'
+  );
+
+  // 23. Static design, tokens & accessibility constraints
   assert(!/\bfetch\s*\(/.test(html), 'index.html must not use fetch()');
   assert(!html.includes('·'), 'index.html must not use middle dot');
   assert(!html.includes('→'), 'index.html must not use arrow');
@@ -834,4 +1132,7 @@ function run() {
   console.log('selftest passed: all assertions succeeded.');
 }
 
-run();
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
