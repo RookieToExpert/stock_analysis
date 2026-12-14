@@ -26,7 +26,8 @@ BENCH_CACHE = ROOT / "data/cache/csindex"
 BENCH_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
 BASE = "2026-12-08"
 FIELDS = ("date", "stock_value", "etf_value", "cash", "total", "nav",
-          "h00922", "bench_nav", "excess")
+          "h00922", "bench_nav", "excess", "h00300", "bench300_nav", "excess300")
+BENCH300_FIELDS = FIELDS[-3:]
 CENT = Decimal("0.01")
 ETF_TICK = Decimal("0.001")
 
@@ -53,35 +54,35 @@ def dump(data):
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
-def benchmark_rows(payload):
+def benchmark_rows(payload, code):
     for row in payload["data"]:
-        if row["indexCode"] == "H00922" and row["close"] is not None:
+        if row["indexCode"] == code and row["close"] is not None:
             trade_date = str(row["tradeDate"])
             day = date(int(trade_date[:4]), int(trade_date[4:6]), int(trade_date[6:])).isoformat()
-            yield day, positive(row["close"], f"H00922 {day}")
+            yield day, positive(row["close"], f"{code} {day}")
 
 
-def benchmark_levels(days):
-    """单独读 H00922 缓存，覆盖不到的日期用中证官方日行情补齐。"""
+def benchmark_levels(code, days):
+    """先读对应指数的缓存，覆盖不到的日期用中证官方日行情补齐。"""
     levels = {}
-    for path in sorted(BENCH_CACHE.glob("H00922-*.json"), reverse=True):
-        for day, close in benchmark_rows(json.loads(path.read_bytes())):
+    for path in sorted(BENCH_CACHE.glob(f"{code}-*.json"), reverse=True):
+        for day, close in benchmark_rows(json.loads(path.read_bytes()), code):
             if day in days:
                 levels.setdefault(day, close)
         if days <= levels.keys():
             return levels
     missing = days - levels.keys()
-    query = urlencode({"indexCode": "H00922",
+    query = urlencode({"indexCode": code,
                        "startDate": min(missing).replace("-", ""),
                        "endDate": max(missing).replace("-", "")})
     request = Request(f"{BENCH_URL}?{query}", headers={"User-Agent": "Mozilla/5.0"})
     with tencent.build_opener().open(request, timeout=8) as response:
         payload = json.load(response)
     if not payload.get("success"):
-        raise ValueError(f"H00922 接口异常 {payload.get('msg')}")
-    levels.update((day, close) for day, close in benchmark_rows(payload) if day in missing)
+        raise ValueError(f"{code} 接口异常 {payload.get('msg')}")
+    levels.update((day, close) for day, close in benchmark_rows(payload, code) if day in missing)
     if days - levels.keys():
-        raise ValueError(f"H00922 缺少 {', '.join(sorted(days - levels.keys()))} 的收盘点位")
+        raise ValueError(f"{code} 缺少 {', '.join(sorted(days - levels.keys()))} 的收盘点位")
     return levels
 
 
@@ -178,7 +179,12 @@ def rewind_distributions(state, history, day):
         number(event["net_cash"]) for event in later)))
 
 
-def nav_row(day, state, bars, level, base=None):
+def bench300_columns(level, base_level, nav):
+    bench_nav = level / base_level
+    return dict(zip(BENCH300_FIELDS, (str(level), f"{bench_nav:.4f}", f"{nav / bench_nav - 1:.6f}")))
+
+
+def nav_row(day, state, bars, level, level300, base=None):
     def price(code):
         return close_on(bars[code], code, day, exact=day == BASE)
 
@@ -188,20 +194,24 @@ def nav_row(day, state, bars, level, base=None):
     total = positive(stock + etf + cash, "模拟盘总资产")
     nav = total / number(base["total"]) if base else Decimal(1)
     bench_nav = level / number(base["h00922"]) if base else Decimal(1)
-    return dict(zip(FIELDS, (day, f"{stock:.2f}", f"{etf:.2f}", f"{cash:.2f}", f"{total:.2f}",
-                             f"{nav:.4f}", str(level), f"{bench_nav:.4f}",
-                             f"{nav / bench_nav - 1:.6f}")))
+    row = dict(zip(FIELDS[:-3], (day, f"{stock:.2f}", f"{etf:.2f}", f"{cash:.2f}", f"{total:.2f}",
+                                  f"{nav:.4f}", str(level), f"{bench_nav:.4f}",
+                                  f"{nav / bench_nav - 1:.6f}")))
+    row.update(bench300_columns(level300, number(base["h00300"]) if base else level300, nav))
+    return row
 
 
 def weekly(row, history):
     day = date.fromisoformat(row["date"])
     monday = (day - timedelta(days=day.weekday())).isoformat()
     lines = ["# 模拟盘周报", "", f"估值日 {day}", "",
-             "| 日期 | 股票市值 | ETF 市值 | 现金 | 总资产 | 净值 | H00922 | 基准净值 | 超额 |",
+             "| 日期 | 股票市值 | ETF 市值 | 现金 | 总资产 | 净值 | H00922 | 红利净值 | 红利超额 | "
+             "H00300 | 沪深300净值 | 沪深300超额 |",
              "| " + " | ".join(["---"] * len(FIELDS)) + " |",
              "| " + " | ".join(row[field] for field in FIELDS) + " |", "",
              f"- 建仓以来收益 {number(row['nav']) - 1:+.2%}",
-             f"- 基准同期收益 {number(row['bench_nav']) - 1:+.2%}",
+             f"- 中证红利同期收益 {number(row['bench_nav']) - 1:+.2%}",
+             f"- 沪深300同期收益 {number(row['bench300_nav']) - 1:+.2%}",
              f"- 建仓以来超额 {number(row['excess']):+.2%}", "", "## 本周入账分红", ""]
     events = [event for event in history if monday <= event["booked_on"] <= row["date"]]
     lines.extend(
@@ -248,6 +258,69 @@ def finish_update(journal, directory_fd):
     os.fsync(directory_fd)
 
 
+def write_update(journal, updates, directory_fd):
+    atomic_write(journal, dump(updates).encode("utf-8"))
+    os.fsync(directory_fd)
+    finish_update(journal, directory_fd)
+
+
+def read_nav(path):
+    if not path.exists():
+        return (), {}
+    with path.open(encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        return tuple(reader.fieldnames or ()), {row["date"]: row for row in reader}
+
+
+def read_events(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def missing_bench300(rows):
+    return {day for day, row in rows.items() if any(not row.get(field) for field in BENCH300_FIELDS)}
+
+
+def fill_bench300(rows, missing, levels):
+    base = rows[BASE]
+    base_level = levels[BASE] if BASE in missing else number(base["h00300"])
+    base_total = number(base["total"])
+    for day in missing:
+        row = rows[day]
+        row.update(bench300_columns(levels[day], base_level, number(row["total"]) / base_total))
+
+
+def nav_csv(rows, *, header):
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=FIELDS, lineterminator="\n")
+    if header:
+        writer.writeheader()
+    writer.writerows(rows)
+    return output.getvalue()
+
+
+def backfill_bench300(paper, directory_fd):
+    """仅补齐既有估值行的沪深300列，无需重新获取持仓行情。"""
+    journal = paper / ".paper-nav.pending"
+    if journal.exists():
+        finish_update(journal, directory_fd)
+    _, rows = read_nav(paper / "nav.csv")
+    if BASE not in rows:
+        raise ValueError("净值流水缺少建仓行")
+    missing = missing_bench300(rows)
+    latest = max(rows)
+    if missing:
+        levels = benchmark_levels("H00300", missing)
+        fill_bench300(rows, missing, levels)
+        history = read_events(paper / "events.jsonl")
+        write_update(journal, {
+            "nav.csv": {"text": nav_csv(rows.values(), header=True)},
+            "weekly.md": {"text": weekly(rows[latest], history)},
+        }, directory_fd)
+    return latest
+
+
 class PartialUpdateError(RuntimeError):
     """追赶模式中途失败时携带最后成功写入的日期。"""
 
@@ -267,12 +340,8 @@ def catch_up(paper, directory_fd):
     journal = paper / ".paper-nav.pending"
     if journal.exists():
         finish_update(journal, directory_fd)
-    nav_file = paper / "nav.csv"
     state = json.loads((paper / "holdings.json").read_bytes())
-    rows = {}
-    if nav_file.exists():
-        with nav_file.open(encoding="utf-8", newline="") as file:
-            rows = {row["date"]: row for row in csv.DictReader(file)}
+    _, rows = read_nav(paper / "nav.csv")
     if rows and BASE not in rows:
         raise ValueError("净值流水缺少建仓行")
 
@@ -311,10 +380,7 @@ def update(paper, requested, directory_fd, *, bars=None):
     nav_file = paper / "nav.csv"
     event_file = paper / "events.jsonl"
     state = json.loads((paper / "holdings.json").read_bytes())
-    rows = {}
-    if nav_file.exists():
-        with nav_file.open(encoding="utf-8", newline="") as file:
-            rows = {row["date"]: row for row in csv.DictReader(file)}
+    fields, rows = read_nav(nav_file)
     if requested in rows:
         return requested
 
@@ -330,12 +396,14 @@ def update(paper, requested, directory_fd, *, bars=None):
         raise ValueError("净值流水缺少建仓行")
 
     needed = {day} if rows else {BASE, day}
-    levels = benchmark_levels(needed)
+    levels = benchmark_levels("H00922", needed)
+    missing = missing_bench300(rows)
+    levels300 = benchmark_levels("H00300", needed | missing)
+    if missing:
+        fill_bench300(rows, missing, levels300)
     base = rows.get(BASE)
-    initial = None if base else nav_row(BASE, state, bars, levels[BASE])
-    history = []
-    if event_file.exists():
-        history = [json.loads(line) for line in event_file.read_text(encoding="utf-8").splitlines()]
+    initial = None if base else nav_row(BASE, state, bars, levels[BASE], levels300[BASE])
+    history = read_events(event_file)
     if not rows and history:
         raise ValueError("事件流水已有入账记录，缺少建仓净值")
     backfill = bool(rows and day < max(rows))
@@ -347,19 +415,21 @@ def update(paper, requested, directory_fd, *, bars=None):
     events = [] if day == BASE else apply_distributions(state, bars[state["etf_code"]], day, history)
     if backfill and events:
         raise ValueError("历史估值发现未入账分红，现有流水无法还原该日持仓")
-    latest = initial if day == BASE else nav_row(day, state, bars, levels[day], base or initial)
+    latest = initial if day == BASE else nav_row(day, state, bars, levels[day], levels300[day], base or initial)
 
-    csv_out = io.StringIO(newline="")
-    writer = csv.DictWriter(csv_out, fieldnames=FIELDS, lineterminator="\n")
-    nav_size = nav_file.stat().st_size if nav_file.exists() else 0
-    if not nav_size:
-        writer.writeheader()
+    new_rows = []
     if initial and day != BASE:
-        writer.writerow(initial)
-    writer.writerow(latest)
-    updates = {"nav.csv": {"offset": nav_size, "text": csv_out.getvalue()}}
+        new_rows.append(initial)
+    new_rows.append(latest)
+    if missing or fields != FIELDS:
+        nav_update = {"text": nav_csv([*rows.values(), *new_rows], header=True)}
+    else:
+        nav_update = {"offset": nav_file.stat().st_size, "text": nav_csv(new_rows, header=False)}
+    updates = {"nav.csv": nav_update}
     if not backfill:
         updates["weekly.md"] = {"text": weekly(latest, history + events)}
+    elif missing:
+        updates["weekly.md"] = {"text": weekly(rows[max(rows)], history)}
     if events:
         event_size = event_file.stat().st_size if event_file.exists() else 0
         updates["events.jsonl"] = {
@@ -367,22 +437,25 @@ def update(paper, requested, directory_fd, *, bars=None):
             "text": "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events),
         }
         updates["holdings.json"] = {"text": dump(state)}
-    atomic_write(journal, dump(updates).encode("utf-8"))
-    os.fsync(directory_fd)
-    finish_update(journal, directory_fd)
+    write_update(journal, updates, directory_fd)
     return day
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--date", type=lambda value: date.fromisoformat(value).isoformat(),
-                        metavar="YYYY-MM-DD")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--date", type=lambda value: date.fromisoformat(value).isoformat(),
+                      metavar="YYYY-MM-DD")
+    mode.add_argument("--backfill-bench300", action="store_true", help="补齐既有净值的沪深300列")
     args = parser.parse_args(argv)
     try:
         directory_fd = os.open(PAPER, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(directory_fd, fcntl.LOCK_EX)
-            print(update(PAPER, args.date, directory_fd))
+            if args.backfill_bench300:
+                print(backfill_bench300(PAPER, directory_fd))
+            else:
+                print(update(PAPER, args.date, directory_fd))
         finally:
             os.close(directory_fd)
     except PartialUpdateError as exc:

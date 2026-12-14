@@ -47,12 +47,14 @@ class PaperNavTests(unittest.TestCase):
         self.adjusted = copy.deepcopy(self.raw[ETF])
         self.levels = {d: Decimal(v) for d, v in
                        [(BASE, 1000), (WED, 1020), (FRI, 1050), (NEXT_FRI, 1100)]}
+        self.levels300 = {d: Decimal(v) for d, v in
+                          [(BASE, 2000), (WED, 1980), (THU, 2010), (FRI, 2040), (NEXT_FRI, 2080)]}
         self.dividends = {A: [], B: []}
         for imp, kwargs in [
             ("paper_nav.PAPER", {"new": self.paper}),
             ("paper_nav.exchange_cutoff", {"return_value": "2026-12-20"}),
             ("paper_nav.benchmark_levels",
-             {"side_effect": lambda days: {d: self.levels[d] for d in days}}),
+             {"side_effect": self.benchmark}),
             ("paper_nav.tencent.daily", {"side_effect": self.daily}),
             ("paper_nav.score.dividend_rows", {"side_effect": self.dividends.__getitem__}),
         ]:
@@ -63,10 +65,17 @@ class PaperNavTests(unittest.TestCase):
     def daily(self, code, *, adjusted=False):
         return self.adjusted if adjusted else self.raw[code]
 
-    def run_nav(self, date, expected=0):
+    def benchmark(self, code, days):
+        levels = {"H00922": self.levels, "H00300": self.levels300}[code]
+        if missing := days - levels.keys():
+            raise ValueError(f"{code} 缺少 {', '.join(sorted(missing))}")
+        return {day: levels[day] for day in days}
+
+    def run_nav(self, date, expected=0, *, backfill300=False):
         out, err = io.StringIO(), io.StringIO()
+        argv = ["--backfill-bench300"] if backfill300 else ["--date", date] if date else []
         with redirect_stdout(out), redirect_stderr(err):
-            result = paper_nav.main(["--date", date] if date else [])
+            result = paper_nav.main(argv)
         self.assertEqual(result, expected, err.getvalue())
         return out.getvalue().strip(), err.getvalue()
 
@@ -92,7 +101,8 @@ class PaperNavTests(unittest.TestCase):
         row, = self.rows()
         self.assertEqual(row, {"date": BASE, "stock_value": "2000.00", "etf_value": "600.00",
                                "cash": "100.00", "total": "2700.00", "nav": "1.0000",
-                               "h00922": "1000", "bench_nav": "1.0000", "excess": "0.000000"})
+                               "h00922": "1000", "bench_nav": "1.0000", "excess": "0.000000",
+                               "h00300": "2000", "bench300_nav": "1.0000", "excess300": "0.000000"})
         self.assertEqual(self.holdings_path.read_bytes(), before)
         paper_nav.score.dividend_rows.assert_not_called()
 
@@ -105,6 +115,9 @@ class PaperNavTests(unittest.TestCase):
                          ("2150.00", "630.00", "100.00", "2880.00"))
         self.assertEqual((row["nav"], row["bench_nav"], row["excess"]),
                          ("1.0667", "1.0500", "0.015873"))
+        self.assertEqual((row["h00300"], row["bench300_nav"], row["excess300"]),
+                         ("2040", "1.0200", "0.045752"))
+        self.assertIn("沪深300同期收益 +2.00%", self.weekly_path.read_text())
         self.assertIn("至少 2~3 年才有参考意义，不据此调参", self.weekly_path.read_text())
 
     def test_suspended_stock_uses_previous_close(self):
@@ -178,6 +191,60 @@ class PaperNavTests(unittest.TestCase):
         before = self.snapshot()
         self.run_nav(FRI, expected=1)
         self.assertEqual(self.snapshot(), before)
+
+    def test_missing_bench300_does_not_write_partial_base(self):
+        del self.levels300[FRI]
+        before = self.snapshot()
+        _, err = self.run_nav(FRI, expected=1)
+        self.assertIn(f"H00300 缺少 {FRI}", err)
+        self.assertEqual(self.snapshot(), before)
+
+    def legacy_nav(self):
+        self.nav_path.write_text(
+            "date,stock_value,etf_value,cash,total,nav,h00922,bench_nav,excess\n"
+            "2026-12-08,2000.00,600.00,100.00,2700.00,1.0000,1000,1.0000,0.000000\n"
+            "2026-12-09,2100.00,615.00,100.00,2815.00,1.0426,1020,1.0200,0.022149\n"
+            "2026-12-10,2100.00,615.00,100.00,2815.00,1.0426,1030,1.0300,0.012226\n"
+            "2026-12-11,2150.00,630.00,100.00,2880.00,1.0667,1050,1.0500,0.015873\n"
+        )
+
+    def test_backfill_bench300_preserves_all_original_columns_and_is_idempotent(self):
+        self.legacy_nav()
+        original = self.nav_path.read_text().splitlines()
+        self.assertEqual(self.run_nav(None, backfill300=True), (FRI, ""))
+        paper_nav.benchmark_levels.assert_called_once_with("H00300", {BASE, WED, THU, FRI})
+        paper_nav.tencent.daily.assert_not_called()
+        updated = self.nav_path.read_text().splitlines()
+        self.assertEqual([line.rsplit(",", 3)[0] for line in updated], original)
+        self.assertTrue(updated[0].endswith(",h00300,bench300_nav,excess300"))
+        self.assertEqual([row["h00300"] for row in self.rows()], ["2000", "1980", "2010", "2040"])
+        self.assertTrue(updated[1].endswith(",2000,1.0000,0.000000"))
+        self.assertTrue(updated[-1].endswith(",2040,1.0200,0.045752"))
+        self.assertIn("沪深300同期收益 +2.00%", self.weekly_path.read_text())
+        before = self.snapshot()
+        paper_nav.benchmark_levels.reset_mock()
+        self.run_nav(None, backfill300=True)
+        paper_nav.benchmark_levels.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_missing_bench300_does_not_touch_existing_rows(self):
+        self.legacy_nav()
+        del self.levels300[THU]
+        before = self.snapshot()
+        for backfill300 in (True, False):
+            with self.subTest(backfill300=backfill300):
+                _, err = self.run_nav(None if backfill300 else NEXT_FRI, expected=1,
+                                      backfill300=backfill300)
+                self.assertIn(f"H00300 缺少 {THU}", err)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_daily_update_migrates_legacy_rows_before_appending(self):
+        self.legacy_nav()
+        original = self.nav_path.read_text().splitlines()
+        self.run_nav(NEXT_FRI)
+        updated = self.nav_path.read_text().splitlines()
+        self.assertEqual([line.rsplit(",", 3)[0] for line in updated[:-1]], original)
+        self.assertEqual(self.rows()[-1]["bench300_nav"], "1.0400")
 
     def test_default_uses_latest_close_at_or_before_cutoff(self):
         paper_nav.exchange_cutoff.return_value = THU
@@ -269,10 +336,34 @@ class PaperNavSourceTests(unittest.TestCase):
             with patch.object(paper_nav, "BENCH_CACHE", cache), patch.object(
                 paper_nav.tencent, "build_opener", return_value=opener
             ):
-                self.assertEqual(paper_nav.benchmark_levels({BASE, FRI}),
+                self.assertEqual(paper_nav.benchmark_levels("H00922", {BASE, FRI}),
                                  {BASE: Decimal("12070.82"), FRI: Decimal("12100")})
             url = opener.open.call_args.args[0].full_url
             self.assertTrue(url.endswith("indexCode=H00922&startDate=20261211&endDate=20261211"))
+
+    def test_h00300_reads_its_own_cache_and_requires_total_return_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "H00300-test.json").write_text(json.dumps({"data": [
+                {"indexCode": "H00300", "tradeDate": "20261208", "close": 6320.12},
+            ]}))
+            (cache / "H00922-test.json").write_text(json.dumps({"data": [
+                {"indexCode": "H00300", "tradeDate": "20261211", "close": 9999},
+            ]}))
+            opener = Mock()
+            opener.open.return_value = io.BytesIO(json.dumps({"success": True, "data": [
+                {"indexCode": "000300", "tradeDate": "20261211", "close": 4000},
+                {"indexCode": "H00300", "tradeDate": "20261211", "close": None},
+            ]}).encode())
+            with patch.object(paper_nav, "BENCH_CACHE", cache), patch.object(
+                paper_nav.tencent, "build_opener", return_value=opener
+            ):
+                self.assertEqual(paper_nav.benchmark_levels("H00300", {BASE}), {BASE: Decimal("6320.12")})
+                opener.open.assert_not_called()
+                with self.assertRaisesRegex(ValueError, f"H00300 缺少 {FRI}"):
+                    paper_nav.benchmark_levels("H00300", {BASE, FRI})
+            self.assertTrue(opener.open.call_args.args[0].full_url.endswith(
+                "indexCode=H00300&startDate=20261211&endDate=20261211"))
 
     def test_tencent_sh_etf_raw_and_adjusted_routes(self):
         for key, adjusted, close in [("day", False, 1.566), ("qfqday", True, 1.45)]:

@@ -26,6 +26,7 @@ NAV_FLOAT_FIELDS = (
     "bench_nav",
     "excess",
 )
+OPTIONAL_NAV_FLOAT_FIELDS = ("h00300", "bench300_nav", "excess300")
 
 
 def _money_float(value: Decimal) -> float:
@@ -67,6 +68,9 @@ def load_nav(path: Path) -> list[dict]:
             parsed = {"date": str(row["date"]).strip()}
             for key in NAV_FLOAT_FIELDS:
                 parsed[key] = float(row[key])
+            for key in OPTIONAL_NAV_FLOAT_FIELDS:
+                value = row.get(key)
+                parsed[key] = float(value) if value and value.strip() else None
             rows.append(parsed)
     rows.sort(key=lambda r: r["date"])
     return rows

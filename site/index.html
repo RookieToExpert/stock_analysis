@@ -20,6 +20,7 @@
       --down: #3DBE7A;
       --series-paper: #6F8FF5;
       --series-bench: #C2924A;
+      --series-bench300: #8A8F98;
     }
 
     *,
@@ -372,6 +373,15 @@
 
     .legend-swatch-bench {
       background: var(--series-bench);
+    }
+
+    .legend-swatch-bench300 {
+      background: var(--series-bench300);
+    }
+
+    .metric[hidden],
+    .legend-item[hidden] {
+      display: none;
     }
 
     .error-banner {
@@ -1011,9 +1021,13 @@
               <span class="metric-label">建仓以来</span>
               <span id="metric-since" class="num muted">--</span>
             </span>
-            <span class="metric">
-              <span class="metric-label">同期基准</span>
+            <span class="metric" title="同期基准收益">
+              <span class="metric-label">中证红利</span>
               <span id="metric-bench" class="num muted">--</span>
+            </span>
+            <span id="summary-bench300" class="metric" title="同期基准收益" hidden>
+              <span class="metric-label">沪深300</span>
+              <span id="metric-bench300" class="num muted">--</span>
             </span>
           </div>
           <div id="hero-inspect-metrics" class="metrics" hidden></div>
@@ -1024,8 +1038,12 @@
               <span id="metric-mdd-paper" class="num metric-primary">--</span>
             </span>
             <span id="mdd-bench" class="metric mdd-item" data-series="bench" tabindex="0">
-              <span class="metric-label">基准</span>
+              <span class="metric-label">中证红利</span>
               <span id="metric-mdd-bench" class="num metric-primary">--</span>
+            </span>
+            <span id="mdd-bench300" class="metric mdd-item" data-series="bench300" tabindex="0" hidden>
+              <span class="metric-label">沪深300</span>
+              <span id="metric-mdd-bench300" class="num metric-primary">--</span>
             </span>
           </div>
         </div>
@@ -1046,7 +1064,11 @@
             </span>
             <span class="legend-item">
               <span class="legend-swatch legend-swatch-bench"></span>
-              <span id="legend-bench-name">基准</span>
+              <span id="legend-bench-name">中证红利</span>
+            </span>
+            <span id="legend-bench300" class="legend-item" hidden>
+              <span class="legend-swatch legend-swatch-bench300"></span>
+              <span id="legend-bench300-name">沪深300</span>
             </span>
           </div>
         </div>
@@ -1143,6 +1165,8 @@
 
       var SERIES_PAPER_COLOR = '#6F8FF5';
       var SERIES_BENCH_COLOR = '#C2924A';
+      var SERIES_BENCH300_COLOR = '#8A8F98';
+      var BENCH300_ETF = '510300';
       var COLOR_TEXT = '#F2F2F0';
       var COLOR_MUTED = '#8B8F96';
       var COLOR_LINE = '#1C1E22';
@@ -1167,6 +1191,11 @@
         if (!s) return '';
         var prefix = (s.charAt(0) === '6' || s.charAt(0) === '5') ? 'sh' : 'sz';
         return prefix + s;
+      }
+
+      function benchmarkLabel(mode, use300) {
+        if (mode === 'today') return use300 ? '沪深300 ETF' : '中证红利 ETF';
+        return use300 ? '沪深300' : '中证红利';
       }
 
       function parseQuote(raw) {
@@ -1454,11 +1483,12 @@
 
       function pinnedValues(view, point, ctx) {
         if (!point || (view !== 'today' && !isDailyMode(view))) {
-          return { paperValue: null, benchValue: null, diff: null };
+          return { paperValue: null, benchValue: null, diff: null, bench300Value: null, diff300: null };
         }
         var c = ctx || {};
         var paperValue = null;
         var benchValue = null;
+        var bench300Value = null;
 
         if (isDailyMode(view)) {
           var baseTotal = null;
@@ -1500,6 +1530,9 @@
           if (baseTotal !== null && benchNav !== null) {
             benchValue = baseTotal * benchNav;
           }
+          if (baseTotal !== null && Number.isFinite(point.bench300Pct)) {
+            bench300Value = baseTotal * (1 + point.bench300Pct);
+          }
         } else {
           var prevTotal = null;
           if (c.prevTotal != null && Number.isFinite(Number(c.prevTotal)) && Number(c.prevTotal) > 0) {
@@ -1528,13 +1561,18 @@
           if (prevTotal !== null && etfPct !== null) {
             benchValue = prevTotal * (1 + etfPct);
           }
+          if (prevTotal !== null && Number.isFinite(point.bench300Pct)) {
+            bench300Value = prevTotal * (1 + point.bench300Pct);
+          }
         }
 
         var diff = (paperValue !== null && benchValue !== null) ? (paperValue - benchValue) : null;
         return {
           paperValue: paperValue,
           benchValue: benchValue,
-          diff: diff
+          diff: diff,
+          bench300Value: bench300Value,
+          diff300: paperValue !== null && bench300Value !== null ? paperValue - bench300Value : null
         };
       }
 
@@ -1545,10 +1583,19 @@
         var paperStr = v.paperValue !== null ? (formatMoney(v.paperValue) + ' 元') : '暂无数据';
         var benchStr = v.benchValue !== null ? (formatMoney(v.benchValue) + ' 元') : '暂无数据';
         var diffStr = v.diff !== null ? (formatSignedMoney(v.diff) + ' 元') : '暂无数据';
+        var bench300Text = Number.isFinite(v.bench300Value)
+          ? '，同样的钱买' + benchmarkLabel(view, true) + ' ' + formatMoney(v.bench300Value) + ' 元' +
+            (Number.isFinite(v.diff300) ? '，差 ' + formatSignedMoney(v.diff300) + ' 元' : '')
+          : '';
         return prefix + '，已固定在 ' + (point.label || '') +
           '：模拟盘总资产 ' + paperStr +
-          '，同样的钱买基准 ' + benchStr +
-          '，差 ' + diffStr;
+          '，同样的钱买' + benchmarkLabel(view, false) + ' ' + benchStr +
+          '，差 ' + diffStr + bench300Text;
+      }
+
+      function rangeReturn(start, end, isSame) {
+        if (!Number.isFinite(start) || !Number.isFinite(end) || 1 + start <= 0) return null;
+        return isSame ? 0 : (1 + end) / (1 + start) - 1;
       }
 
       function computeRangeReturn(startPt, endPt) {
@@ -1558,34 +1605,28 @@
             singlePoint: false,
             paperReturn: null,
             benchReturn: null,
-            diffReturn: null
+            diffReturn: null,
+            bench300Return: null,
+            diff300Return: null
           };
         }
         var isSame = startPt === endPt;
-        var p0 = startPt.paperPct;
-        var p1 = endPt.paperPct;
-        var paperReturn = null;
-        if (Number.isFinite(p0) && Number.isFinite(p1) && (1 + p0) > 0) {
-          paperReturn = isSame ? 0 : ((1 + p1) / (1 + p0) - 1);
-        }
-
-        var b0 = startPt.benchPct;
-        var b1 = endPt.benchPct;
-        var benchReturn = null;
-        if (Number.isFinite(b0) && Number.isFinite(b1) && (1 + b0) > 0) {
-          benchReturn = isSame ? 0 : ((1 + b1) / (1 + b0) - 1);
-        }
+        var paperReturn = rangeReturn(startPt.paperPct, endPt.paperPct, isSame);
+        var benchReturn = rangeReturn(startPt.benchPct, endPt.benchPct, isSame);
+        var bench300Return = rangeReturn(startPt.bench300Pct, endPt.bench300Pct, isSame);
 
         var diffReturn = (paperReturn !== null && benchReturn !== null)
           ? (paperReturn - benchReturn)
           : null;
 
         return {
-          valid: paperReturn !== null || benchReturn !== null,
+          valid: paperReturn !== null || benchReturn !== null || bench300Return !== null,
           singlePoint: isSame,
           paperReturn: paperReturn,
           benchReturn: benchReturn,
-          diffReturn: diffReturn
+          diffReturn: diffReturn,
+          bench300Return: bench300Return,
+          diff300Return: paperReturn !== null && bench300Return !== null ? paperReturn - bench300Return : null
         };
       }
 
@@ -1600,7 +1641,9 @@
             endPoint: null,
             paperReturn: null,
             benchReturn: null,
-            diffReturn: null
+            diffReturn: null,
+            bench300Return: null,
+            diff300Return: null
           };
         }
         var len = points.length;
@@ -1620,7 +1663,9 @@
           endPoint: endPt,
           paperReturn: res.paperReturn,
           benchReturn: res.benchReturn,
-          diffReturn: res.diffReturn
+          diffReturn: res.diffReturn,
+          bench300Return: res.bench300Return,
+          diff300Return: res.diff300Return
         };
       }
 
@@ -1814,6 +1859,7 @@
         return {
           items: items,
           etfItem: etfItem,
+          bench300Quote: quotes[BENCH300_ETF] || null,
           cash: cash,
           totalAsset: totalAsset,
           prevTotalAsset: prevTotalAsset,
@@ -1883,23 +1929,36 @@
         };
       }
 
-      function computeBenchmarkSummary(paper, portfolio, now) {
+      function benchmarkNav(value) {
+        var nav = Number(value);
+        return Number.isFinite(nav) && nav > 0 ? nav : null;
+      }
+
+      function estimateBenchmarkNav(nav, portfolio, use300) {
+        if (nav === null || !portfolio) return null;
+        var redEtf = portfolio.etfItem;
+        var etf300 = portfolio.bench300Quote;
+        var pct = use300 ? etf300 && etf300.changePct : redEtf && redEtf.hasQuote && redEtf.dayPct;
+        return Number.isFinite(pct) ? nav * (1 + pct) : null;
+      }
+
+      function computeBenchmarkSummary(paper, portfolio, now, use300) {
         var navRows = getNavRows(paper);
         if (navRows.length === 0) {
           return { pct: null, isEstimated: false };
         }
         var lastNav = navRows[navRows.length - 1];
-        var lastBench = Number(lastNav.bench_nav);
-        if (!Number.isFinite(lastBench)) {
+        var lastBench = benchmarkNav(use300 ? lastNav.bench300_nav : lastNav.bench_nav);
+        if (lastBench === null) {
           return { pct: null, isEstimated: false };
         }
         var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var todayStr = formatShanghaiDate(refDate);
-        if (isTradingTime(refDate) && portfolio && portfolio.etfItem &&
-          portfolio.etfItem.hasQuote && Number.isFinite(portfolio.etfItem.dayPct) &&
-          lastNav.date < todayStr) {
+        var estimatedNav = isTradingTime(refDate) && lastNav.date < todayStr
+          ? estimateBenchmarkNav(lastBench, portfolio, use300) : null;
+        if (estimatedNav !== null) {
           return {
-            pct: lastBench * (1 + portfolio.etfItem.dayPct) - 1,
+            pct: estimatedNav - 1,
             isEstimated: true
           };
         }
@@ -1921,6 +1980,9 @@
         var etf = paper.etf || null;
         if (etf) {
           assets.push(etf);
+        }
+        if (!assets.some(function (asset) { return asset.code === BENCH300_ETF; })) {
+          assets.push({ code: BENCH300_ETF, shares: 0 });
         }
 
         var timeSet = Object.create(null);
@@ -1970,6 +2032,8 @@
         var etfCode = etf ? etf.code : null;
         var hasEtfMin = Boolean(etfCode && Array.isArray(minutes[etfCode]) && minutes[etfCode].length > 0);
         var etfPrev = etfCode ? prevCloseMap[etfCode] : 0;
+        var etf300Prev = prevCloseMap[BENCH300_ETF];
+        var hasEtf300Min = etf300Prev > 0 && Object.keys(priceMaps[BENCH300_ETF]).length > 0;
 
         var series = [];
         for (var t = 0; t < times.length; t++) {
@@ -1995,6 +2059,7 @@
             totalAsset: totalVal,
             paperPct: paperPct,
             benchPct: benchPct,
+            bench300Pct: hasEtf300Min ? lastPriceMap[BENCH300_ETF] / etf300Prev - 1 : null,
             diffPct: diffPct,
             isEstimated: false
           });
@@ -2028,6 +2093,7 @@
           var paperPct = paperNav - 1;
           var benchNav = Number(r.bench_nav);
           var benchPct = benchNav - 1;
+          var bench300Nav = benchmarkNav(r.bench300_nav);
           var rowTotal = Number.isFinite(Number(r.total))
             ? Number(r.total)
             : (Number.isFinite(paperPct) ? baseTotal * (1 + paperPct) : null);
@@ -2039,6 +2105,8 @@
             paperPct: Number.isFinite(paperPct) ? paperPct : null,
             benchNav: Number.isFinite(benchNav) ? benchNav : null,
             benchPct: Number.isFinite(benchPct) ? benchPct : null,
+            bench300Nav: bench300Nav,
+            bench300Pct: bench300Nav === null ? null : bench300Nav - 1,
             diffPct: (Number.isFinite(paperPct) && Number.isFinite(benchPct)) ? (paperPct - benchPct) : null,
             isEstimated: false
           });
@@ -2052,10 +2120,8 @@
           baseTotal > 0 && lastNav.date < todayStr) {
           var estPaperNav = portfolio.totalAsset / baseTotal;
           var estPaperPct = estPaperNav - 1;
-          var estBenchNav = (portfolio.etfItem && portfolio.etfItem.hasQuote &&
-            Number.isFinite(portfolio.etfItem.dayPct) && Number.isFinite(Number(lastNav.bench_nav)))
-            ? (Number(lastNav.bench_nav) * (1 + portfolio.etfItem.dayPct))
-            : null;
+          var estBenchNav = estimateBenchmarkNav(benchmarkNav(lastNav.bench_nav), portfolio, false);
+          var estBench300Nav = estimateBenchmarkNav(benchmarkNav(lastNav.bench300_nav), portfolio, true);
           var estBenchPct = estBenchNav !== null ? (estBenchNav - 1) : null;
           points.push({
             date: todayStr,
@@ -2065,6 +2131,8 @@
             paperPct: estPaperPct,
             benchNav: estBenchNav,
             benchPct: estBenchPct,
+            bench300Nav: estBench300Nav,
+            bench300Pct: estBench300Nav === null ? null : estBench300Nav - 1,
             diffPct: estBenchPct !== null ? (estPaperPct - estBenchPct) : null,
             isEstimated: true
           });
@@ -2145,6 +2213,7 @@
         var baseBenchNav = (Number.isFinite(startPt.benchNav) && startPt.benchNav > 0)
           ? startPt.benchNav
           : ((Number.isFinite(startPt.benchPct) && (1 + startPt.benchPct) > 0) ? (1 + startPt.benchPct) : null);
+        var baseBench300Nav = startPt.bench300Nav;
         var rangeBaseTotal = (Number.isFinite(startPt.totalAsset) && startPt.totalAsset > 0)
           ? startPt.totalAsset
           : full.baseTotal;
@@ -2162,6 +2231,8 @@
             : null;
           var benchPct = relBenchNav !== null ? (relBenchNav - 1) : null;
           if (benchPct !== null && Math.abs(benchPct) < 1e-12) benchPct = 0;
+          var relBench300Nav = pt.bench300Nav !== null && baseBench300Nav !== null
+            ? pt.bench300Nav / baseBench300Nav : null;
           var diffPct = (paperPct !== null && benchPct !== null) ? (paperPct - benchPct) : null;
           if (diffPct !== null && Math.abs(diffPct) < 1e-12) diffPct = 0;
           rebased.push({
@@ -2172,6 +2243,8 @@
             paperPct: paperPct,
             benchNav: relBenchNav,
             benchPct: benchPct,
+            bench300Nav: relBench300Nav,
+            bench300Pct: relBench300Nav === null ? null : relBench300Nav - 1,
             diffPct: diffPct,
             isEstimated: Boolean(pt.isEstimated)
           });
@@ -2196,6 +2269,7 @@
         var points = series.points || [];
         var paperVals = [];
         var benchVals = [];
+        var bench300Vals = [];
         var hasPaper = false;
         var hasBench = false;
         for (var i = 0; i < points.length; i++) {
@@ -2205,6 +2279,7 @@
           if (Number.isFinite(bNav) && bNav > 0) hasBench = true;
           paperVals.push(pNav);
           benchVals.push(bNav);
+          bench300Vals.push(points[i].bench300Nav);
         }
         var lastPt = points.length > 0 ? points[points.length - 1] : null;
         var paperEstimated = Boolean(lastPt && lastPt.isEstimated && Number.isFinite(lastPt.nav) && lastPt.nav > 0);
@@ -2212,10 +2287,13 @@
         return {
           paper: maxDrawdown(paperVals),
           bench: maxDrawdown(benchVals),
+          bench300: maxDrawdown(bench300Vals),
           hasPaper: hasPaper,
           hasBench: hasBench,
+          hasBench300: bench300Vals.some(Number.isFinite),
           paperEstimated: paperEstimated,
           benchEstimated: benchEstimated,
+          bench300Estimated: Boolean(lastPt && lastPt.isEstimated && Number.isFinite(lastPt.bench300Nav)),
           pointCount: points.length
         };
       }
@@ -2372,10 +2450,11 @@
 
       function buildChartDataTableHtml(mode, points) {
         var col1 = mode === 'today' ? '时间' : '日期';
-        var benchCol = mode === 'today' ? '红利 ETF' : '基准';
+        var benchCol = benchmarkLabel(mode, false);
         if (!points || points.length === 0) {
           return '<p style="margin: 12px 0; color: var(--muted-text);">暂无数据</p>';
         }
+        var hasBench300 = points.some(function (point) { return Number.isFinite(point.bench300Pct); });
         var rowsHtml = [];
         for (var i = 0; i < points.length; i++) {
           var pt = points[i];
@@ -2385,6 +2464,7 @@
               '<td>' + escapeHtml(pt.label) + '</td>' +
               '<td class="col-num">' + formatSignedPct(pt.paperPct) + '</td>' +
               '<td class="col-num">' + (pt.benchPct !== null ? formatSignedPct(pt.benchPct) : '--') + '</td>' +
+              (hasBench300 ? '<td class="col-num">' + (Number.isFinite(pt.bench300Pct) ? formatSignedPct(pt.bench300Pct) : '--') + '</td>' : '') +
               '<td class="col-num ' + diffCls + '">' + (pt.diffPct !== null ? formatSignedPct(pt.diffPct) : '--') + '</td>' +
             '</tr>'
           );
@@ -2394,18 +2474,24 @@
             '<th scope="col">' + col1 + '</th>' +
             '<th scope="col" class="col-num">模拟盘</th>' +
             '<th scope="col" class="col-num">' + benchCol + '</th>' +
+            (hasBench300 ? '<th scope="col" class="col-num">' + benchmarkLabel(mode, true) + '</th>' : '') +
             '<th scope="col" class="col-num">差值</th>' +
           '</tr></thead>' +
           '<tbody>' + rowsHtml.join('') + '</tbody>' +
         '</table>';
       }
 
-      function buildPathD(arr, yKey) {
+      function buildPathD(arr, yKey, breakOnMissing) {
         var cmds = [];
+        var next = 'M';
         for (var i = 0; i < arr.length; i++) {
           var yv = arr[i][yKey];
-          if (!Number.isFinite(yv)) continue;
-          cmds.push((cmds.length === 0 ? 'M' : 'L') + arr[i].x.toFixed(1) + ' ' + yv.toFixed(1));
+          if (!Number.isFinite(yv)) {
+            if (breakOnMissing) next = 'M';
+            continue;
+          }
+          cmds.push(next + arr[i].x.toFixed(1) + ' ' + yv.toFixed(1));
+          next = 'L';
         }
         return cmds.join(' ');
       }
@@ -2442,7 +2528,8 @@
         var plotHeight = Math.max(80, height - padTop - padBottom);
         var plotBottom = plotTop + plotHeight;
 
-        var benchLabel = mode === 'today' ? '红利 ETF' : '中证红利全收益';
+        var benchLabel = benchmarkLabel(mode, false);
+        var bench300Label = benchmarkLabel(mode, true);
 
         var quotesForIntraday = null;
         if (portfolio && portfolio._quotesMap) {
@@ -2455,6 +2542,7 @@
               quotesForIntraday[qItem.code] = { prevClose: qItem.prevClose, price: qItem.price };
             }
           }
+          if (portfolio.bench300Quote) quotesForIntraday[BENCH300_ETF] = portfolio.bench300Quote;
         }
 
         var isDaily = isDailyMode(mode);
@@ -2472,6 +2560,7 @@
         for (var i = 0; i < points.length; i++) {
           if (Number.isFinite(points[i].paperPct)) vals.push(points[i].paperPct);
           if (Number.isFinite(points[i].benchPct)) vals.push(points[i].benchPct);
+          if (Number.isFinite(points[i].bench300Pct)) vals.push(points[i].bench300Pct);
         }
         if (Array.isArray(extraVals)) {
           for (var ev = 0; ev < extraVals.length; ev++) {
@@ -2511,9 +2600,12 @@
               ? pt.benchNav
               : (Number.isFinite(pt.benchPct) ? (1 + pt.benchPct) : null),
             benchPct: pt.benchPct,
+            bench300Nav: pt.bench300Nav,
+            bench300Pct: pt.bench300Pct,
             diffPct: pt.diffPct,
             yPaper: Number.isFinite(pt.paperPct) ? yOf(pt.paperPct) : null,
             yBench: Number.isFinite(pt.benchPct) ? yOf(pt.benchPct) : null,
+            yBench300: Number.isFinite(pt.bench300Pct) ? yOf(pt.bench300Pct) : null,
             isEstimated: Boolean(pt.isEstimated)
           });
         }
@@ -2612,6 +2704,7 @@
         }
 
         var benchSolidD = solidPoints.length >= 2 ? buildPathD(solidPoints, 'yBench') : '';
+        var bench300SolidD = buildPathD(solidPoints, 'yBench300', true);
         var paperSolidD = solidPoints.length >= 2 ? buildPathD(solidPoints, 'yPaper') : '';
         var paperAreaD = plotted.length >= 2 ? buildAreaPathD(plotted, 'yPaper', plotBottom) : '';
 
@@ -2626,6 +2719,13 @@
           seriesSvg.push(
             '<path class="chart-line chart-line-bench" d="' + benchSolidD +
             '" fill="none" stroke="' + SERIES_BENCH_COLOR +
+            '" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />'
+          );
+        }
+        if (bench300SolidD.includes('L')) {
+          seriesSvg.push(
+            '<path class="chart-line chart-line-bench300" d="' + bench300SolidD +
+            '" fill="none" stroke="' + SERIES_BENCH300_COLOR +
             '" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />'
           );
         }
@@ -2645,6 +2745,13 @@
               '<line x1="' + prevReal.x.toFixed(1) + '" y1="' + prevReal.yBench.toFixed(1) +
               '" x2="' + estPoint.x.toFixed(1) + '" y2="' + estPoint.yBench.toFixed(1) +
               '" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="1.8" stroke-dasharray="4 4" />'
+            );
+          }
+          if (Number.isFinite(prevReal.yBench300) && Number.isFinite(estPoint.yBench300)) {
+            seriesSvg.push(
+              '<line x1="' + prevReal.x.toFixed(1) + '" y1="' + prevReal.yBench300.toFixed(1) +
+              '" x2="' + estPoint.x.toFixed(1) + '" y2="' + estPoint.yBench300.toFixed(1) +
+              '" stroke="' + SERIES_BENCH300_COLOR + '" stroke-width="1.8" stroke-dasharray="4 4" />'
             );
           }
           if (Number.isFinite(prevReal.yPaper) && Number.isFinite(estPoint.yPaper)) {
@@ -2683,7 +2790,25 @@
             }
           }
         }
+        // Show isolated reference points when adjacent dates have no H00300 data.
+        solidPoints.forEach(function (point, index) {
+          if (!Number.isFinite(point.yBench300)) return;
+          var prev = solidPoints[index - 1];
+          var next = solidPoints[index + 1];
+          if (!isSparseDaily && ((prev && Number.isFinite(prev.yBench300)) ||
+            (next && Number.isFinite(next.yBench300)))) return;
+          seriesSvg.push(
+            '<circle cx="' + point.x.toFixed(1) + '" cy="' + point.yBench300.toFixed(1) +
+            '" r="8.5" fill="none" stroke="' + SERIES_BENCH300_COLOR + '" stroke-width="1.8" />'
+          );
+        });
         if (estPoint) {
+          if (Number.isFinite(estPoint.yBench300)) {
+            seriesSvg.push(
+              '<circle cx="' + estPoint.x.toFixed(1) + '" cy="' + estPoint.yBench300.toFixed(1) +
+              '" r="6.5" fill="none" stroke="' + SERIES_BENCH300_COLOR + '" stroke-width="1.8" />'
+            );
+          }
           if (Number.isFinite(estPoint.yBench)) {
             seriesSvg.push(
               '<circle cx="' + estPoint.x.toFixed(1) + '" cy="' + estPoint.yBench.toFixed(1) +
@@ -2701,10 +2826,12 @@
         // Latest points for aria-label & live pulse
         var lastPaperPt = null;
         var lastBenchPt = null;
+        var lastBench300Pt = null;
         for (var lp = plotted.length - 1; lp >= 0; lp--) {
           if (!lastPaperPt && Number.isFinite(plotted[lp].paperPct)) lastPaperPt = plotted[lp];
           if (!lastBenchPt && Number.isFinite(plotted[lp].benchPct)) lastBenchPt = plotted[lp];
-          if (lastPaperPt && lastBenchPt) break;
+          if (!lastBench300Pt && Number.isFinite(plotted[lp].bench300Pct)) lastBench300Pt = plotted[lp];
+          if (lastPaperPt && lastBenchPt && lastBench300Pt) break;
         }
 
         // Live 6px pulse dot + 2.4s breathing halo during trading hours
@@ -2767,6 +2894,8 @@
             '" stroke="' + COLOR_TEXT + '" stroke-opacity="0.4" stroke-width="1" />' +
             '<circle class="chart-pin-dot-bench" cx="0" cy="0" r="4" fill="' + SERIES_BENCH_COLOR +
             '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            (lastBench300Pt ? '<circle class="chart-pin-dot-bench300" cx="0" cy="0" r="6" fill="none" stroke="' +
+              SERIES_BENCH300_COLOR + '" stroke-width="2" visibility="hidden" />' : '') +
             '<circle class="chart-pin-dot-paper" cx="0" cy="0" r="4" fill="' + SERIES_PAPER_COLOR +
             '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
           '</g>';
@@ -2774,7 +2903,8 @@
         var seriesMarkup = seriesSvg.join('');
         var ariaLabel = getChartModeTitle(mode) + '：' +
           '模拟盘 ' + (lastPaperPt ? formatSignedPct(lastPaperPt.paperPct) : '暂无数据') + '，' +
-          benchLabel + ' ' + (lastBenchPt ? formatSignedPct(lastBenchPt.benchPct) : '暂无数据');
+          benchLabel + ' ' + (lastBenchPt ? formatSignedPct(lastBenchPt.benchPct) : '暂无数据') +
+          (lastBench300Pt ? '，' + bench300Label + ' ' + formatSignedPct(lastBench300Pt.bench300Pct) : '');
 
         var svgHtml =
           '<svg class="chart-svg" role="img" tabindex="0" aria-label="' + escapeHtml(ariaLabel) +
@@ -2808,6 +2938,8 @@
         return {
           mode: mode,
           benchLabel: benchLabel,
+          bench300Label: bench300Label,
+          hasBench300: Boolean(lastBench300Pt),
           notice: notice,
           ariaLabel: ariaLabel,
           svgHtml: svgHtml,
@@ -2849,6 +2981,7 @@
         for (var i = 0; i < paperPts.length; i++) {
           if (Number.isFinite(paperPts[i].paperPct)) vals.push(paperPts[i].paperPct);
           if (Number.isFinite(paperPts[i].benchPct)) vals.push(paperPts[i].benchPct);
+          if (Number.isFinite(paperPts[i].bench300Pct)) vals.push(paperPts[i].bench300Pct);
         }
         for (var s = 0; s < stkPts.length; s++) {
           if (Number.isFinite(stkPts[s].pct)) vals.push(stkPts[s].pct);
@@ -2882,6 +3015,7 @@
 
         var paperCoords = [];
         var benchCoords = [];
+        var bench300Coords = [];
         for (var j = 0; j < paperPts.length; j++) {
           var px = xOf(paperPts[j].time);
           if (Number.isFinite(paperPts[j].paperPct)) {
@@ -2889,6 +3023,9 @@
           }
           if (Number.isFinite(paperPts[j].benchPct)) {
             benchCoords.push(px.toFixed(1) + ',' + yOf(paperPts[j].benchPct).toFixed(1));
+          }
+          if (Number.isFinite(paperPts[j].bench300Pct)) {
+            bench300Coords.push(px.toFixed(1) + ',' + yOf(paperPts[j].bench300Pct).toFixed(1));
           }
         }
 
@@ -2917,6 +3054,9 @@
           '" stroke="' + COLOR_ZERO_LINE + '" stroke-width="1" />' +
           (benchCoords.length >= 2
             ? '<polyline fill="none" stroke="' + SERIES_BENCH_COLOR + '" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" points="' + benchCoords.join(' ') + '" />'
+            : '') +
+          (bench300Coords.length >= 2
+            ? '<polyline fill="none" stroke="' + SERIES_BENCH300_COLOR + '" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" points="' + bench300Coords.join(' ') + '" />'
             : '') +
           (paperCoords.length >= 2
             ? '<polyline fill="none" stroke="' + SERIES_PAPER_COLOR + '" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" points="' + paperCoords.join(' ') + '" />'
@@ -2996,7 +3136,8 @@
         var a = prevPaper.nav;
         var b = nextPaper.nav;
         if (a.length !== b.length) return true;
-        var fields = ['date', 'stock_value', 'etf_value', 'cash', 'total', 'nav', 'h00922', 'bench_nav', 'excess'];
+        var fields = ['date', 'stock_value', 'etf_value', 'cash', 'total', 'nav', 'h00922', 'bench_nav', 'excess',
+          'h00300', 'bench300_nav', 'excess300'];
         for (var i = 0; i < a.length; i++) {
           for (var f = 0; f < fields.length; f++) {
             var k = fields[f];
@@ -3200,7 +3341,9 @@
       }
 
       root.PaperLib = {
+        BENCH300_ETF: BENCH300_ETF,
         CHART_MODES: CHART_MODES,
+        benchmarkLabel: benchmarkLabel,
         isDailyMode: isDailyMode,
         getChartModeTitle: getChartModeTitle,
         toTencentCode: toTencentCode,
@@ -3333,13 +3476,19 @@
         heroDrawdown: document.getElementById('hero-drawdown'),
         mddPaper: document.getElementById('mdd-paper'),
         mddBench: document.getElementById('mdd-bench'),
+        mddBench300: document.getElementById('mdd-bench300'),
         metricMddPaper: document.getElementById('metric-mdd-paper'),
         metricMddBench: document.getElementById('metric-mdd-bench'),
+        metricMddBench300: document.getElementById('metric-mdd-bench300'),
         metricDay: document.getElementById('metric-day'),
         metricSince: document.getElementById('metric-since'),
         metricBench: document.getElementById('metric-bench'),
+        summaryBench300: document.getElementById('summary-bench300'),
+        metricBench300: document.getElementById('metric-bench300'),
         chartTabs: document.querySelectorAll('.chart-tab'),
         legendBenchName: document.getElementById('legend-bench-name'),
+        legendBench300: document.getElementById('legend-bench300'),
+        legendBench300Name: document.getElementById('legend-bench300-name'),
         chartNotice: document.getElementById('chart-notice'),
         chartStage: document.getElementById('chart-stage'),
         chartSvgHost: document.getElementById('chart-svg-host'),
@@ -3370,6 +3519,9 @@
         }
         if (PAPER.etf && PAPER.etf.code) {
           list.push({ code: PAPER.etf.code, secid: Lib.toTencentCode(PAPER.etf.code) });
+        }
+        if (!list.some(function (sym) { return sym.code === Lib.BENCH300_ETF; })) {
+          list.push({ code: Lib.BENCH300_ETF, secid: Lib.toTencentCode(Lib.BENCH300_ETF) });
         }
         return list;
       }
@@ -3701,11 +3853,18 @@
         } else {
           els.metricMddBench.innerHTML = '<span class="muted">--</span>';
         }
+        els.mddBench300.hidden = !summary.hasBench300;
+        if (summary.hasBench300) {
+          els.metricMddBench300.innerHTML =
+            '<span class="metric-primary">' + Lib.formatDrawdownPct(summary.bench300.mdd) + '</span>' +
+            (summary.bench300Estimated ? '<span class="metric-note">估算</span>' : '');
+        }
       }
 
       function renderLiveSummary(portfolio, allowOdometer) {
         var now = state.lastQuoteRefresh || new Date();
         var benchInfo = Lib.computeBenchmarkSummary(PAPER, portfolio, now);
+        var bench300Info = Lib.computeBenchmarkSummary(PAPER, portfolio, now, true);
         renderDrawdownSummary(portfolio);
 
         if (benchInfo.pct !== null) {
@@ -3714,6 +3873,12 @@
             (benchInfo.isEstimated ? '<span class="metric-note">估算</span>' : '');
         } else {
           els.metricBench.innerHTML = '<span class="muted">--</span>';
+        }
+        els.summaryBench300.hidden = bench300Info.pct === null;
+        if (bench300Info.pct !== null) {
+          els.metricBench300.innerHTML =
+            '<span class="' + Lib.trendClass(bench300Info.pct) + '">' + Lib.formatSignedPct(bench300Info.pct) + '</span>' +
+            (bench300Info.isEstimated ? '<span class="metric-note">估算</span>' : '');
         }
 
         if (state.hasLoadedQuotes && portfolio.allFailed) {
@@ -3760,6 +3925,13 @@
         state.prevTotalAsset = portfolio.totalAsset;
       }
 
+      function percentMetric(label, pct, isEstimated) {
+        if (!Number.isFinite(pct)) return '';
+        return '<span class="metric"><span class="metric-label">' + label + '</span><span class="num ' +
+          Lib.trendClass(pct) + '">' + Lib.formatSignedPct(pct) + '</span>' +
+          (isEstimated ? '<span class="metric-note">估算</span>' : '') + '</span>';
+      }
+
       function renderHeroScrub(pt, mode) {
         cancelReturnAnimation();
         state.inspectMode = 'scrub';
@@ -3767,7 +3939,8 @@
         els.heroInspectMetrics.hidden = false;
         els.heroBackLive.hidden = true;
 
-        var benchName = mode === 'today' ? '红利 ETF' : '同期基准';
+        var benchName = Lib.benchmarkLabel(mode, false);
+        var bench300 = percentMetric(Lib.benchmarkLabel(mode, true), pt.bench300Pct, pt.isEstimated);
         var benchStr = pt.benchPct !== null ? Lib.formatSignedPct(pt.benchPct) : '--';
         var benchCls = pt.benchPct !== null ? Lib.trendClass(pt.benchPct) : 'muted';
         var diffStr = pt.diffPct !== null ? Lib.formatSignedPct(pt.diffPct) : '--';
@@ -3782,7 +3955,8 @@
           els.heroInspectMetrics.innerHTML =
             '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
             '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + benchCls + '">' + benchStr + '</span></span>' +
-            '<span class="metric"><span class="metric-label">差值</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>';
+            '<span class="metric"><span class="metric-label">较' + benchName + '</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>' +
+            bench300;
         } else {
           var assetVal = Number.isFinite(pt.totalAsset) ? pt.totalAsset : state.prevTotalAsset;
           state.displayedScrubAsset = Number.isFinite(assetVal) ? assetVal : null;
@@ -3797,11 +3971,12 @@
             '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
             '<span class="metric"><span class="metric-label">模拟盘</span><span class="num ' + paperCls + '">' + paperStr + '</span></span>' +
             '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + benchCls + '">' + benchStr + '</span>' + estNote + '</span>' +
-            '<span class="metric"><span class="metric-label">差值</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>';
+            '<span class="metric"><span class="metric-label">较' + benchName + '</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>' +
+            bench300;
         }
       }
 
-      function renderHeroPin(pt, vals) {
+      function renderHeroPin(pt, vals, mode) {
         cancelReturnAnimation();
         state.inspectMode = 'pinned';
         els.heroMetrics.hidden = true;
@@ -3821,11 +3996,22 @@
         var benchText = Number.isFinite(benchVal) ? (Lib.formatMoney(benchVal) + ' 元') : '--';
         var diffText = Number.isFinite(diffVal) ? (Lib.formatSignedMoney(diffVal) + ' 元') : '--';
         var diffCls = Number.isFinite(diffVal) ? Lib.trendClass(diffVal) : 'muted';
+        var benchName = Lib.benchmarkLabel(mode, false);
+        var bench300Name = Lib.benchmarkLabel(mode, true);
+        var bench300Text = Number.isFinite(vals.bench300Value)
+          ? '<span class="metric"><span class="metric-label">同样的钱买' + bench300Name +
+            '</span><span class="num metric-primary">' + Lib.formatMoney(vals.bench300Value) + ' 元</span></span>'
+          : '';
+        var diff300Text = Number.isFinite(vals.diff300)
+          ? '<span class="metric"><span class="metric-label">较' + bench300Name +
+            '</span><span class="num ' + Lib.trendClass(vals.diff300) + '">' + Lib.formatSignedMoney(vals.diff300) + ' 元</span></span>'
+          : '';
 
         els.heroInspectMetrics.innerHTML =
           '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
-          '<span class="metric"><span class="metric-label">同样的钱买基准</span><span class="num metric-primary">' + benchText + '</span></span>' +
-          '<span class="metric"><span class="metric-label">差</span><span class="num ' + diffCls + '">' + diffText + '</span></span>';
+          '<span class="metric"><span class="metric-label">同样的钱买' + benchName + '</span><span class="num metric-primary">' + benchText + '</span></span>' +
+          '<span class="metric"><span class="metric-label">较' + benchName + '</span><span class="num ' + diffCls + '">' + diffText + '</span></span>' +
+          bench300Text + diff300Text;
       }
 
       function renderHeroRange(metrics, mode) {
@@ -3836,7 +4022,8 @@
         els.heroInspectMetrics.hidden = false;
         els.heroBackLive.hidden = true;
 
-        var benchName = mode === 'today' ? '红利 ETF' : '基准';
+        var benchName = Lib.benchmarkLabel(mode, false);
+        var bench300Name = Lib.benchmarkLabel(mode, true);
         var pStr = metrics.paperReturn !== null ? Lib.formatSignedPct(metrics.paperReturn) : '--';
         var pCls = metrics.paperReturn !== null ? Lib.trendClass(metrics.paperReturn) : 'muted';
         var bStr = metrics.benchReturn !== null ? Lib.formatSignedPct(metrics.benchReturn) : '--';
@@ -3856,7 +4043,9 @@
           '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(spanText) + '</span></span>' +
           '<span class="metric"><span class="metric-label">模拟盘</span><span class="num ' + pCls + '">' + pStr + '</span></span>' +
           '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + bCls + '">' + bStr + '</span></span>' +
-          '<span class="metric"><span class="metric-label">差值</span><span class="num ' + dCls + '">' + dStr + '</span></span>' +
+          '<span class="metric"><span class="metric-label">较' + benchName + '</span><span class="num ' + dCls + '">' + dStr + '</span></span>' +
+          percentMetric(bench300Name, metrics.bench300Return) +
+          percentMetric('较' + bench300Name, metrics.diff300Return) +
           '<button type="button" id="hero-clear-range" class="hero-clear-btn">清除</button>';
 
         var clearBtn = document.getElementById('hero-clear-range');
@@ -4029,16 +4218,22 @@
 
         if (els.mddPaper) els.mddPaper.classList.toggle('is-active', series === 'paper');
         if (els.mddBench) els.mddBench.classList.toggle('is-active', series === 'bench');
+        els.mddBench300.classList.toggle('is-active', series === 'bench300');
 
         if (!series || !svg || !model || !Lib.isDailyMode(model.mode) || !Array.isArray(model.points) || model.points.length < 2) {
           hideDrawdownVisuals(svg);
           return;
         }
 
-        var isPaper = series === 'paper';
+        var styles = {
+          paper: { nav: 'nav', y: 'yPaper', color: '#6F8FF5' },
+          bench: { nav: 'benchNav', y: 'yBench', color: '#C2924A' },
+          bench300: { nav: 'bench300Nav', y: 'yBench300', color: '#8A8F98' }
+        };
+        var style = styles[series];
         var vals = [];
         for (var i = 0; i < model.points.length; i++) {
-          vals.push(isPaper ? model.points[i].nav : model.points[i].benchNav);
+          vals.push(model.points[i][style.nav]);
         }
         var dd = Lib.maxDrawdown(vals);
         if (!(dd.mdd < 0) || dd.peakIndex === null || dd.troughIndex === null ||
@@ -4050,8 +4245,8 @@
 
         var peakPt = model.points[dd.peakIndex];
         var troughPt = model.points[dd.troughIndex];
-        var peakY = isPaper ? peakPt.yPaper : peakPt.yBench;
-        var troughY = isPaper ? troughPt.yPaper : troughPt.yBench;
+        var peakY = peakPt[style.y];
+        var troughY = troughPt[style.y];
         if (!Number.isFinite(peakPt.x) || !Number.isFinite(troughPt.x) ||
           !Number.isFinite(peakY) || !Number.isFinite(troughY)) {
           hideDrawdownVisuals(svg);
@@ -4063,7 +4258,7 @@
         var dotsLayer = svg.querySelector('.chart-mdd-dots-layer');
         var dotPeak = svg.querySelector('.chart-mdd-dot-peak');
         var dotTrough = svg.querySelector('.chart-mdd-dot-trough');
-        var dotColor = isPaper ? '#6F8FF5' : '#C2924A';
+        var dotColor = style.color;
 
         if (bandLayer && bandRect) {
           var x1 = Math.min(peakPt.x, troughPt.x);
@@ -4112,6 +4307,7 @@
         var pinLine = svg.querySelector('.chart-pin-line');
         var dotPaper = svg.querySelector('.chart-pin-dot-paper');
         var dotBench = svg.querySelector('.chart-pin-dot-bench');
+        var dotBench300 = svg.querySelector('.chart-pin-dot-bench300');
 
         if (pinGroup && pinLine) {
           pinGroup.setAttribute('visibility', 'visible');
@@ -4134,6 +4330,14 @@
             dotBench.setAttribute('visibility', 'visible');
           } else {
             dotBench.setAttribute('visibility', 'hidden');
+          }
+        }
+        if (dotBench300) {
+          var hasBench300 = Number.isFinite(pt.yBench300);
+          dotBench300.setAttribute('visibility', hasBench300 ? 'visible' : 'hidden');
+          if (hasBench300) {
+            dotBench300.setAttribute('cx', pt.x.toFixed(1));
+            dotBench300.setAttribute('cy', pt.yBench300.toFixed(1));
           }
         }
         svg.setAttribute('aria-label', Lib.formatPinnedAriaLabel(model.mode, pt, vals));
@@ -4201,7 +4405,7 @@
           applyPinVisualsOnSvg(svg, pt, model, vals);
         }
 
-        renderHeroPin(pt, vals);
+        renderHeroPin(pt, vals, model.mode);
 
         if (announce) {
           els.chartLive.textContent = Lib.formatPinnedAriaLabel(model.mode, pt, vals);
@@ -4310,10 +4514,12 @@
         renderHeroScrub(pt, model.mode);
 
         if (announce) {
-          var benchName = model.mode === 'today' ? '红利 ETF' : '基准';
+          var benchName = Lib.benchmarkLabel(model.mode, false);
+          var bench300Name = Lib.benchmarkLabel(model.mode, true);
           els.chartLive.textContent = pt.label + '，模拟盘 ' + Lib.formatSignedPct(pt.paperPct) +
             '，' + benchName + ' ' + (pt.benchPct !== null ? Lib.formatSignedPct(pt.benchPct) : '无数据') +
-            (pt.diffPct !== null ? '，差值 ' + Lib.formatSignedPct(pt.diffPct) : '');
+            (pt.diffPct !== null ? '，较' + benchName + ' ' + Lib.formatSignedPct(pt.diffPct) : '') +
+            (Number.isFinite(pt.bench300Pct) ? '，' + bench300Name + ' ' + Lib.formatSignedPct(pt.bench300Pct) : '');
         }
       }
 
@@ -4413,14 +4619,17 @@
         renderHeroRange(metrics, model.mode);
 
         if (announce) {
-          var benchName = model.mode === 'today' ? '红利 ETF' : '基准';
+          var benchName = Lib.benchmarkLabel(model.mode, false);
+          var bench300Name = Lib.benchmarkLabel(model.mode, true);
           var spanText = metrics.singlePoint
             ? startPt.label
             : (startPt.label + ' 至 ' + endPt.label);
           els.chartLive.textContent = '区间 ' + spanText +
             '，模拟盘 ' + Lib.formatSignedPct(metrics.paperReturn) +
             '，' + benchName + ' ' + (metrics.benchReturn !== null ? Lib.formatSignedPct(metrics.benchReturn) : '无数据') +
-            (metrics.diffReturn !== null ? '，差值 ' + Lib.formatSignedPct(metrics.diffReturn) : '');
+            (metrics.diffReturn !== null ? '，较' + benchName + ' ' + Lib.formatSignedPct(metrics.diffReturn) : '') +
+            (metrics.bench300Return !== null ? '，' + bench300Name + ' ' + Lib.formatSignedPct(metrics.bench300Return) : '') +
+            (metrics.diff300Return !== null ? '，较' + bench300Name + ' ' + Lib.formatSignedPct(metrics.diff300Return) : '');
         }
       }
 
@@ -4915,6 +5124,8 @@
           state.baseYAxis = model.yAxis;
         }
         els.legendBenchName.textContent = model.benchLabel;
+        els.legendBench300.hidden = !model.hasBench300;
+        els.legendBench300Name.textContent = model.bench300Label;
         els.chartNotice.textContent = model.notice;
         els.chartSvgHost.innerHTML = model.svgHtml;
         els.chartDataWrap.innerHTML = model.tableHtml;
@@ -5207,13 +5418,14 @@
 
       function renderFooter() {
         var inception = PAPER.inception_date || '2026-12-08';
-        var base = 'v0.4 前向运行，' + inception + ' 建仓。只看与中证红利全收益的长期对比，不据此调参。';
+        var base = 'v0.4 前向运行，' + inception + ' 建仓。中证红利全收益为主基准，沪深300全收益作长期参考。';
         var navList = Array.isArray(PAPER.nav) ? PAPER.nav : [];
         var nav = navList.length > 0 ? navList[navList.length - 1] : PAPER.latest_nav;
         if (nav) {
           base += ' 最新净值 ' + Number(nav.nav).toFixed(4) +
-            '，基准净值 ' + Number(nav.bench_nav).toFixed(4) +
+            '，中证红利净值 ' + Number(nav.bench_nav).toFixed(4) +
             '，超额 ' + Lib.formatSignedPct(Number(nav.excess)) +
+            (Number.isFinite(nav.bench300_nav) ? '，沪深300净值 ' + nav.bench300_nav.toFixed(4) : '') +
             '（截至 ' + nav.date + '）。';
         }
         els.footerText.textContent = base;
@@ -5379,6 +5591,7 @@
         }
         bindMddItem(els.mddPaper, 'paper');
         bindMddItem(els.mddBench, 'bench');
+        bindMddItem(els.mddBench300, 'bench300');
 
         els.scrollHoldings.addEventListener('click', function () {
           els.belowFold.scrollIntoView({

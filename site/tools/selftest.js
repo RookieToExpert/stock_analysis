@@ -77,7 +77,7 @@ function assertNoCardBorderRadiusAbove2px(html) {
 
 function testBuildDataPython() {
   // 1. Run build_data.py directly (works when portfolio/paper/events.jsonl does not exist)
-  execFileSync('python3', ['-I', BUILD_PY_PATH], { cwd: ROOT, stdio: 'pipe' });
+  execFileSync('python3', ['-I', BUILD_PY_PATH], { cwd: ROOT, stdio: 'inherit' });
 
   // 2. Test build_payload in a temp directory without events.jsonl and with mock events.jsonl
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-build-test-'));
@@ -118,22 +118,35 @@ function testBuildDataPython() {
       'print(json.dumps(p, ensure_ascii=False))',
     ].join('\n');
 
+    function buildFixturePayload() {
+      const outputFile = path.join(tmpDir, 'payload.json');
+      const fd = fs.openSync(outputFile, 'w');
+      try {
+        execFileSync('python3', ['-I', '-c', pyCode, BUILD_PY_PATH, holdingsFile, navFile, eventsFile],
+          { stdio: ['ignore', fd, 'inherit'] });
+      } finally {
+        fs.closeSync(fd);
+      }
+      return JSON.parse(fs.readFileSync(outputFile, 'utf8'));
+    }
+
     // Case A: events.jsonl absent
-    const outNoEvents = execFileSync(
-      'python3',
-      ['-I', '-c', pyCode, BUILD_PY_PATH, holdingsFile, navFile, eventsFile],
-      { encoding: 'utf8' }
-    );
-    const payloadA = JSON.parse(outNoEvents);
+    const payloadA = buildFixturePayload();
     assert.deepStrictEqual(payloadA.events, [], 'Missing events.jsonl must yield []');
     assert.strictEqual(payloadA.nav.length, 1);
     assert.strictEqual(typeof payloadA.nav[0].nav, 'number');
+    for (const field of ['h00300', 'bench300_nav', 'excess300']) {
+      assert.strictEqual(payloadA.nav[0][field], null, `old NAV CSV must emit null for ${field}`);
+    }
     assert.strictEqual(payloadA.holdings[0].initial_shares, 1200);
     assert.strictEqual(payloadA.holdings[0].dividends_cash, 0);
     assert.strictEqual(payloadA.etf.initial_shares, 10000);
     assert.strictEqual(payloadA.etf.dividends_cash, 0);
 
     // Case B: events.jsonl present (stock cash + bonus shares, plus ETF cash)
+    const [legacyHeader, legacyRow] = fs.readFileSync(navFile, 'utf8').trim().split('\n');
+    fs.writeFileSync(navFile, legacyHeader + ',h00300,bench300_nav,excess300\n' +
+      legacyRow + '\n2026-12-09,40000.00,15000.00,10000.00,65000.00,1.0140,12191.53,1.0100,0.004000,6502.13,1.0200,-0.005882\n');
     fs.writeFileSync(
       eventsFile,
       JSON.stringify({
@@ -159,12 +172,11 @@ function testBuildDataPython() {
       'utf8'
     );
 
-    const outWithEvents = execFileSync(
-      'python3',
-      ['-I', '-c', pyCode, BUILD_PY_PATH, holdingsFile, navFile, eventsFile],
-      { encoding: 'utf8' }
-    );
-    const payloadB = JSON.parse(outWithEvents);
+    const payloadB = buildFixturePayload();
+    assert.strictEqual(payloadB.nav[0].bench300_nav, null);
+    assert.strictEqual(payloadB.latest_nav.h00300, 6502.13);
+    assert.strictEqual(payloadB.latest_nav.bench300_nav, 1.02);
+    assert.strictEqual(payloadB.latest_nav.excess300, -0.005882);
     assert.strictEqual(payloadB.events.length, 2);
     assert.strictEqual(payloadB.events[0].name, '中远海控');
     assert.strictEqual(payloadB.events[1].name, '红利 ETF');
@@ -374,6 +386,30 @@ async function run() {
   approxEqual(intraday.points[1].diffPct, 0.009, 1e-9, 'intraday 0931 diff');
   approxEqual(intraday.points[2].paperPct, 0.022, 1e-9, 'intraday 0932 paper');
   approxEqual(intraday.points[2].benchPct, 0.01, 1e-9, 'intraday 0932 bench');
+
+  const etf300Code = Lib.BENCH300_ETF;
+  assert.strictEqual(etf300Code, '510300');
+  assert.strictEqual(Lib.toTencentCode(etf300Code), 'sh510300');
+  const etf300Quote = Lib.parseQuote(makeQuote('1', '沪深300ETF', etf300Code, '4.080', '4.000', '20261209093200'));
+  assert.strictEqual(etf300Quote.code, etf300Code);
+  approxEqual(etf300Quote.changePct, 0.02, 1e-9, '510300 quote change');
+  const etf300Minutes = Lib.parseMinute({
+    data: { sh510300: { data: { data: ['0930 4.04 200 808', 'bad line', '0932 4.08 300 1224'] } } },
+  }, 'sh510300');
+  assert.deepStrictEqual([...etf300Minutes.map((p) => p.time)], ['0930', '0932']);
+  const with300Quotes = { ...miniQuotes, [etf300Code]: etf300Quote };
+  const with300Minutes = { ...miniMinutes, [etf300Code]: etf300Minutes };
+  const today300 = Lib.buildIntradaySeries(miniPaper, with300Quotes, with300Minutes);
+  assert.deepStrictEqual([...today300.points.map((p) => p.totalAsset)], [...intraday.points.map((p) => p.totalAsset)]);
+  approxEqual(today300.points[1].bench300Pct, 0.01, 1e-9, '510300 minutes carry forward');
+  approxEqual(today300.points[2].bench300Pct, 0.02, 1e-9, '510300 minutes use quote previous close');
+  assert.strictEqual(intraday.points[0].bench300Pct, null);
+  const todayModel300 = Lib.renderChartModel('today', miniPaper, Lib.computePortfolio(miniPaper, with300Quotes),
+    with300Minutes, new Date('2026-12-09T10:30:00+08:00'));
+  assert(todayModel300.hasBench300 && todayModel300.ariaLabel.includes('沪深300 ETF +2.00%'));
+  assert(todayModel300.svgHtml.includes('chart-line-bench300'));
+  const todayPin300 = Lib.pinnedValues('today', today300.points[2], { prevTotal: today300.prevTotal });
+  approxEqual(todayPin300.bench300Value, today300.prevTotal * 1.02, 1e-8, 'today 510300 pin value');
 
   // 9. Dividend-inclusive since-inception return formula
   approxEqual(Lib.computeHoldingSincePct(10.0, 1200, 10.0, 1000, 500), 0.25, 1e-9, 'div+bonus return');
@@ -654,7 +690,9 @@ async function run() {
   approxEqual(pinNoBench.paperValue, 10100, 1e-6, 'no-bench paperValue');
   assert.strictEqual(pinNoBench.benchValue, null);
   assert.strictEqual(pinNoBench.diff, null);
-  assert.deepStrictEqual({ ...Lib.pinnedValues('since', null, {}) }, { paperValue: null, benchValue: null, diff: null });
+  assert.deepStrictEqual({ ...Lib.pinnedValues('since', null, {}) }, {
+    paperValue: null, benchValue: null, diff: null, bench300Value: null, diff300: null,
+  });
 
   // 17c. classifyGesture boundary assertions (mouse 4/5px, touch 8/9px, 299/300ms)
   assert.strictEqual(Lib.classifyGesture({ dx: 4, dy: 0, ms: 120, pointerType: 'mouse' }), 'tap', 'mouse 4px -> tap');
@@ -1049,6 +1087,58 @@ async function run() {
   assert.strictEqual(s1y.points[0].date, '2026-06-01');
   approxEqual(s1y.points[0].paperPct, 0, 1e-9, '1y start paperPct');
   approxEqual(s1y.points[s1y.points.length - 1].paperPct, 1.375 / 0.88 - 1, 1e-9, '1y end paperPct rebased');
+
+  const levels300 = [1.0, 1.10, 0.90, 1.15, 1.20, 1.08, 1.26];
+  const paper300 = {
+    ...multiYearPaper,
+    nav: multiYearPaper.nav.map((row, i) => ({ ...row, bench300_nav: levels300[i] })),
+  };
+  for (const [mode, baseRed, base300] of [
+    ['1w', 1.20, 1.20], ['1m', 1.20, 1.20], ['1y', 1.00, 0.90], ['since', 1.00, 1.00],
+  ]) {
+    const chart = Lib.renderChartModel(mode, paper300, portFull, {}, closedRef);
+    const end = chart.points[chart.points.length - 1];
+    assert.strictEqual(chart.points[0].benchPct, 0, `${mode} red starts at zero`);
+    assert.strictEqual(chart.points[0].bench300Pct, 0, `${mode} CSI 300 starts at zero`);
+    approxEqual(end.benchPct, 1.32 / baseRed - 1, 1e-9, `${mode} red return`);
+    approxEqual(end.bench300Pct, 1.26 / base300 - 1, 1e-9, `${mode} CSI 300 return`);
+    assert(chart.hasBench300 && chart.ariaLabel.indexOf('中证红利') < chart.ariaLabel.indexOf('沪深300'));
+    assert(/class="chart-line chart-line-bench300"[^>]*fill="none" stroke="#8A8F98"/.test(chart.svgHtml));
+    assert(chart.tableHtml.includes('沪深300'));
+  }
+  const dd300 = Lib.computeDrawdownSummary(paper300, portFull, closedRef, '1w');
+  assert.strictEqual(dd300.hasBench300, true);
+  approxEqual(dd300.bench300.mdd, -0.10, 1e-9, '1w CSI 300 drawdown');
+  assert.strictEqual(dd300.bench300.peakIndex, 0);
+  assert.strictEqual(dd300.bench300.troughIndex, 1);
+  const s300 = Lib.buildDailySeries(paper300, portFull, closedRef, '1w');
+  const pin300 = Lib.pinnedValues('1w', s300.points[1], { baseTotal: s300.baseTotal });
+  approxEqual(pin300.bench300Value, 1125000, 1e-6, '1w pinned CSI 300 value uses rebased NAV');
+  approxEqual(pin300.diff300, 75000, 1e-6, '1w pinned CSI 300 difference');
+  assert(Lib.formatPinnedAriaLabel('1w', s300.points[1], pin300).includes('同样的钱买沪深300'));
+  const range300 = Lib.computeRangeMetrics(s300.points, 1, 0);
+  approxEqual(range300.bench300Return, -0.10, 1e-9, '1w CSI 300 range return');
+  approxEqual(range300.diff300Return, 0.06, 1e-9, '1w CSI 300 range difference');
+  assert.strictEqual(Lib.hasPaperNavChanged(multiYearPaper, paper300), true);
+  const tradingRef300 = new Date('2026-12-22T10:30:00+08:00');
+  const tradingPort300 = { ...portFull, bench300Quote: { changePct: -0.03 } };
+  const summary300 = Lib.computeBenchmarkSummary(paper300, tradingPort300, tradingRef300, true);
+  assert.strictEqual(summary300.isEstimated, true);
+  approxEqual(summary300.pct, 1.26 * 0.97 - 1, 1e-9, 'CSI 300 estimate uses 510300');
+  assert.strictEqual(Lib.computeDrawdownSummary(paper300, tradingPort300, tradingRef300, 'since').bench300Estimated, true);
+
+  const oldModel300 = Lib.renderChartModel('1w', multiYearPaper, portFull, {}, closedRef);
+  assert.strictEqual(oldModel300.hasBench300, false);
+  assert(oldModel300.points.every((p) => p.bench300Pct === null));
+  assert(!oldModel300.svgHtml.includes('bench300') && !oldModel300.tableHtml.includes('沪深300'));
+  assert.strictEqual(dd1w.hasBench300, false);
+  assert.strictEqual(Lib.computeBenchmarkSummary(multiYearPaper, tradingPort300, tradingRef300, true).pct, null);
+  assert.strictEqual(Lib.computeRangeMetrics(oldModel300.points, 0, 1).bench300Return, null);
+  const partial300 = { ...paper300, nav: paper300.nav.map((row, i) => i === 5 ? { ...row, bench300_nav: null } : row) };
+  const partialModel300 = Lib.renderChartModel('1w', partial300, portFull, {}, closedRef);
+  assert(partialModel300.hasBench300);
+  assert.strictEqual(partialModel300.points[1].bench300Pct, null);
+  assert(!partialModel300.svgHtml.includes('chart-line-bench300'), 'line must leave a gap at a missing close');
 
   // 22c. Insufficient data (< range) -> draws available from inception, shows "数据自 2026-12-08 起"
   const shortPaper = {
