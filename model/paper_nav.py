@@ -212,7 +212,7 @@ def weekly(row, history):
              f"- 建仓以来收益 {number(row['nav']) - 1:+.2%}",
              f"- 中证红利同期收益 {number(row['bench_nav']) - 1:+.2%}",
              f"- 沪深300同期收益 {number(row['bench300_nav']) - 1:+.2%}",
-             f"- 建仓以来超额 {number(row['excess']):+.2%}", "", "## 本周入账分红", ""]
+             f"- 相对中证红利超额 {number(row['excess']):+.2%}", "", "## 本周入账分红", ""]
     events = [event for event in history if monday <= event["booked_on"] <= row["date"]]
     lines.extend(
         f"- {e['code']} 除权除息日 {e['ex_date']}，入账日 {e['booked_on']}，"
