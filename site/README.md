@@ -2,6 +2,11 @@
 
 纯静态单页，不需要启动本地服务器。在 Mac 上 `git pull` 后直接双击 `site/index.html`（`file://` 协议打开）即可查看 v0.4 模拟盘走势、实时持仓与分红到账记录。
 
+## 线上访问
+
+- 线上地址：<https://rookie-stock.pages.dev>（受 Cloudflare Access 保护）。
+- 推送 `site/**` 到 `main` 后会自动触发部署；每日净值定时任务提交 `site/data.js` 后也会自动更新线上页面。
+
 ## 文件说明
 
 - `site/index.html`：单文件黑底大屏页面（样式、结构、内联 SVG 趋势图与脚本全部内联），通过动态 `<script>` 标签请求腾讯实时行情与分时数据，用完立即移除标签并清理全局变量。
