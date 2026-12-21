@@ -4,14 +4,14 @@ window.PAPER = {
   "as_of": "2026-12-08",
   "inception_date": "2026-12-08",
   "initial_capital": 1000000.0,
-  "cash": 9438.33,
+  "cash": 10784.33,
   "etf": {
     "code": "515080",
     "name": "中证红利ETF",
     "shares": 67300,
     "cost": 1.566,
     "initial_shares": 67300,
-    "dividends_cash": 134.6
+    "dividends_cash": 1480.6
   },
   "holdings": [
     {
@@ -303,6 +303,20 @@ window.PAPER = {
       "h00300": 6020.46,
       "bench300_nav": 0.9955,
       "excess300": 0.017936
+    },
+    {
+      "date": "2026-12-21",
+      "stock_value": 890000.0,
+      "etf_value": 104315.0,
+      "cash": 10784.33,
+      "total": 1005099.33,
+      "nav": 1.0058,
+      "h00922": 12080.23,
+      "bench_nav": 1.0008,
+      "excess": 0.005063,
+      "h00300": 6015.69,
+      "bench300_nav": 0.9947,
+      "excess300": 0.011163
     }
   ],
   "events": [
@@ -315,20 +329,30 @@ window.PAPER = {
       "tax_rate": 0.0,
       "net_cash": 134.6,
       "extra_shares": 0
+    },
+    {
+      "code": "515080",
+      "name": "红利 ETF",
+      "ex_date": "2026-12-21",
+      "booked_on": "2026-12-21",
+      "cash_per_share": 0.02,
+      "tax_rate": 0.0,
+      "net_cash": 1346.0,
+      "extra_shares": 0
     }
   ],
   "latest_nav": {
-    "date": "2026-12-18",
-    "stock_value": 896929.0,
-    "etf_value": 106266.7,
-    "cash": 9438.33,
-    "total": 1012634.03,
-    "nav": 1.0134,
-    "h00922": 12159.99,
-    "bench_nav": 1.0074,
-    "excess": 0.005955,
-    "h00300": 6020.46,
-    "bench300_nav": 0.9955,
-    "excess300": 0.017936
+    "date": "2026-12-21",
+    "stock_value": 890000.0,
+    "etf_value": 104315.0,
+    "cash": 10784.33,
+    "total": 1005099.33,
+    "nav": 1.0058,
+    "h00922": 12080.23,
+    "bench_nav": 1.0008,
+    "excess": 0.005063,
+    "h00300": 6015.69,
+    "bench300_nav": 0.9947,
+    "excess300": 0.011163
   }
 };
