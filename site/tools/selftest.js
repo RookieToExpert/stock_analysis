@@ -13,6 +13,7 @@ const HTML_PATH = path.join(ROOT, 'site', 'index.html');
 const DATA_JS_PATH = path.join(ROOT, 'site', 'data.js');
 const BUILD_PY_PATH = path.join(ROOT, 'site', 'build_data.py');
 const HOLDINGS_PATH = path.join(ROOT, 'portfolio', 'paper', 'holdings.json');
+const EVENTS_PATH = path.join(ROOT, 'portfolio', 'paper', 'events.jsonl');
 
 function loadPaperLib(html) {
   const matches = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
@@ -199,6 +200,19 @@ async function run() {
   const Lib = loadPaperLib(html);
   const PAPER = loadPaperData();
   const holdingsRaw = JSON.parse(fs.readFileSync(HOLDINGS_PATH, 'utf8'));
+  const eventsRaw = fs.existsSync(EVENTS_PATH)
+    ? fs.readFileSync(EVENTS_PATH, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line))
+    : [];
+  const extraSharesByCode = new Map();
+  const dividendsCashCentsByCode = new Map();
+  for (const ev of eventsRaw) {
+    const code = String(ev.code).trim();
+    extraSharesByCode.set(code, (extraSharesByCode.get(code) || 0) + Number(ev.extra_shares || 0));
+    dividendsCashCentsByCode.set(
+      code,
+      (dividendsCashCentsByCode.get(code) || 0) + Math.round(Number(ev.net_cash || 0) * 100)
+    );
+  }
 
   // 1. data.js consistency with holdings.json, nav.csv, events
   assert.strictEqual(PAPER.holdings.length, 18, 'Expected 18 stock holdings');
@@ -207,20 +221,38 @@ async function run() {
   assert.strictEqual(PAPER.initial_capital, 1000000, 'initial_capital should be 1,000,000');
   assert.strictEqual(PAPER.etf.code, holdingsRaw.etf_code);
   assert.strictEqual(PAPER.etf.shares, holdingsRaw.etf_shares);
-  assert.strictEqual(PAPER.etf.initial_shares, holdingsRaw.etf_shares);
-  approxEqual(PAPER.etf.dividends_cash, 0, 1e-6, 'etf dividends_cash');
+  assert.strictEqual(
+    PAPER.etf.initial_shares,
+    holdingsRaw.etf_shares - (extraSharesByCode.get(holdingsRaw.etf_code) || 0)
+  );
+  approxEqual(
+    PAPER.etf.dividends_cash,
+    (dividendsCashCentsByCode.get(holdingsRaw.etf_code) || 0) / 100,
+    1e-6,
+    'etf dividends_cash'
+  );
   approxEqual(PAPER.etf.cost, holdingsRaw.etf_price, 1e-6, 'etf cost');
   for (let i = 0; i < holdingsRaw.holdings.length; i++) {
-    assert.strictEqual(PAPER.holdings[i].code, holdingsRaw.holdings[i].code);
+    const code = holdingsRaw.holdings[i].code;
+    assert.strictEqual(PAPER.holdings[i].code, code);
     assert.strictEqual(PAPER.holdings[i].shares, holdingsRaw.holdings[i].shares);
-    assert.strictEqual(PAPER.holdings[i].initial_shares, holdingsRaw.holdings[i].shares);
-    approxEqual(PAPER.holdings[i].dividends_cash, 0, 1e-6, `dividends_cash[${i}]`);
+    assert.strictEqual(
+      PAPER.holdings[i].initial_shares,
+      holdingsRaw.holdings[i].shares - (extraSharesByCode.get(code) || 0)
+    );
+    approxEqual(
+      PAPER.holdings[i].dividends_cash,
+      (dividendsCashCentsByCode.get(code) || 0) / 100,
+      1e-6,
+      `dividends_cash[${i}]`
+    );
     approxEqual(PAPER.holdings[i].cost, holdingsRaw.holdings[i].cost, 1e-6, `cost[${i}]`);
   }
   assert(Array.isArray(PAPER.nav) && PAPER.nav.length >= 1, 'PAPER.nav should be non-empty array');
   assert.strictEqual(typeof PAPER.nav[0].nav, 'number');
   assert.strictEqual(typeof PAPER.nav[0].bench_nav, 'number');
   assert(Array.isArray(PAPER.events), 'PAPER.events should be an array');
+  assert.strictEqual(PAPER.events.length, eventsRaw.length, 'PAPER.events length should match events.jsonl');
   assert(PAPER.latest_nav && PAPER.latest_nav.date, 'latest_nav should exist');
 
   // 2. toTencentCode

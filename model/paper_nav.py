@@ -6,14 +6,18 @@ import csv
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import fcntl
+import gzip
+from html.parser import HTMLParser
 import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 from urllib.parse import urlencode
 from urllib.request import Request
+import zlib
 from zoneinfo import ZoneInfo
 
 from backtest import dividend_tax_rate
@@ -24,12 +28,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PAPER = ROOT / "portfolio/paper"
 BENCH_CACHE = ROOT / "data/cache/csindex"
 BENCH_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+ETF_DIVIDEND_URL = "https://fundf10.eastmoney.com/fhsp_{code}.html"
 BASE = "2026-12-08"
 FIELDS = ("date", "stock_value", "etf_value", "cash", "total", "nav",
           "h00922", "bench_nav", "excess", "h00300", "bench300_nav", "excess300")
 BENCH300_FIELDS = FIELDS[-3:]
 CENT = Decimal("0.01")
 ETF_TICK = Decimal("0.001")
+_ETF_DIV_PLAN = re.compile(r"每\s*(\d*)\s*份派现金\s*([0-9]+(?:\.[0-9]+)?)\s*元")
+_ETF_NO_DIV = re.compile(r"(暂无|没有|无).*(分红|数据|记录)")
 
 
 def number(value):
@@ -101,22 +108,178 @@ def exchange_cutoff():
     return day.isoformat()
 
 
+def _trim_decimal(value):
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return Decimal(text)
+
+
+class _TableParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tables = []
+        self._stack = []
+
+    def _flush_cell(self, current):
+        if current["cell"] is not None and current["row"] is not None:
+            cell_tag, parts = current["cell"]
+            current["row"].append((cell_tag, "".join(parts).strip()))
+            current["cell"] = None
+
+    def _flush_row(self, current):
+        self._flush_cell(current)
+        if current["row"]:
+            current["rows"].append(current["row"])
+        current["row"] = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self._stack.append({"rows": [], "row": None, "cell": None})
+        elif self._stack:
+            current = self._stack[-1]
+            if tag == "tr":
+                self._flush_row(current)
+                current["row"] = []
+            elif tag in ("th", "td") and current["row"] is not None:
+                self._flush_cell(current)
+                current["cell"] = [tag, []]
+
+    def handle_endtag(self, tag):
+        if not self._stack:
+            return
+        current = self._stack[-1]
+        if tag in ("th", "td"):
+            self._flush_cell(current)
+        elif tag == "tr":
+            self._flush_row(current)
+        elif tag == "table":
+            self._flush_row(current)
+            self.tables.append(current["rows"])
+            self._stack.pop()
+
+    def handle_data(self, data):
+        if self._stack and self._stack[-1]["cell"] is not None:
+            self._stack[-1]["cell"][1].append(data)
+
+
+def parse_etf_dividends(html):
+    """解析天天基金分红送配页中的分红明细表，返回按除息日升序的 (除息日, 每份金额 Decimal)。"""
+    parser = _TableParser()
+    parser.feed(html)
+    parser.close()
+
+    matched = []
+    for rows in parser.tables:
+        if not rows:
+            continue
+        headers = [text for _, text in rows[0]]
+        ex_cols = [i for i, header in enumerate(headers) if "除息日" in header]
+        div_cols = [i for i, header in enumerate(headers) if "分红" in header and "日" not in header]
+        if len(ex_cols) == 1 and len(div_cols) == 1:
+            matched.append((rows, ex_cols[0], div_cols[0]))
+
+    if len(matched) != 1:
+        raise ValueError(f"官方分红页面结构异常：找到 {len(matched)} 张分红明细表")
+
+    rows, ex_col, div_col = matched[0]
+    data_rows = rows[1:]
+    if not data_rows:
+        raise ValueError("官方分红明细表缺少数据行")
+    if len(data_rows) == 1 and len(data_rows[0]) == 1:
+        message = data_rows[0][0][1]
+        if _ETF_NO_DIV.search(message):
+            return []
+        raise ValueError(f"官方分红明细表内容异常：{message}")
+
+    records = []
+    for row in data_rows:
+        cells = [text for _, text in row]
+        if len(cells) <= max(ex_col, div_col):
+            raise ValueError(f"官方分红明细表列数不足：{cells}")
+        ex_text = cells[ex_col]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ex_text):
+            raise ValueError(f"官方分红除息日无法解析：{ex_text!r}")
+        ex_date = date.fromisoformat(ex_text).isoformat()
+        div_text = cells[div_col]
+        match = _ETF_DIV_PLAN.fullmatch(div_text)
+        if not match:
+            raise ValueError(f"官方分红金额无法解析：{div_text!r}")
+        unit_text, cash_text = match.groups()
+        units = Decimal(unit_text) if unit_text else Decimal(1)
+        cash = number(cash_text)
+        if units <= 0 or cash <= 0:
+            raise ValueError(f"官方分红金额无效：{div_text!r}")
+        records.append((ex_date, _trim_decimal(cash / units)))
+    return sorted(records, key=lambda item: item[0])
+
+
+def official_etf_dividends(code):
+    """读取天天基金分红送配页，返回按除息日升序的 (除息日, 每份金额 Decimal)。"""
+    request = Request(ETF_DIVIDEND_URL.format(code=code), headers={"User-Agent": "Mozilla/5.0"})
+    with tencent.build_opener().open(request, timeout=8) as response:
+        raw = response.read()
+        headers = getattr(response, "headers", None)
+        encoding = (headers.get("Content-Encoding") or "").lower() if headers is not None else ""
+    if "gzip" in encoding or raw.startswith(b"\x1f\x8b"):
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error) as exc:
+            raise ValueError(f"{code} 官方分红页面 gzip 解压失败：{exc}") from exc
+    return parse_etf_dividends(raw.decode("utf-8"))
+
+
+def _etf_inferred_pair(raw, adjusted, prev, ex):
+    if prev not in adjusted or ex not in adjusted:
+        raise ValueError(f"ETF 缺少 {prev} 至 {ex} 的前复权收盘价")
+    p0, p1 = (positive(raw[d], f"ETF {d} ") for d in (prev, ex))
+    a0, a1 = (positive(adjusted[d], f"ETF 前复权 {d} ") for d in (prev, ex))
+    amount = p0 - a0 * p1 / a1
+    # 腾讯 ETF 前复权报价保留三位小数。因子区间重叠时，差异可由舍入解释。
+    half_tick = ETF_TICK / 2
+    if (a0 + half_tick) / p0 >= (a1 - half_tick) / p1:
+        return None, (p0, a0, p1, a1)
+    return amount.quantize(ETF_TICK, rounding=ROUND_HALF_UP), (p0, a0, p1, a1)
+
+
 def etf_distributions(raw, adjusted, day):
     """相邻交易日复权因子的商可消除后续分红对两日的共同影响。"""
     days = sorted(d for d in raw if d <= day)
     for prev, ex in zip(days, days[1:]):
         if ex <= BASE:
             continue
-        if prev not in adjusted or ex not in adjusted:
-            raise ValueError(f"ETF 缺少 {prev} 至 {ex} 的前复权收盘价")
-        p0, p1 = (positive(raw[d], f"ETF {d} ") for d in (prev, ex))
-        a0, a1 = (positive(adjusted[d], f"ETF 前复权 {d} ") for d in (prev, ex))
-        amount = p0 - a0 * p1 / a1
-        # 腾讯 ETF 前复权报价保留三位小数。因子区间重叠时，差异可由舍入解释。
-        half_tick = ETF_TICK / 2
-        if (a0 + half_tick) / p0 >= (a1 - half_tick) / p1:
-            continue
-        yield ex, amount.quantize(ETF_TICK, rounding=ROUND_HALF_UP)
+        inferred, _ = _etf_inferred_pair(raw, adjusted, prev, ex)
+        if inferred is not None:
+            yield ex, inferred
+
+
+def _compare_etf_distribution(etf, etf_bars, day, official_today, adjusted_cache=None):
+    """仅用腾讯前复权倒推对照估值日当天一对相邻交易日，不一致或取数失败只打警告，不入账。"""
+    days = sorted(d for d in etf_bars if d <= day)
+    if len(days) < 2 or days[-1] != day:
+        print(f"警告：ETF {etf} {day} 缺少相邻交易日不复权收盘价，跳过分红对照", file=sys.stderr)
+        return
+    prev = days[-2]
+    try:
+        if adjusted_cache is not None and etf in adjusted_cache:
+            adjusted = adjusted_cache[etf]
+        else:
+            adjusted = {d: close for d, close, _ in tencent.daily(etf, adjusted=True)}
+            if adjusted_cache is not None:
+                adjusted_cache[etf] = adjusted
+        inferred, (p0, a0, p1, a1) = _etf_inferred_pair(etf_bars, adjusted, prev, day)
+    except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError) as exc:
+        print(f"警告：ETF {etf} {day} 分红对照跳过（{exc}）", file=sys.stderr)
+        return
+    if (inferred is None) != (official_today is None):
+        inferred_text = str(inferred) if inferred is not None else "无"
+        official_text = str(official_today) if official_today is not None else "无"
+        print(
+            f"警告：ETF {etf} {day} 分红对照不一致："
+            f"倒推={inferred_text}，官方={official_text}，"
+            f"{prev} 不复权={p0} 前复权={a0}，{day} 不复权={p1} 前复权={a1}",
+            file=sys.stderr,
+        )
 
 
 def equity_distributions(code, buy, day):
@@ -134,7 +297,7 @@ def equity_distributions(code, buy, day):
         yield ex, sum(cash for cash, _ in terms), sum(bonus for _, bonus in terms)
 
 
-def apply_distributions(state, etf_bars, day, history):
+def apply_distributions(state, etf_bars, day, history, *, official_cache=None, adjusted_cache=None):
     recorded = {(event["code"], event["ex_date"]) for event in history}
     events = []
 
@@ -157,9 +320,20 @@ def apply_distributions(state, etf_bars, day, history):
             lot["shares"] += book(lot["code"], ex, per_share, lot["shares"], bonus, tax)
 
     etf = state["etf_code"]
-    adjusted = {d: close for d, close, _ in tencent.daily(etf, adjusted=True)}
-    for ex, amount in etf_distributions(etf_bars, adjusted, day):
+    if official_cache is not None and etf in official_cache:
+        official_rows = official_cache[etf]
+    else:
+        official_rows = official_etf_dividends(etf)
+        if official_cache is not None:
+            official_cache[etf] = official_rows
+
+    official_by_day = defaultdict(Decimal)
+    for ex, amount in official_rows:
+        if BASE < ex <= day:
+            official_by_day[ex] += amount
+    for ex, amount in sorted(official_by_day.items()):
         book(etf, ex, amount, state["etf_shares"], 0, 0)
+    _compare_etf_distribution(etf, etf_bars, day, official_by_day.get(day), adjusted_cache)
 
     if events:
         state["cash"] = float(money(number(state["cash"]) + sum(
@@ -219,8 +393,7 @@ def weekly(row, history):
         f"净现金 {e['net_cash']:.2f} 元，新增 {e['extra_shares']} 股" for e in events)
     if not events:
         lines.append("- 无")
-    lines.extend(["", "ETF 现金分红按腾讯前复权和不复权收盘价的相邻复权因子变化估算，"
-                  "剔除可由报价取整造成的差异，按每份 0.001 元取整并全额入账。",
+    lines.extend(["", "ETF 现金分红按天天基金公布的分红记录入账，除息日当天计入现金。",
                   "", "至少 2~3 年才有参考意义，不据此调参", ""])
     return "\n".join(lines)
 
@@ -360,10 +533,15 @@ def catch_up(paper, directory_fd):
             raise ValueError("找不到建仓以来的交易日收盘价")
         pending = trading_days
 
+    official_cache = {}
+    adjusted_cache = {}
     last_written = None
     for day in pending:
         try:
-            last_written = update(paper, day, directory_fd, bars=bars)
+            last_written = update(
+                paper, day, directory_fd, bars=bars,
+                official_cache=official_cache, adjusted_cache=adjusted_cache,
+            )
         except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError) as exc:
             if last_written is not None:
                 raise PartialUpdateError(exc, last_written) from exc
@@ -371,7 +549,7 @@ def catch_up(paper, directory_fd):
     return last_written
 
 
-def update(paper, requested, directory_fd, *, bars=None):
+def update(paper, requested, directory_fd, *, bars=None, official_cache=None, adjusted_cache=None):
     if requested is None:
         return catch_up(paper, directory_fd)
     journal = paper / ".paper-nav.pending"
@@ -412,7 +590,10 @@ def update(paper, requested, directory_fd, *, bars=None):
     if day != BASE:
         for code, prices in bars.items():
             close_on(prices, code, day)
-    events = [] if day == BASE else apply_distributions(state, bars[state["etf_code"]], day, history)
+    events = [] if day == BASE else apply_distributions(
+        state, bars[state["etf_code"]], day, history,
+        official_cache=official_cache, adjusted_cache=adjusted_cache,
+    )
     if backfill and events:
         raise ValueError("历史估值发现未入账分红，现有流水无法还原该日持仓")
     latest = initial if day == BASE else nav_row(day, state, bars, levels[day], levels300[day], base or initial)

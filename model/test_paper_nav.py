@@ -1,6 +1,7 @@
 import copy
 import csv
 from decimal import Decimal
+import gzip
 import io
 import json
 from pathlib import Path
@@ -50,6 +51,7 @@ class PaperNavTests(unittest.TestCase):
         self.levels300 = {d: Decimal(v) for d, v in
                           [(BASE, 2000), (WED, 1980), (THU, 2010), (FRI, 2040), (NEXT_FRI, 2080)]}
         self.dividends = {A: [], B: []}
+        self.etf_dividends = []
         for imp, kwargs in [
             ("paper_nav.PAPER", {"new": self.paper}),
             ("paper_nav.exchange_cutoff", {"return_value": "2026-12-20"}),
@@ -57,6 +59,7 @@ class PaperNavTests(unittest.TestCase):
              {"side_effect": self.benchmark}),
             ("paper_nav.tencent.daily", {"side_effect": self.daily}),
             ("paper_nav.score.dividend_rows", {"side_effect": self.dividends.__getitem__}),
+            ("paper_nav.official_etf_dividends", {"side_effect": self.official_etf}),
         ]:
             patcher = patch(imp, **kwargs)
             patcher.start()
@@ -64,6 +67,9 @@ class PaperNavTests(unittest.TestCase):
 
     def daily(self, code, *, adjusted=False):
         return self.adjusted if adjusted else self.raw[code]
+
+    def official_etf(self, code):
+        return list(self.etf_dividends)
 
     def benchmark(self, code, days):
         levels = {"H00922": self.levels, "H00300": self.levels300}[code]
@@ -147,19 +153,120 @@ class PaperNavTests(unittest.TestCase):
         self.assertTrue(state["holdings"][1]["custom"])
         self.assertEqual(self.rows()[-1]["stock_value"], "2435.00")
 
-    def test_etf_dividend_inferred_from_adjustment_ratio_and_booked_once(self):
+    def test_etf_official_dividend_booked_once_and_matches_inferred_helper(self):
         self.adjusted[:2] = [(BASE, 1.902, 1.902), (WED, 1.950, 1.950)]
-        self.run_nav(FRI)
+        raw_map = {d: c for d, c, _ in self.raw[ETF]}
+        adj_map = {d: c for d, c, _ in self.adjusted}
+        self.assertEqual(list(paper_nav.etf_distributions(raw_map, adj_map, FRI)),
+                         [(FRI, Decimal("0.100"))])
+        self.etf_dividends = [(BASE, Decimal("0.05")), (FRI, Decimal("0.1")), (NEXT_FRI, Decimal("0.02"))]
+        _, err = self.run_nav(FRI)
+        self.assertEqual(err, "")
         event, = self.events()
         self.assertEqual((event["code"], event["ex_date"], event["net_cash"]), (ETF, FRI, 30))
+        self.assertIn("ETF 现金分红按天天基金公布的分红记录入账，除息日当天计入现金。",
+                      self.weekly_path.read_text())
+        self.etf_dividends = [(BASE, Decimal("0.05")), (FRI, Decimal("0.1"))]
         self.run_nav(NEXT_FRI)
         self.assertEqual(self.events(), [event])
         self.assertEqual(self.rows()[-1]["cash"], "130.00")
 
+    def test_etf_official_dividend_keeps_exact_precision_and_warns_if_tencent_misses(self):
+        self.etf_dividends = [(FRI, Decimal("0.0125"))]
+        _, err = self.run_nav(FRI)
+        event, = self.events()
+        self.assertEqual(event["cash_per_share"], 0.0125)
+        self.assertEqual(event["net_cash"], 3.75)
+        self.assertEqual(self.rows()[-1]["cash"], "103.75")
+        self.assertIn(FRI, err)
+        self.assertIn("倒推=无", err)
+        self.assertIn("官方=0.0125", err)
+        self.assertIn("2.05", err)
+        self.assertIn("2.1", err)
+        _, err2 = self.run_nav(NEXT_FRI)
+        self.assertEqual(err2, "")
+        self.assertEqual(self.events(), [event])
+
     def test_etf_rounding_does_not_create_event(self):
         self.adjusted = [(BASE, 1.9, 1.9), (WED, 1.948, 1.948), (FRI, 1.995, 1.995)]
-        self.run_nav(FRI)
+        _, err = self.run_nav(FRI)
         self.assertFalse((self.paper / "events.jsonl").exists())
+        self.assertEqual(err, "")
+
+    def test_etf_tencent_false_dividend_warns_without_booking_or_changing_nav(self):
+        dec21, dec22 = "2026-12-21", "2026-12-22"
+        paper_nav.exchange_cutoff.return_value = dec22
+        self.raw[A].extend([(dec21, 13, 13), (dec22, 13, 13)])
+        self.raw[B].extend([(dec21, 17, 17), (dec22, 17, 17)])
+        self.raw[ETF].extend([(dec21, 1.550, 1.550), (dec22, 1.558, 1.558)])
+        self.adjusted = copy.deepcopy(self.raw[ETF])
+        self.levels[dec21] = Decimal("1100")
+        self.levels[dec22] = Decimal("1110")
+        self.levels300[dec21] = Decimal("2080")
+        self.levels300[dec22] = Decimal("2090")
+        self.run_nav(dec21)
+        self.adjusted[-2] = (dec21, 1.548, 1.548)
+        _, err = self.run_nav(dec22)
+        self.assertFalse((self.paper / "events.jsonl").exists())
+        row = self.rows()[-1]
+        # 100 * 13 + 50 * 17 + 300 * 1.558 + 100 = 2717.40, nav = 2717.40 / 2700 = 1.0064
+        self.assertEqual((row["cash"], row["total"], row["nav"]), ("100.00", "2717.40", "1.0064"))
+        warning_lines = [line for line in err.splitlines() if line.strip()]
+        self.assertEqual(len(warning_lines), 1)
+        self.assertIn(dec22, warning_lines[0])
+        self.assertIn("倒推=0.002", warning_lines[0])
+        self.assertIn("官方=无", warning_lines[0])
+        for token in ("1.55", "1.548", "1.558"):
+            self.assertIn(token, warning_lines[0])
+
+    def test_etf_official_page_error_leaves_all_four_ledger_files_unchanged(self):
+        self.add_dividend(A, WED, "10派5元")
+        self.run_nav(WED)
+        before = self.snapshot()
+        self.assertEqual(set(before), {"holdings.json", "nav.csv", "events.jsonl", "weekly.md"})
+        paper_nav.official_etf_dividends.side_effect = ValueError("官方分红页面结构异常")
+        _, err = self.run_nav(FRI, expected=1)
+        self.assertIn("官方分红页面结构异常", err)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_etf_comparison_fetch_error_warns_without_blocking_update(self):
+        self.etf_dividends = [(FRI, Decimal("0.02"))]
+
+        def fail_adjusted(code, *, adjusted=False):
+            if adjusted:
+                raise OSError("连接超时")
+            return self.raw[code]
+
+        paper_nav.tencent.daily.side_effect = fail_adjusted
+        _, err = self.run_nav(FRI)
+        self.assertIn("警告", err)
+        event, = self.events()
+        self.assertEqual((event["code"], event["ex_date"], event["net_cash"]), (ETF, FRI, 6.0))
+        self.assertEqual(self.rows()[-1]["cash"], "106.00")
+
+    def test_etf_comparison_missing_adjusted_date_warns_without_blocking_update(self):
+        self.etf_dividends = [(FRI, Decimal("0.02"))]
+        self.adjusted = self.raw[ETF][:2]
+        _, err = self.run_nav(FRI)
+        self.assertIn("警告", err)
+        event, = self.events()
+        self.assertEqual((event["code"], event["ex_date"], event["net_cash"]), (ETF, FRI, 6.0))
+        self.assertEqual(self.rows()[-1]["cash"], "106.00")
+
+    def test_catch_up_fetches_official_etf_page_once_and_does_not_leak(self):
+        self.run_nav(BASE)
+        paper_nav.official_etf_dividends.reset_mock()
+        paper_nav.exchange_cutoff.return_value = FRI
+        day, _ = self.run_nav(None)
+        self.assertEqual(day, FRI)
+        paper_nav.official_etf_dividends.assert_called_once_with(ETF)
+        self.etf_dividends = [(NEXT_FRI, Decimal("0.02"))]
+        paper_nav.exchange_cutoff.return_value = NEXT_FRI
+        day2, _ = self.run_nav(None)
+        self.assertEqual(day2, NEXT_FRI)
+        self.assertEqual(paper_nav.official_etf_dividends.call_count, 2)
+        event, = self.events()
+        self.assertEqual((event["ex_date"], event["net_cash"]), (NEXT_FRI, 6.0))
 
     def test_stock_dividend_and_nav_dates_are_idempotent(self):
         self.add_dividend(A, FRI, "10转2派5元")
@@ -374,6 +481,77 @@ class PaperNavSourceTests(unittest.TestCase):
                 self.assertEqual(bars, [(BASE, close, 1.58)])
                 self.assertTrue(read.call_args.args[0].endswith(
                     "sh515080,day,,,800," + ("qfq" if adjusted else "")))
+
+    def test_parse_etf_dividends_inline_html_per_10_and_per_unit(self):
+        html = """
+        <html><body>
+        <table><thead><tr><th>导航</th><th>链接</th></tr></thead>
+               <tbody><tr><td>首页</td><td>帮助</td></tr></tbody></table>
+        <table class="w782 comm cfxq">
+          <thead><tr><th>年份</th><th>权益登记日</th><th>除息日</th><th>每10份分红</th><th>分红发放日</th></tr></thead>
+          <tbody>
+            <tr><td>2026年</td><td>2026-12-18</td><td>2026-12-21</td><td>每10份派现金0.2000元</td><td>2026-12-24</td></tr>
+            <tr><td>2026年</td><td>2026-09-15</td><td>2026-09-16</td><td>每份派现金0.0125元</td><td>2026-09-21</td></tr>
+            <tr><td>2026年</td><td>2026-06-17</td><td>2026-06-18</td><td>每1份派现金0.03元</td><td>2026-06-24</td></tr>
+          </tbody>
+        </table>
+        <table><thead><tr><th>年份</th><th>拆分折算日</th></tr></thead>
+               <tbody><tr><td colspan="2">暂无拆分信息!</td></tr></tbody></table>
+        </body></html>
+        """
+        self.assertEqual(
+            paper_nav.parse_etf_dividends(html),
+            [
+                ("2026-06-18", Decimal("0.03")),
+                ("2026-09-16", Decimal("0.0125")),
+                ("2026-12-21", Decimal("0.02")),
+            ],
+        )
+
+    def test_parse_etf_dividends_empty_notice_returns_empty_list(self):
+        html = """
+        <table>
+          <thead><tr><th>年份</th><th>权益登记日</th><th>除息日</th><th>每10份分红</th><th>分红发放日</th></tr></thead>
+          <tbody><tr><td colspan="5">暂无分红信息!</td></tr></tbody>
+        </table>
+        """
+        self.assertEqual(paper_nav.parse_etf_dividends(html), [])
+
+    def test_parse_etf_dividends_rejects_broken_table_date_or_amount(self):
+        cases = [
+            ("missing_table", "<html><body><table><tr><th>其他</th></tr></table></body></html>"),
+            ("empty_tbody", "<table><thead><tr><th>除息日</th><th>每份分红</th></tr></thead><tbody></tbody></table>"),
+            ("bad_date", "<table><tr><th>除息日</th><th>每份分红</th></tr><tr><td>2026-02-30</td><td>每份派现金0.02元</td></tr></table>"),
+            ("bad_amount", "<table><tr><th>除息日</th><th>每10份分红</th></tr><tr><td>2026-12-21</td><td>每10份送1份</td></tr></table>"),
+        ]
+        for label, html in cases:
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    paper_nav.parse_etf_dividends(html)
+
+    def test_official_etf_dividends_handles_gzip_and_headers(self):
+        html = (
+            "<table><tr><th>除息日</th><th>每10份分红</th><th>分红发放日</th></tr>"
+            "<tr><td>2026-12-21</td><td>每10份派现金0.2000元</td><td>2026-12-24</td></tr></table>"
+        ).encode("utf-8")
+        compressed = gzip.compress(html)
+
+        class FakeResponse(io.BytesIO):
+            def __init__(self, body, headers):
+                super().__init__(body)
+                self.headers = headers
+
+        for headers in ({"Content-Encoding": "gzip"}, {}):
+            with self.subTest(headers=headers):
+                opener = Mock()
+                opener.open.return_value = FakeResponse(compressed, headers)
+                with patch.object(paper_nav.tencent, "build_opener", return_value=opener):
+                    rows = paper_nav.official_etf_dividends(ETF)
+                self.assertEqual(rows, [("2026-12-21", Decimal("0.02"))])
+                request = opener.open.call_args.args[0]
+                self.assertEqual(request.full_url, "https://fundf10.eastmoney.com/fhsp_515080.html")
+                self.assertEqual(request.get_header("User-agent"), "Mozilla/5.0")
+                self.assertEqual(opener.open.call_args.kwargs["timeout"], 8)
 
 
 if __name__ == "__main__":
