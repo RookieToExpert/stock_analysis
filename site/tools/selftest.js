@@ -131,9 +131,10 @@ function testBuildDataPython() {
       return JSON.parse(fs.readFileSync(outputFile, 'utf8'));
     }
 
-    // Case A: events.jsonl absent
+    // Case A: events.jsonl and pending_events.jsonl absent
     const payloadA = buildFixturePayload();
     assert.deepStrictEqual(payloadA.events, [], 'Missing events.jsonl must yield []');
+    assert.deepStrictEqual(payloadA.pending_events, [], 'Missing pending_events.jsonl must yield []');
     assert.strictEqual(payloadA.nav.length, 1);
     assert.strictEqual(typeof payloadA.nav[0].nav, 'number');
     for (const field of ['h00300', 'bench300_nav', 'excess300']) {
@@ -173,6 +174,39 @@ function testBuildDataPython() {
       'utf8'
     );
 
+    const pendingFile = path.join(tmpDir, 'pending_events.jsonl');
+    fs.writeFileSync(
+      pendingFile,
+      JSON.stringify({
+        code: '601919',
+        ex_date: '2026-12-15',
+        cash_per_share: 1.0,
+        tax_rate: 0.1,
+        net_cash: 900.0,
+        extra_shares: 200,
+      }) +
+        '\n' +
+        JSON.stringify({
+          code: '002415',
+          ex_date: '2026-12-22',
+          cash_per_share: 0.8,
+          tax_rate: 0.1,
+          net_cash: 360.0,
+          extra_shares: 0,
+        }) +
+        '\n' +
+        JSON.stringify({
+          code: '515080',
+          ex_date: '2026-12-22',
+          cash_per_share: 0.04,
+          tax_rate: 0.0,
+          net_cash: 400.0,
+          extra_shares: 0,
+        }) +
+        '\n',
+      'utf8'
+    );
+
     const payloadB = buildFixturePayload();
     assert.strictEqual(payloadB.nav[0].bench300_nav, null);
     assert.strictEqual(payloadB.latest_nav.h00300, 6502.13);
@@ -181,6 +215,11 @@ function testBuildDataPython() {
     assert.strictEqual(payloadB.events.length, 2);
     assert.strictEqual(payloadB.events[0].name, '中远海控');
     assert.strictEqual(payloadB.events[1].name, '红利 ETF');
+    assert.strictEqual(payloadB.pending_events.length, 2, 'Booked (code, ex_date) must be filtered out of pending_events');
+    assert.strictEqual(payloadB.pending_events[0].code, '002415');
+    assert.strictEqual(payloadB.pending_events[0].name, '海康威视');
+    assert.strictEqual(payloadB.pending_events[1].code, '515080');
+    assert.strictEqual(payloadB.pending_events[1].name, '红利 ETF');
     assert.strictEqual(payloadB.holdings[0].initial_shares, 1000);
     approxEqual(payloadB.holdings[0].dividends_cash, 900.0);
     assert.strictEqual(payloadB.holdings[1].initial_shares, 500);
@@ -253,6 +292,7 @@ async function run() {
   assert.strictEqual(typeof PAPER.nav[0].bench_nav, 'number');
   assert(Array.isArray(PAPER.events), 'PAPER.events should be an array');
   assert.strictEqual(PAPER.events.length, eventsRaw.length, 'PAPER.events length should match events.jsonl');
+  assert(Array.isArray(PAPER.pending_events), 'PAPER.pending_events should be an array');
   assert(PAPER.latest_nav && PAPER.latest_nav.date, 'latest_nav should exist');
 
   // 2. toTencentCode
@@ -1904,6 +1944,357 @@ async function run() {
   );
   assert.strictEqual(backfillAfterInvalidation.needQuotes, true, 'invalidating in-flight quote request must force quote backfill');
   assert.strictEqual(backfillAfterInvalidation.needMinutes, true, 'quote backfill also triggers minute backfill');
+
+  // 29. Three-tier allocation (Hamilton 100.00% reconciliation), next eval window, and single-stock >=9% cap review (ETF exempt)
+  const allocPaper = {
+    as_of: '2026-12-08',
+    cash: 10000,
+    initial_capital: 100000,
+    etf: { code: '515080', name: '中证红利ETF', shares: 10000, cost: 1.5, initial_shares: 10000, dividends_cash: 0 },
+    holdings: [
+      { code: '600001', name: '甲股', shares: 1000, cost: 10.0, initial_shares: 1000, dividends_cash: 0 },
+      { code: '600002', name: '乙股', shares: 1000, cost: 9.0, initial_shares: 1000, dividends_cash: 0 },
+      { code: '600003', name: '丙股', shares: 1000, cost: 8.5, initial_shares: 1000, dividends_cash: 0 },
+    ],
+  };
+  const allocQuotes = {
+    '600001': { code: '600001', price: 11.0, prevClose: 10.0, changePct: 0.10 },   // 11,000 -> 11.0% (>= 9% -> review)
+    '600002': { code: '600002', price: 9.0, prevClose: 9.0, changePct: 0.0 },      // 9,000 -> 9.0% (>= 9% -> review)
+    '600003': { code: '600003', price: 8.5, prevClose: 8.5, changePct: 0.0 },      // 8,500 -> 8.5% (< 9% -> no review)
+    '515080': { code: '515080', price: 6.15, prevClose: 6.0, changePct: 0.025 },   // 61,500 -> 61.5% (ETF > 10% -> exempt)
+  };
+  const allocPort = Lib.computePortfolio(allocPaper, allocQuotes);
+  const alloc = allocPort.allocation;
+  approxEqual(alloc.stockValue + alloc.etfValue + alloc.cashValue, allocPort.totalAsset, 1e-6, '3-tier values sum to totalAsset');
+  approxEqual(alloc.stockWeight + alloc.etfWeight + alloc.cashWeight, 1.0, 1e-12, '3-tier raw weights sum to 1');
+  assert.strictEqual(alloc.stockBps + alloc.etfBps + alloc.cashBps, 10000, '3-tier bps must sum to 10000');
+  assert.strictEqual(alloc.stockCount, 3);
+  assert.strictEqual(alloc.stockMaxCount, 20);
+
+  // Repeating-decimal weights (1/3, 1/3, 1/3) must still reconcile to exactly 100.00%
+  const thirdBps = Lib.allocatePercentageBps([1 / 3, 1 / 3, 1 / 3]);
+  assert.strictEqual(thirdBps.reduce((a, b) => a + b, 0), 10000, '1/3 split bps must sum to 10000');
+  const realAlloc = fullRes.allocation;
+  approxEqual(realAlloc.stockValue + realAlloc.etfValue + realAlloc.cashValue, fullRes.totalAsset, 1e-4, 'real PAPER 3-tier sum');
+  approxEqual(realAlloc.stockWeight + realAlloc.etfWeight + realAlloc.cashWeight, 1.0, 1e-12, 'real PAPER weights sum');
+  const realPctSum = parseFloat(realAlloc.stockPctText) + parseFloat(realAlloc.etfPctText) + parseFloat(realAlloc.cashPctText);
+  approxEqual(realPctSum, 100.0, 1e-9, 'real PAPER formatted percentages must sum to 100.00%');
+
+  const degradedAllocText = Lib.formatAllocationSummary(realAlloc, false);
+  assert(degradedAllocText.includes('--（--）') && !degradedAllocText.includes('NaN'),
+    'Degraded allocation summary must show -- when quotes are not loaded');
+  const readyAllocText = Lib.formatAllocationSummary(realAlloc, true);
+  assert(readyAllocText.includes('股票 18 / 20 只') && readyAllocText.includes('红利 ETF') && readyAllocText.includes('现金'),
+    'Ready allocation summary must show all 3 tiers');
+
+  // Cap review flags: >=9% stock triggers, <9% stock does not, ETF >10% never triggers
+  const itemA = allocPort.items.find((x) => x.code === '600001');
+  const itemB = allocPort.items.find((x) => x.code === '600002');
+  const itemC = allocPort.items.find((x) => x.code === '600003');
+  assert.strictEqual(itemA.needsCapReview, true, '11% stock must trigger cap review');
+  assert.strictEqual(itemA.isOverCap, true, '11% stock must mark isOverCap');
+  assert.strictEqual(itemB.needsCapReview, true, '9% stock must trigger cap review');
+  assert.strictEqual(itemB.isOverCap, false, '9% stock is not over 10% cap');
+  assert.strictEqual(itemC.needsCapReview, false, '8.5% stock must not trigger cap review');
+  assert.strictEqual(allocPort.etfItem.needsCapReview, false, 'ETF above 10% must NOT trigger cap review');
+  assert.strictEqual(allocPort.etfItem.isOverCap, false, 'ETF above 10% must NOT mark isOverCap');
+
+  // Exact 9% boundary with binary-float representation drift (17,400 * 4.02 / 777,200 = 0.08999999999999998)
+  const boundaryPaper = {
+    as_of: '2026-12-08',
+    cash: 7252,
+    initial_capital: 777200,
+    etf: { code: '515080', name: '中证红利ETF', shares: 700000, cost: 1.0, initial_shares: 700000, dividends_cash: 0 },
+    holdings: [
+      { code: '600009', name: '九分股', shares: 17400, cost: 4.0, initial_shares: 17400, dividends_cash: 0 },
+    ],
+  };
+  const boundaryPort = Lib.computePortfolio(boundaryPaper, {
+    '600009': { code: '600009', price: 4.02, prevClose: 4.0, changePct: 0.005 },
+    '515080': { code: '515080', price: 1.0, prevClose: 1.0, changePct: 0.0 },
+  });
+  approxEqual(boundaryPort.totalAsset, 777200, 1e-6, 'boundary totalAsset');
+  const boundaryStock = boundaryPort.items.find((x) => x.code === '600009');
+  assert.strictEqual(boundaryStock.needsCapReview, true, 'exact 9% stock must trigger cap review despite float drift');
+  assert.strictEqual(boundaryStock.isOverCap, false, 'exact 9% stock is not over 10% cap');
+
+  const belowBoundaryPaper = {
+    ...boundaryPaper,
+    holdings: [
+      { code: '600009', name: '九分股', shares: 17399, cost: 4.0, initial_shares: 17399, dividends_cash: 0 },
+    ],
+  };
+  const belowBoundaryPort = Lib.computePortfolio(belowBoundaryPaper, {
+    '600009': { code: '600009', price: 4.02, prevClose: 4.0, changePct: 0.005 },
+    '515080': { code: '515080', price: 1.0, prevClose: 1.0, changePct: 0.0 },
+  });
+  assert.strictEqual(
+    belowBoundaryPort.items.find((x) => x.code === '600009').needsCapReview,
+    false,
+    'stock strictly below 9% must not trigger cap review'
+  );
+
+  // Next evaluation window across month/year boundaries, A-share Labor Day holiday, and as_of completion
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-04-15T10:00:00+08:00'), '2026-04-14').text,
+    '下次评价窗口：2026 年 5 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-05-01T10:00:00+08:00'), '2026-04-30').text,
+    '下次评价窗口：2026 年 5 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-05-05T10:00:00+08:00'), '2026-04-30').text,
+    '下次评价窗口：2026 年 5 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-05-06T09:00:00+08:00'), '2026-04-30').text,
+    '下次评价窗口：2026 年 5 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-05-06T16:00:00+08:00'), '2026-05-06').text,
+    '下次评价窗口：2026 年 9 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-05-07T09:00:00+08:00'), '2026-04-30').text,
+    '下次评价窗口：2026 年 9 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-06-10T10:00:00+08:00'), '2026-05-06').text,
+    '下次评价窗口：2026 年 9 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-09-01T09:00:00+08:00'), '2026-08-31').text,
+    '下次评价窗口：2026 年 9 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-09-01T16:00:00+08:00'), '2026-09-01').text,
+    '下次评价窗口：2027 年 5 月首个交易日'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2026-12-25T10:00:00+08:00'), '2026-12-08').text,
+    '下次评价窗口：2027 年 5 月首个交易日'
+  );
+
+  // Regression tests for May opening earlier than May 6 (historical actual trading days & unlisted future year)
+  const earlyMayCases = [
+    { evalDay: '2017-05-02', prevAsOf: '2017-04-28', nextDay: '2017-05-03', prevHoliday: '2017-05-01' },
+    { evalDay: '2018-05-02', prevAsOf: '2018-04-27', nextDay: '2018-05-03', prevHoliday: '2018-05-01' },
+    { evalDay: '2022-05-05', prevAsOf: '2022-04-29', nextDay: '2022-05-06', prevHoliday: '2022-05-04' },
+    { evalDay: '2023-05-04', prevAsOf: '2023-04-28', nextDay: '2023-05-05', prevHoliday: '2023-05-03' },
+  ];
+  for (const c of earlyMayCases) {
+    const y = c.evalDay.slice(0, 4);
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.prevHoliday}T10:00:00+08:00`), c.prevAsOf).text,
+      `下次评价窗口：${y} 年 5 月首个交易日`,
+      `${c.prevHoliday} holiday before opening must stay on May window`
+    );
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.evalDay}T09:00:00+08:00`), c.prevAsOf).text,
+      `下次评价窗口：${y} 年 5 月首个交易日`,
+      `${c.evalDay} pre-open before as_of update must stay on May window`
+    );
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.evalDay}T16:00:00+08:00`), c.evalDay).text,
+      `下次评价窗口：${y} 年 9 月首个交易日`,
+      `${c.evalDay} post-close with as_of on same day must advance to September window`
+    );
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.nextDay}T09:00:00+08:00`), c.prevAsOf).text,
+      `下次评价窗口：${y} 年 9 月首个交易日`,
+      `${c.nextDay} after early May opening must advance to September window even if as_of lags`
+    );
+  }
+  // Unlisted future year opening earlier than May 6: actual trading-day as_of still advances window
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2028-05-04T16:00:00+08:00'), '2028-05-04').text,
+    '下次评价窗口：2028 年 9 月首个交易日',
+    'Unlisted future year with actual May trading-day as_of must advance to September window'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2028-05-03T10:00:00+08:00'), '2028-04-28').text,
+    '下次评价窗口：2028 年 5 月首个交易日',
+    'Unlisted future year during Labor Day holiday with April as_of must stay on May window'
+  );
+
+  const allocSummaryIdx = html.indexOf('id="allocation-summary"');
+  const evalWindowIdx = html.indexOf('id="eval-window"');
+  assert(allocSummaryIdx > detailsIdx && allocSummaryIdx < holdingsTableIdx,
+    '#allocation-summary must sit between #chart-data-details and .holdings-table');
+  assert(evalWindowIdx > detailsIdx && evalWindowIdx < holdingsTableIdx,
+    '#eval-window must sit between #chart-data-details and .holdings-table');
+
+  // 25. Bonus-share diluted cost, market value formatting & sorting (ETF pinned at bottom)
+  const dil = Lib.computeDilutedCost(18.0, 1000, 1200);
+  assert.strictEqual(dil.isDiluted, true);
+  approxEqual(dil.dilutedCost, 15.0, 1e-9, 'diluted cost = 18 * 1000 / 1200');
+  const noDil = Lib.computeDilutedCost(18.0, 1000, 1000);
+  assert.strictEqual(noDil.isDiluted, false);
+  approxEqual(noDil.dilutedCost, 18.0, 1e-9, 'undiluted cost');
+
+  const dilutedCostCell = Lib.formatHoldingCostCell({
+    cost: 18.0, initialShares: 1000, shares: 1200, isEtf: false,
+  });
+  assert.strictEqual(dilutedCostCell.isDiluted, true);
+  assert.strictEqual(dilutedCostCell.mainText, '15.00');
+  assert.strictEqual(dilutedCostCell.subText, '原价 18.00');
+  assert(dilutedCostCell.title.includes('18.00') && dilutedCostCell.title.includes('15.00'));
+  assert(dilutedCostCell.html.includes('15.00') && dilutedCostCell.html.includes('原价 18.00'));
+
+  const etfCostCell = Lib.formatHoldingCostCell({
+    cost: 1.566, initialShares: 10000, shares: 10000, isEtf: true,
+  });
+  assert.strictEqual(etfCostCell.isDiluted, false);
+  assert.strictEqual(etfCostCell.mainText, '1.566');
+  assert.strictEqual(etfCostCell.subText, '');
+
+  const sortedMvDesc = Lib.sortHoldingsItems(allocPort.items, 'marketValue', 'desc');
+  assert.deepStrictEqual(
+    [...sortedMvDesc.map((x) => x.code)],
+    ['600001', '600002', '600003', '515080'],
+    'marketValue desc must sort stocks descending and keep ETF at bottom'
+  );
+  const sortedMvAsc = Lib.sortHoldingsItems(allocPort.items, 'marketValue', 'asc');
+  assert.deepStrictEqual(
+    [...sortedMvAsc.map((x) => x.code)],
+    ['600003', '600002', '600001', '515080'],
+    'marketValue asc must sort stocks ascending and keep ETF at bottom'
+  );
+  const sortedWeightAsc = Lib.sortHoldingsItems(allocPort.items, 'weight', 'asc');
+  assert.deepStrictEqual(
+    [...sortedWeightAsc.map((x) => x.code)],
+    ['600003', '600002', '600001', '515080'],
+    'weight asc must keep ETF at bottom'
+  );
+  assert.strictEqual(Lib.formatMoney(50412.3), '50,412.30');
+  assert(html.includes('id="th-mv"') && html.includes('data-sort="marketValue"'), 'index.html must include sortable #th-mv column');
+  assert(html.includes('class="sub-mv"'), 'index.html must include mobile .sub-mv foldout');
+
+  // 26. "分红入账" summary, pending_events display/auto-hide, and hasPaperChanged hot-reload detection
+  const divEventsMultiYear = [
+    { code: '601919', name: '中远海控', ex_date: '2025-12-20', booked_on: '2025-12-20', cash_per_share: 0.5, tax_rate: 0.1, net_cash: 1000.1, extra_shares: 0 },
+    { code: '515080', name: '红利 ETF', ex_date: '2026-06-15', booked_on: '2026-06-15', cash_per_share: 0.03, tax_rate: 0.0, net_cash: 2000.2, extra_shares: 0 },
+    { code: '002415', name: '海康威视', ex_date: '2026-12-10', booked_on: '2026-12-10', cash_per_share: 0.4, tax_rate: 0.1, net_cash: 500.7, extra_shares: 0 },
+  ];
+  const divSum2026 = Lib.computeDividendsSummary(divEventsMultiYear, 1000000, new Date('2026-12-25T10:00:00+08:00'));
+  assert.strictEqual(divSum2026.year, 2026);
+  assert.strictEqual(divSum2026.totalNetCash, 3501, 'integer-cent accumulation must avoid float drift');
+  assert.strictEqual(divSum2026.yearNetCash, 2500.9, '2026 net cash must exclude 2025 events');
+  approxEqual(divSum2026.ratioToInitial, 0.003501, 1e-12, 'ratio to initial capital');
+  assert.strictEqual(divSum2026.ratioPctText, '0.35%');
+  assert(divSum2026.summaryText.includes('占初始本金 0.35%'), 'must clearly label ratio as 占初始本金');
+  assert(!divSum2026.summaryText.includes('年化股息率'), 'must not mislead as 年化股息率');
+
+  // Cross-year backfilled booking (ex_date in 2026, booked_on in 2027) & exact half-bp rounding (0.015% -> 0.02%)
+  const crossYearEvents = [
+    { code: '601919', name: '中远海控', ex_date: '2026-12-31', booked_on: '2027-01-04', cash_per_share: 0.1, tax_rate: 0.0, net_cash: 150.0, extra_shares: 0 },
+  ];
+  const divSum2027 = Lib.computeDividendsSummary(crossYearEvents, 1000000, new Date('2027-01-05T10:00:00+08:00'));
+  assert.strictEqual(divSum2027.yearNetCash, 150, 'cross-year backfilled dividend must count in booked_on year (2027)');
+  assert.strictEqual(divSum2027.ratioPctText, '0.02%', '150 / 1,000,000 = 0.015% must round half-up to 0.02%');
+  const divSum2026End = Lib.computeDividendsSummary(crossYearEvents, 1000000, new Date('2026-12-31T16:00:00+08:00'));
+  assert.strictEqual(divSum2026End.yearNetCash, 0, '2027 booked_on dividend must not count in 2026');
+  assert.strictEqual(
+    Lib.computeDividendsSummary([{ net_cash: 149.99, booked_on: '2027-01-04' }], 1000000, new Date('2027-01-05T10:00:00+08:00')).ratioPctText,
+    '0.01%',
+    '149.99 / 1,000,000 must round to 0.01%'
+  );
+  assert.strictEqual(
+    Lib.computeDividendsSummary([{ net_cash: 50.0, booked_on: '2027-01-04' }], 1000000, new Date('2027-01-05T10:00:00+08:00')).ratioPctText,
+    '0.01%',
+    '50 / 1,000,000 = 0.005% must round half-up to 0.01%'
+  );
+
+  const pendingToday = new Date('2026-12-25T10:30:00+08:00');
+  const paperWithPending = {
+    ...PAPER,
+    events: [],
+    pending_events: [
+      { code: '601919', name: '中远海控', ex_date: '2026-12-25', cash_per_share: 0.5, tax_rate: 0.1, net_cash: 1215.0, extra_shares: 0 },
+      { code: '600566', name: '济川药业', ex_date: '2026-12-24', cash_per_share: 0.5, tax_rate: 0.1, net_cash: 675.0, extra_shares: 0 }, // yesterday -> ignored
+      { code: '999999', name: '非持仓', ex_date: '2026-12-25', cash_per_share: 1.0, tax_rate: 0.1, net_cash: 900.0, extra_shares: 0 },   // not held -> ignored
+    ],
+  };
+  const activePending = Lib.resolvePendingEvents(paperWithPending, pendingToday);
+  assert.strictEqual(activePending.length, 1, 'Only today held unbooked pending event should be active');
+  assert.strictEqual(activePending[0].code, '601919');
+
+  // Cleared positions (shares === 0 for ETF or stock) must not trigger pending ex-dividend notices
+  const paperClearedPositions = {
+    ...PAPER,
+    etf: { ...PAPER.etf, shares: 0 },
+    holdings: PAPER.holdings.map((h) => (h.code === '601919' ? { ...h, shares: 0 } : h)),
+    events: [],
+    pending_events: [
+      { code: '515080', name: '红利 ETF', ex_date: '2026-12-25', cash_per_share: 0.05, tax_rate: 0.0, net_cash: 0, extra_shares: 0 },
+      { code: '601919', name: '中远海控', ex_date: '2026-12-25', cash_per_share: 0.5, tax_rate: 0.1, net_cash: 0, extra_shares: 0 },
+    ],
+  };
+  assert.strictEqual(
+    Lib.resolvePendingEvents(paperClearedPositions, pendingToday).length,
+    0,
+    'Cleared ETF and cleared stock (shares === 0) must be excluded from pending events'
+  );
+
+  // Overnight rollover: pre-open tick on next Beijing day must flag dateChanged even without quote polling
+  const schedOvernight = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    dataOpenIntervalMs: 600000,
+    dataClosedIntervalMs: 1800000,
+  });
+  schedOvernight.markInitialLoad(new Date('2026-12-24T20:00:00+08:00'));
+  const tSameNight = schedOvernight.tick(new Date('2026-12-24T23:59:30+08:00'));
+  assert.strictEqual(tSameNight.dateChanged, false, 'Same Beijing date must not flag dateChanged');
+  const tNextMorning = schedOvernight.tick(new Date('2026-12-25T08:30:00+08:00'));
+  assert.strictEqual(tNextMorning.phase, 'pre_open');
+  assert.strictEqual(tNextMorning.fetchQuotes, false, 'Pre-open does not poll quotes');
+  assert.strictEqual(tNextMorning.reloadData, true, 'Overnight pre-open reloads data.js');
+  assert.strictEqual(tNextMorning.dateChanged, true, 'Overnight rollover must flag dateChanged to refresh calendar UI');
+  const tNextMorning2 = schedOvernight.tick(new Date('2026-12-25T08:35:00+08:00'));
+  assert.strictEqual(tNextMorning2.dateChanged, false, 'Subsequent tick on same day must not re-flag dateChanged');
+
+  // Verify calendar-dependent renderers do not rely on stale state.lastQuoteRefresh
+  const renderHoldingsHeaderIdx = html.indexOf('function renderHoldingsHeader(');
+  const setupHeroObserverIdx = html.indexOf('function setupHeroObserver(');
+  const calendarRenderBlock = html.slice(renderHoldingsHeaderIdx, setupHeroObserverIdx);
+  assert(
+    renderHoldingsHeaderIdx > 0 && setupHeroObserverIdx > renderHoldingsHeaderIdx &&
+    !calendarRenderBlock.includes('state.lastQuoteRefresh'),
+    'renderHoldingsHeader/renderTable/renderDividends/render must use current Beijing time, not stale state.lastQuoteRefresh'
+  );
+  assert(
+    html.includes('actions.dateChanged') && html.includes('state.lastCalendarDate'),
+    'Scheduler action handler must refresh calendar-dependent views on date rollover'
+  );
+  const pendingNotice = Lib.formatPendingEventsNotice(activePending);
+  assert(pendingNotice.includes('中远海控') && pendingNotice.includes('1,215.00') && pendingNotice.includes('除权缺口'),
+    'Pending notice must explain unbooked dividend and ex-dividend gap');
+  const divWithPending = Lib.renderDividendsSection([], { pendingEvents: activePending });
+  assert.strictEqual(divWithPending.isEmpty, true, 'Pending events must not count as booked dividends');
+  assert(divWithPending.html.includes('dividends-pending-notice') && divWithPending.html.includes(Lib.DIVIDENDS_EMPTY_TEXT));
+
+  // Once formally booked into PAPER.events, pending notice automatically hides
+  const paperAfterBooked = {
+    ...paperWithPending,
+    events: [
+      { code: '601919', name: '中远海控', ex_date: '2026-12-25', booked_on: '2026-12-25', cash_per_share: 0.5, tax_rate: 0.1, net_cash: 1215.0, extra_shares: 0 },
+    ],
+  };
+  assert.strictEqual(Lib.resolvePendingEvents(paperAfterBooked, pendingToday).length, 0,
+    'Pending event must auto-hide once present in PAPER.events');
+
+  // hasPaperChanged must detect pending_events additions/removals for data.js hot reload
+  const paperNoPending = { ...paperWithPending, pending_events: [] };
+  assert.strictEqual(Lib.hasPaperChanged(paperNoPending, paperWithPending), true,
+    'hasPaperChanged must detect pending_events addition');
+  assert.strictEqual(Lib.hasPaperChanged(paperWithPending, paperNoPending), true,
+    'hasPaperChanged must detect pending_events removal');
+  assert(html.includes('分红入账') && html.includes('id="dividends-summary"'),
+    'index.html must rename section to 分红入账 and include #dividends-summary');
+  assert(html.includes('id="metric-since-pending"') && html.includes('id="hero-pending-notice"'),
+    'index.html must include hero pending ex-dividend notice elements');
 
   console.log('selftest passed: all assertions succeeded.');
 }

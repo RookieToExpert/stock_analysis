@@ -373,6 +373,7 @@ window.PAPER = {
       "extra_shares": 0
     }
   ],
+  "pending_events": [],
   "latest_nav": {
     "date": "2026-12-24",
     "stock_value": 907249.0,

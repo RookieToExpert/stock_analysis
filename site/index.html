@@ -268,6 +268,17 @@
       min-height: 20px;
     }
 
+    .pending-notice {
+      margin: 6px 0 0;
+      font-size: 13px;
+      color: var(--muted-text);
+      line-height: 1.5;
+    }
+
+    .pending-notice[hidden] {
+      display: none;
+    }
+
     .mdd-item {
       cursor: default;
       transition: color 160ms ease;
@@ -652,6 +663,36 @@
       padding-left: 16px;
     }
 
+    /* Holdings header & allocation summary */
+    .holdings-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 6px 24px;
+      margin: 0 0 18px;
+    }
+
+    .holdings-header-main {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 4px 16px;
+      min-width: 0;
+    }
+
+    .holdings-title {
+      margin: 0;
+    }
+
+    .allocation-summary,
+    .eval-window {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted-text);
+      line-height: 1.5;
+    }
+
     /* Holdings table */
     .holdings-table {
       width: 100%;
@@ -758,7 +799,8 @@
       line-height: 1.35;
     }
 
-    .sub-shares {
+    .sub-shares,
+    .sub-mv {
       display: none;
     }
 
@@ -789,6 +831,33 @@
       font-size: 15px;
       font-weight: 500;
       color: var(--text);
+    }
+
+    .dividends-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 6px 24px;
+      margin: 0 0 18px;
+    }
+
+    .dividends-title {
+      margin: 0;
+    }
+
+    .dividends-summary {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted-text);
+      line-height: 1.5;
+    }
+
+    .dividends-pending-notice {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: var(--muted-text);
+      line-height: 1.5;
     }
 
     .dividends-empty {
@@ -888,6 +957,12 @@
       height: 80px;
     }
 
+    @media (max-width: 820px) {
+      .col-spark {
+        display: none;
+      }
+    }
+
     @media (max-width: 639px) {
       .hero-header {
         padding: 20px 16px 8px;
@@ -958,13 +1033,15 @@
         margin-bottom: 96px;
       }
 
+      .col-mv,
       .col-weight,
       .col-spark,
       .col-shares {
         display: none;
       }
 
-      .sub-shares {
+      .sub-shares,
+      .sub-mv {
         display: inline;
       }
 
@@ -1032,6 +1109,7 @@
             <span class="metric" title="含已到账分红，相对 100 万建仓本金">
               <span class="metric-label">建仓以来</span>
               <span id="metric-since" class="num muted">--</span>
+              <span id="metric-since-pending" class="metric-note" hidden>含待入账除息</span>
             </span>
             <span class="metric" title="同期基准收益">
               <span class="metric-label">中证红利</span>
@@ -1058,6 +1136,7 @@
               <span id="metric-mdd-bench300" class="num metric-primary">--</span>
             </span>
           </div>
+          <p id="hero-pending-notice" class="pending-notice" hidden></p>
         </div>
 
         <div class="hero-right">
@@ -1120,12 +1199,20 @@
         <div id="chart-data-wrap" class="chart-data-scroll"></div>
       </details>
 
+      <div class="holdings-header">
+        <div class="holdings-header-main">
+          <h2 class="section-title holdings-title">持仓清单</h2>
+          <p id="allocation-summary" class="allocation-summary num"></p>
+        </div>
+        <p id="eval-window" class="eval-window"></p>
+      </div>
+
       <table class="holdings-table" aria-label="持仓清单">
         <thead>
           <tr>
             <th scope="col">名称</th>
             <th scope="col" class="col-num col-shares" title="当前持有股数；ETF 为份数，有送转时下方注明建仓股数">持股</th>
-            <th scope="col" class="col-num" title="买入均价，含佣金和滑点">成本</th>
+            <th scope="col" class="col-num" title="买入均价，含佣金和滑点；发生送转股时按当前股数折算摊薄成本">成本</th>
             <th scope="col" class="col-num">现价</th>
             <th scope="col" class="col-num" id="th-day" aria-sort="none">
               <button type="button" class="sort-btn" data-sort="dayPct">
@@ -1136,6 +1223,12 @@
             <th scope="col" class="col-num" id="th-since" aria-sort="none" title="含已到账分红">
               <button type="button" class="sort-btn" data-sort="sincePct" title="含已到账分红">
                 <span>建仓以来</span>
+                <span class="sort-indicator" aria-hidden="true"></span>
+              </button>
+            </th>
+            <th scope="col" class="col-num col-mv" id="th-mv" aria-sort="none">
+              <button type="button" class="sort-btn" data-sort="marketValue">
+                <span>市值</span>
                 <span class="sort-indicator" aria-hidden="true"></span>
               </button>
             </th>
@@ -1152,8 +1245,11 @@
       </table>
     </section>
 
-    <section class="dividends-section" aria-label="分红到账">
-      <h2 class="section-title">分红到账</h2>
+    <section class="dividends-section" aria-label="分红入账">
+      <div class="dividends-header">
+        <h2 class="section-title dividends-title">分红入账</h2>
+        <p id="dividends-summary" class="dividends-summary num"></p>
+      </div>
       <div id="dividends-content"></div>
     </section>
 
@@ -1190,6 +1286,9 @@
       var COLOR_DOWN = '#3DBE7A';
 
       var DIVIDENDS_EMPTY_TEXT = '还没有分红到账。除息日当天收盘后自动入账，这里会出现记录。';
+      var STOCK_MAX_COUNT = 20;
+      var STOCK_NEAR_CAP_WEIGHT = 0.09;
+      var STOCK_CAP_WEIGHT = 0.10;
 
       function escapeHtml(str) {
         return String(str == null ? '' : str)
@@ -2339,6 +2438,420 @@
         return true;
       }
 
+      function computeDilutedCost(cost, initialShares, shares) {
+        var c = Number(cost);
+        var init = Number(initialShares);
+        var cur = Number(shares);
+        if (Number.isFinite(c) && c > 0 && Number.isFinite(init) && init > 0 &&
+          Number.isFinite(cur) && cur > 0 && cur !== init) {
+          return {
+            cost: c,
+            dilutedCost: (c * init) / cur,
+            isDiluted: true
+          };
+        }
+        return {
+          cost: Number.isFinite(c) && c > 0 ? c : null,
+          dilutedCost: Number.isFinite(c) && c > 0 ? c : null,
+          isDiluted: false
+        };
+      }
+
+      function allocatePercentageBps(weights) {
+        var list = Array.isArray(weights) ? weights : [];
+        var n = list.length;
+        if (n === 0) return [];
+        var sum = 0;
+        for (var i = 0; i < n; i++) {
+          var v = Number(list[i]);
+          if (Number.isFinite(v) && v > 0) sum += v;
+        }
+        if (!(sum > 0)) {
+          return new Array(n).fill(0);
+        }
+        var floors = [];
+        var rems = [];
+        var floorSum = 0;
+        for (var j = 0; j < n; j++) {
+          var raw = (Math.max(0, Number(list[j]) || 0) / sum) * 10000;
+          var fl = Math.floor(raw);
+          floors.push(fl);
+          floorSum += fl;
+          rems.push({ idx: j, rem: raw - fl });
+        }
+        var deficit = 10000 - floorSum;
+        rems.sort(function (a, b) {
+          if (Math.abs(b.rem - a.rem) > 1e-12) return b.rem - a.rem;
+          return a.idx - b.idx;
+        });
+        for (var k = 0; k < deficit && k < rems.length; k++) {
+          floors[rems[k].idx] += 1;
+        }
+        return floors;
+      }
+
+      function computeAllocationSummary(portfolioOrItems, cashArg, totalAssetArg) {
+        var items;
+        var cashValue;
+        if (portfolioOrItems && !Array.isArray(portfolioOrItems) && Array.isArray(portfolioOrItems.items)) {
+          items = portfolioOrItems.items;
+          cashValue = Number(portfolioOrItems.cash) || 0;
+        } else {
+          items = Array.isArray(portfolioOrItems) ? portfolioOrItems : [];
+          cashValue = Number(cashArg) || 0;
+        }
+        var stockCount = 0;
+        var stockValue = 0;
+        var etfValue = 0;
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          var mv = Number(it.marketValue) || 0;
+          if (it.isEtf) {
+            etfValue += mv;
+          } else {
+            stockCount += 1;
+            stockValue += mv;
+          }
+        }
+        var computedTotal = stockValue + etfValue + cashValue;
+        var totalAsset = Number.isFinite(Number(totalAssetArg)) && Number(totalAssetArg) > 0
+          ? Number(totalAssetArg)
+          : computedTotal;
+        var stockWeight = totalAsset > 0 ? stockValue / totalAsset : 0;
+        var etfWeight = totalAsset > 0 ? etfValue / totalAsset : 0;
+        var cashWeight = totalAsset > 0 ? cashValue / totalAsset : 0;
+        var bps = allocatePercentageBps([stockWeight, etfWeight, cashWeight]);
+        return {
+          stockCount: stockCount,
+          stockMaxCount: STOCK_MAX_COUNT,
+          stockValue: stockValue,
+          etfValue: etfValue,
+          cashValue: cashValue,
+          totalAsset: totalAsset,
+          stockWeight: stockWeight,
+          etfWeight: etfWeight,
+          cashWeight: cashWeight,
+          stockBps: bps[0] || 0,
+          etfBps: bps[1] || 0,
+          cashBps: bps[2] || 0,
+          stockPctText: ((bps[0] || 0) / 100).toFixed(2) + '%',
+          etfPctText: ((bps[1] || 0) / 100).toFixed(2) + '%',
+          cashPctText: ((bps[2] || 0) / 100).toFixed(2) + '%'
+        };
+      }
+
+      function formatAllocationSummary(allocation, quotesReady) {
+        if (!allocation) return '';
+        var ready = quotesReady !== false;
+        var stockPrefix = '股票 ' + allocation.stockCount + ' / ' + allocation.stockMaxCount + ' 只 ';
+        if (!ready) {
+          return stockPrefix + '--（--） / 红利 ETF --（--） / 现金 ' +
+            formatMoney(allocation.cashValue) + ' 元（--）';
+        }
+        return stockPrefix + formatMoney(allocation.stockValue) + ' 元（' + allocation.stockPctText + '） / ' +
+          '红利 ETF ' + formatMoney(allocation.etfValue) + ' 元（' + allocation.etfPctText + '） / ' +
+          '现金 ' + formatMoney(allocation.cashValue) + ' 元（' + allocation.cashPctText + '）';
+      }
+
+      var KNOWN_FIRST_EVAL_TRADING_DAY = {
+        '2017-05': 2,
+        '2017-09': 1,
+        '2018-05': 2,
+        '2018-09': 3,
+        '2019-05': 6,
+        '2019-09': 2,
+        '2020-05': 6,
+        '2020-09': 1,
+        '2021-05': 6,
+        '2021-09': 1,
+        '2022-05': 5,
+        '2022-09': 1,
+        '2023-05': 4,
+        '2023-09': 1,
+        '2024-05': 6,
+        '2024-09': 2,
+        '2025-05': 6,
+        '2025-09': 1,
+        '2026-05': 6,
+        '2026-09': 1
+      };
+
+      function firstEvalTradingDayOfMonth(year, month) {
+        var key = String(year) + '-' + String(month).padStart(2, '0');
+        if (Object.prototype.hasOwnProperty.call(KNOWN_FIRST_EVAL_TRADING_DAY, key)) {
+          return KNOWN_FIRST_EVAL_TRADING_DAY[key];
+        }
+        var startDay = month === 5 ? 6 : 1;
+        for (var d = startDay; d <= 15; d++) {
+          var dow = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
+          if (dow >= 1 && dow <= 5) {
+            return d;
+          }
+        }
+        return startDay;
+      }
+
+      function computeNextEvalWindow(now, asOf) {
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
+        var p = getShanghaiParts(refDate);
+        var year = p.year;
+        var month = p.month;
+        var day = p.day;
+
+        var asOfYear = null;
+        var asOfMonth = null;
+        if (typeof asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(asOf.trim())) {
+          var trimmed = asOf.trim();
+          asOfYear = Number(trimmed.slice(0, 4));
+          asOfMonth = Number(trimmed.slice(5, 7));
+        }
+
+        function isCurrentEvalDone(targetMonth) {
+          if (asOfYear !== null && asOfMonth !== null) {
+            if (asOfYear > year || (asOfYear === year && asOfMonth >= targetMonth)) {
+              return true;
+            }
+          }
+          return day > firstEvalTradingDayOfMonth(year, targetMonth);
+        }
+
+        var nextYear = year;
+        var nextMonth = 5;
+        if (month < 5) {
+          nextYear = year;
+          nextMonth = 5;
+        } else if (month === 5) {
+          if (isCurrentEvalDone(5)) {
+            nextYear = year;
+            nextMonth = 9;
+          } else {
+            nextYear = year;
+            nextMonth = 5;
+          }
+        } else if (month < 9) {
+          nextYear = year;
+          nextMonth = 9;
+        } else if (month === 9) {
+          if (isCurrentEvalDone(9)) {
+            nextYear = year + 1;
+            nextMonth = 5;
+          } else {
+            nextYear = year;
+            nextMonth = 9;
+          }
+        } else {
+          nextYear = year + 1;
+          nextMonth = 5;
+        }
+
+        return {
+          year: nextYear,
+          month: nextMonth,
+          text: '下次评价窗口：' + nextYear + ' 年 ' + nextMonth + ' 月首个交易日'
+        };
+      }
+
+      function formatPrice(val, isEtf) {
+        if (!Number.isFinite(val)) return '暂无报价';
+        return val.toFixed(isEtf ? 3 : 2);
+      }
+
+      function sortHoldingsItems(items, sortKey, sortDir) {
+        var list = Array.isArray(items) ? items : [];
+        var key = sortKey || 'weight';
+        var dir = sortDir === 'asc' ? 'asc' : 'desc';
+        var stocks = [];
+        var etfs = [];
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].isEtf) etfs.push(list[i]);
+          else stocks.push(list[i]);
+        }
+        stocks.sort(function (a, b) {
+          var va = a[key];
+          var vb = b[key];
+          var aNull = !Number.isFinite(va);
+          var bNull = !Number.isFinite(vb);
+          if (aNull && bNull) return String(a.code || '').localeCompare(String(b.code || ''));
+          if (aNull) return 1;
+          if (bNull) return -1;
+          var diff = dir === 'asc' ? (va - vb) : (vb - va);
+          if (diff !== 0) return diff;
+          return String(a.code || '').localeCompare(String(b.code || ''));
+        });
+        return stocks.concat(etfs);
+      }
+
+      function formatHoldingCostCell(item) {
+        if (!item || !(Number(item.cost) > 0)) {
+          return {
+            mainText: '--',
+            subText: '',
+            title: '',
+            isDiluted: false,
+            html: '<span class="muted">--</span>'
+          };
+        }
+        var diluted = computeDilutedCost(item.cost, item.initialShares, item.shares);
+        if (diluted.isDiluted) {
+          var mainText = formatPrice(diluted.dilutedCost, item.isEtf);
+          var origText = formatPrice(diluted.cost, item.isEtf);
+          var subText = '原价 ' + origText;
+          var title = '除权摊薄成本 ' + mainText + '（建仓原价 ' + origText + '）';
+          return {
+            mainText: mainText,
+            subText: subText,
+            title: title,
+            isDiluted: true,
+            html: escapeHtml(mainText) + '<span class="stock-sub">' + escapeHtml(subText) + '</span>'
+          };
+        }
+        var plainText = formatPrice(diluted.cost, item.isEtf);
+        return {
+          mainText: plainText,
+          subText: '',
+          title: '',
+          isDiluted: false,
+          html: escapeHtml(plainText)
+        };
+      }
+
+      function roundRatioToBps(numeratorCents, denominatorCents) {
+        if (!(denominatorCents > 0) || !Number.isFinite(numeratorCents)) return 0;
+        var sign = numeratorCents < 0 ? -1 : 1;
+        var absNum = Math.abs(Math.round(numeratorCents));
+        var den = Math.round(denominatorCents);
+        var scaled = absNum * 10000;
+        var q = Math.floor(scaled / den);
+        var rem = scaled - q * den;
+        if (rem * 2 >= den) {
+          q += 1;
+        }
+        return sign * q;
+      }
+
+      function computeDividendsSummary(events, initialCapital, now) {
+        var list = Array.isArray(events) ? events : [];
+        var cap = Number(initialCapital) > 0 ? Number(initialCapital) : 1000000;
+        var capCents = Math.round(cap * 100);
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
+        var year = getShanghaiParts(refDate).year;
+        var yearPrefix = String(year) + '-';
+        var totalCents = 0;
+        var yearCents = 0;
+        for (var i = 0; i < list.length; i++) {
+          var ev = list[i];
+          var cash = Number(ev && ev.net_cash);
+          if (!Number.isFinite(cash)) continue;
+          var cents = Math.round(cash * 100);
+          totalCents += cents;
+          var dateStr = String((ev && (ev.booked_on || ev.ex_date)) || '').trim();
+          if (dateStr.indexOf(yearPrefix) === 0) {
+            yearCents += cents;
+          }
+        }
+        var totalNetCash = totalCents / 100;
+        var yearNetCash = yearCents / 100;
+        var ratioToInitial = capCents > 0 ? (totalCents / capCents) : 0;
+        var ratioBps = roundRatioToBps(totalCents, capCents);
+        var absBps = Math.abs(ratioBps);
+        var ratioPctText = (ratioBps < 0 ? '-' : '') +
+          Math.floor(absBps / 100) + '.' + String(absBps % 100).padStart(2, '0') + '%';
+        var summaryText = '累计已入账净分红 ' + formatMoney(totalNetCash) + ' 元 / ' +
+          year + ' 年已入账净分红 ' + formatMoney(yearNetCash) + ' 元 / ' +
+          '累计净分红占初始本金 ' + ratioPctText;
+        return {
+          year: year,
+          count: list.length,
+          totalNetCash: totalNetCash,
+          yearNetCash: yearNetCash,
+          ratioToInitial: ratioToInitial,
+          ratioBps: ratioBps,
+          ratioPctText: ratioPctText,
+          summaryText: summaryText
+        };
+      }
+
+      function resolvePendingEvents(paper, now) {
+        if (!paper || !Array.isArray(paper.pending_events) || paper.pending_events.length === 0) {
+          return [];
+        }
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
+        var todayStr = formatShanghaiDate(refDate);
+
+        var heldNames = Object.create(null);
+        var holdings = Array.isArray(paper.holdings) ? paper.holdings : [];
+        for (var i = 0; i < holdings.length; i++) {
+          if (holdings[i] && holdings[i].code && Number(holdings[i].shares) > 0) {
+            heldNames[String(holdings[i].code).trim()] = holdings[i].name || String(holdings[i].code).trim();
+          }
+        }
+        if (paper.etf && paper.etf.code && Number(paper.etf.shares) > 0) {
+          heldNames[String(paper.etf.code).trim()] = '红利 ETF';
+        }
+
+        var bookedKeys = Object.create(null);
+        var booked = Array.isArray(paper.events) ? paper.events : [];
+        for (var b = 0; b < booked.length; b++) {
+          var bev = booked[b];
+          if (bev && bev.code && bev.ex_date) {
+            bookedKeys[String(bev.code).trim() + '|' + String(bev.ex_date).trim()] = true;
+          }
+        }
+
+        var active = [];
+        var seen = Object.create(null);
+        for (var p = 0; p < paper.pending_events.length; p++) {
+          var pev = paper.pending_events[p];
+          if (!pev) continue;
+          var code = String(pev.code || '').trim();
+          var exDate = String(pev.ex_date || '').trim();
+          if (!code || exDate !== todayStr) continue;
+          if (!Object.prototype.hasOwnProperty.call(heldNames, code)) continue;
+          var key = code + '|' + exDate;
+          if (bookedKeys[key] || seen[key]) continue;
+          seen[key] = true;
+          active.push({
+            code: code,
+            name: pev.name || heldNames[code] || code,
+            ex_date: exDate,
+            cash_per_share: Number(pev.cash_per_share) || 0,
+            tax_rate: Number(pev.tax_rate) || 0,
+            net_cash: Number(pev.net_cash) || 0,
+            extra_shares: Number(pev.extra_shares) || 0
+          });
+        }
+        return active;
+      }
+
+      function formatPendingEventsNotice(activePending) {
+        if (!Array.isArray(activePending) || activePending.length === 0) {
+          return '';
+        }
+        var names = [];
+        var totalCents = 0;
+        var totalExtra = 0;
+        for (var i = 0; i < activePending.length; i++) {
+          var ev = activePending[i];
+          names.push(ev.name || ev.code);
+          if (Number.isFinite(Number(ev.net_cash)) && Number(ev.net_cash) > 0) {
+            totalCents += Math.round(Number(ev.net_cash) * 100);
+          }
+          if (Number.isFinite(Number(ev.extra_shares)) && Number(ev.extra_shares) > 0) {
+            totalExtra += Math.round(Number(ev.extra_shares));
+          }
+        }
+        var detailParts = [];
+        if (totalCents > 0) {
+          detailParts.push('预计净分红 ' + formatMoney(totalCents / 100) + ' 元');
+        }
+        if (totalExtra > 0) {
+          detailParts.push('送转 +' + totalExtra.toLocaleString('en-US') + ' 股');
+        }
+        var detailSuffix = detailParts.length > 0 ? ('（' + detailParts.join('，') + '）') : '';
+        return '今日除息待收盘入账：' + names.join('、') + detailSuffix +
+          '。入账前实时总资产、建仓以来收益及估算超额暂含除权缺口，收盘入账后自动更新。';
+      }
+
       function computePortfolio(paper, quotesMap) {
         var quotes = quotesMap || {};
         var cash = Number(paper && paper.cash) || 0;
@@ -2369,6 +2882,7 @@
           var cost = Number(src.cost) || 0;
           var initialShares = src.initial_shares != null ? Number(src.initial_shares) : shares;
           var dividendsCash = src.dividends_cash != null ? Number(src.dividends_cash) : 0;
+          var diluted = computeDilutedCost(cost, initialShares, shares);
           var mv = hasQuote ? (price * shares) : null;
           var prevMv = hasQuote ? (prevClose * shares) : null;
           var dayPct = hasQuote ? q.changePct : null;
@@ -2383,6 +2897,8 @@
             initialShares: initialShares,
             dividendsCash: dividendsCash,
             cost: cost,
+            dilutedCost: diluted.dilutedCost,
+            isDiluted: diluted.isDiluted,
             isEtf: Boolean(src.isEtf),
             hasQuote: hasQuote,
             timestamp: hasQuote ? (q.timestamp || '') : '',
@@ -2392,7 +2908,9 @@
             prevMarketValue: prevMv,
             dayPct: dayPct,
             sincePct: sincePct,
-            weight: null
+            weight: null,
+            needsCapReview: false,
+            isOverCap: false
           };
         }
 
@@ -2426,8 +2944,16 @@
           totalAsset = totalStockAndEtf + cash;
           prevTotalAsset = prevStockAndEtf + cash;
 
+          var totalMillis = Math.round(totalAsset * 1000);
+          var nearCapBps = Math.round(STOCK_NEAR_CAP_WEIGHT * 10000);
+          var capBps = Math.round(STOCK_CAP_WEIGHT * 10000);
           for (var k = 0; k < items.length; k++) {
-            items[k].weight = totalAsset > 0 ? items[k].marketValue / totalAsset : 0;
+            var w = totalAsset > 0 ? items[k].marketValue / totalAsset : 0;
+            items[k].weight = w;
+            var mvMillis = Math.round(items[k].marketValue * 1000);
+            var isStockQuoted = Boolean(!items[k].isEtf && items[k].hasQuote && totalMillis > 0);
+            items[k].needsCapReview = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * nearCapBps);
+            items[k].isOverCap = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * capBps);
           }
 
           dayChangeTotal = totalAsset - prevTotalAsset;
@@ -2435,6 +2961,7 @@
           sinceChangeTotal = totalAsset - initialCapital;
           sinceChangePct = initialCapital > 0 ? sinceChangeTotal / initialCapital : 0;
         }
+        var allocation = computeAllocationSummary(items, cash, totalAsset);
 
         return {
           items: items,
@@ -2442,6 +2969,7 @@
           benchRedQuote: quotes[redBenchCode] || null,
           bench300Quote: quotes[BENCH300_ETF] || null,
           cash: cash,
+          allocation: allocation,
           totalAsset: totalAsset,
           prevTotalAsset: prevTotalAsset,
           dayChangeTotal: dayChangeTotal,
@@ -3924,14 +4452,20 @@
           '</svg>';
       }
 
-      function renderDividendsSection(events) {
+      function renderDividendsSection(events, opts) {
         var list = Array.isArray(events) ? events.slice() : [];
+        var pendingList = opts && Array.isArray(opts.pendingEvents) ? opts.pendingEvents : [];
+        var pendingNotice = formatPendingEventsNotice(pendingList);
+        var pendingHtml = pendingNotice
+          ? '<p class="dividends-pending-notice">' + escapeHtml(pendingNotice) + '</p>'
+          : '';
         if (list.length === 0) {
           return {
             isEmpty: true,
             emptyText: DIVIDENDS_EMPTY_TEXT,
+            pendingNotice: pendingNotice,
             rows: [],
-            html: '<p class="dividends-empty">' + escapeHtml(DIVIDENDS_EMPTY_TEXT) + '</p>'
+            html: pendingHtml + '<p class="dividends-empty">' + escapeHtml(DIVIDENDS_EMPTY_TEXT) + '</p>'
           };
         }
         list.sort(function (a, b) {
@@ -3957,8 +4491,9 @@
           );
         }
         var html =
+          pendingHtml +
           '<div class="dividends-table-wrap">' +
-            '<table class="dividends-table" aria-label="分红到账记录">' +
+            '<table class="dividends-table" aria-label="分红入账记录">' +
               '<thead><tr>' +
                 '<th scope="col">名称</th>' +
                 '<th scope="col">除息日</th>' +
@@ -3973,6 +4508,7 @@
         return {
           isEmpty: false,
           emptyText: DIVIDENDS_EMPTY_TEXT,
+          pendingNotice: pendingNotice,
           rows: list,
           html: html
         };
@@ -4099,6 +4635,7 @@
         var postCloseFailCount = 0;
         var postCloseNextRetryMs = 0;
         var postCloseExhaustedDate = null;
+        var lastCalendarDate = null;
 
         function isWeekdayClosed(date) {
           var p = getShanghaiParts(date);
@@ -4134,6 +4671,7 @@
           lastQuoteMs = ms;
           lastMinuteMs = ms;
           lastDataMs = ms;
+          lastCalendarDate = formatShanghaiDate(d);
           if (isWeekdayClosed(d)) {
             postCloseInFlight = true;
             postCloseAttemptDate = todayStr;
@@ -4147,6 +4685,8 @@
           var trading = phase === 'trading';
           var todayStr = formatShanghaiDate(d);
           resetPostCloseIfNewDay(todayStr);
+          var dateChanged = Boolean(lastCalendarDate && lastCalendarDate !== todayStr);
+          lastCalendarDate = todayStr;
           var doQuotes = false;
           var doMinutes = false;
           var isPostClosePull = false;
@@ -4181,7 +4721,8 @@
             fetchQuotes: doQuotes,
             fetchMinutes: doMinutes,
             reloadData: doReloadData,
-            isPostClosePull: isPostClosePull
+            isPostClosePull: isPostClosePull,
+            dateChanged: dateChanged
           };
         }
 
@@ -4200,9 +4741,12 @@
               fetchMinutes: false,
               reloadData: false,
               isPostClosePull: false,
+              dateChanged: false,
               throttled: true
             };
           }
+          var dateChanged = Boolean(lastCalendarDate && lastCalendarDate !== todayStr);
+          lastCalendarDate = todayStr;
           lastImmediateMs = ms;
           lastDataMs = ms;
           inTrading = trading;
@@ -4223,6 +4767,7 @@
             fetchMinutes: doMinutes,
             reloadData: true,
             isPostClosePull: isPostClose,
+            dateChanged: dateChanged,
             throttled: false
           };
         }
@@ -4264,6 +4809,9 @@
         BENCH_RED_ETF: BENCH_RED_ETF,
         BENCH300_ETF: BENCH300_ETF,
         CHART_MODES: CHART_MODES,
+        STOCK_MAX_COUNT: STOCK_MAX_COUNT,
+        STOCK_NEAR_CAP_WEIGHT: STOCK_NEAR_CAP_WEIGHT,
+        STOCK_CAP_WEIGHT: STOCK_CAP_WEIGHT,
         benchmarkLabel: benchmarkLabel,
         isDailyMode: isDailyMode,
         getChartModeTitle: getChartModeTitle,
@@ -4312,6 +4860,16 @@
         buildStockIntradaySeries: buildStockIntradaySeries,
         diffFormattedNumber: diffFormattedNumber,
         computeHoldingSincePct: computeHoldingSincePct,
+        computeDilutedCost: computeDilutedCost,
+        allocatePercentageBps: allocatePercentageBps,
+        computeAllocationSummary: computeAllocationSummary,
+        formatAllocationSummary: formatAllocationSummary,
+        computeNextEvalWindow: computeNextEvalWindow,
+        sortHoldingsItems: sortHoldingsItems,
+        formatHoldingCostCell: formatHoldingCostCell,
+        computeDividendsSummary: computeDividendsSummary,
+        resolvePendingEvents: resolvePendingEvents,
+        formatPendingEventsNotice: formatPendingEventsNotice,
         computePortfolio: computePortfolio,
         maxDrawdown: maxDrawdown,
         computeBenchmarkSummary: computeBenchmarkSummary,
@@ -4329,6 +4887,7 @@
         hasPaperChanged: hasPaperChanged,
         createDataReloadController: createDataReloadController,
         createRefreshScheduler: createRefreshScheduler,
+        formatPrice: formatPrice,
         formatSignedPct: formatSignedPct,
         formatDrawdownPct: formatDrawdownPct,
         formatMoney: formatMoney,
@@ -4407,6 +4966,7 @@
         odoTimerId: null,
         lastQuoteRefresh: null,
         lastDataUpdatedAt: new Date(),
+        lastCalendarDate: Lib.formatShanghaiDate(new Date()),
         lastMarketPhase: null,
         hasLoadedQuotes: false,
         latestPortfolio: null,
@@ -4439,6 +4999,8 @@
         metricMddBench300: document.getElementById('metric-mdd-bench300'),
         metricDay: document.getElementById('metric-day'),
         metricSince: document.getElementById('metric-since'),
+        metricSincePending: document.getElementById('metric-since-pending'),
+        heroPendingNotice: document.getElementById('hero-pending-notice'),
         metricBench: document.getElementById('metric-bench'),
         summaryBench300: document.getElementById('summary-bench300'),
         metricBench300: document.getElementById('metric-bench300'),
@@ -4457,7 +5019,10 @@
         ribbonWrap: document.querySelector('.ribbon-wrap'),
         ribbon: document.getElementById('ribbon'),
         ribbonTooltip: document.getElementById('ribbon-tooltip'),
+        allocationSummary: document.getElementById('allocation-summary'),
+        evalWindow: document.getElementById('eval-window'),
         tbody: document.getElementById('holdings-body'),
+        dividendsSummary: document.getElementById('dividends-summary'),
         dividendsContent: document.getElementById('dividends-content'),
         footerText: document.getElementById('footer-text'),
         miniChartDock: document.getElementById('mini-chart-dock')
@@ -4699,12 +5264,10 @@
               delete state.ribbonNodes[rCode];
             }
           }
-
-          renderDividends();
           renderFooter();
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
-          render(false);
+          render(false, refDate);
           if (state.inspectMode === 'pinned' && Lib.isDailyMode(state.chartMode)) {
             renderChart(portfolio);
             var model = state.chartModel;
@@ -4739,10 +5302,15 @@
       });
 
       function reloadDataJs(now) {
-        return dataReloadController.reload(now || new Date()).then(function (res) {
+        var refNow = now instanceof Date ? now : new Date();
+        return dataReloadController.reload(refNow).then(function (res) {
           if (res && res.ok && !res.changed) {
-            state.lastDataUpdatedAt = now instanceof Date ? now : new Date();
-            renderStatus(state.latestPortfolio || computeCurrentPortfolio());
+            state.lastDataUpdatedAt = refNow;
+            if (Lib.formatShanghaiDate(refNow) !== state.lastCalendarDate) {
+              render(false, refNow);
+            } else {
+              renderStatus(state.latestPortfolio || computeCurrentPortfolio());
+            }
           }
           return res;
         });
@@ -6481,6 +7049,7 @@
         var map = {
           dayPct: document.getElementById('th-day'),
           sincePct: document.getElementById('th-since'),
+          marketValue: document.getElementById('th-mv'),
           weight: document.getElementById('th-weight')
         };
         var keys = Object.keys(map);
@@ -6498,8 +7067,50 @@
         }
       }
 
-      function renderTable(portfolio) {
+      function renderHoldingsHeader(portfolio, now) {
+        var refNow = now instanceof Date ? now : new Date();
+        var quotesReady = Boolean(
+          state.hasLoadedQuotes &&
+          portfolio &&
+          !portfolio.allFailed &&
+          !portfolio.hasMissingQuotes &&
+          !Lib.hasMixedPortfolioQuoteDates(portfolio)
+        );
+        var alloc = (portfolio && portfolio.allocation) || Lib.computeAllocationSummary(portfolio);
+        if (els.allocationSummary) {
+          els.allocationSummary.textContent = Lib.formatAllocationSummary(alloc, quotesReady);
+        }
+        if (els.evalWindow) {
+          els.evalWindow.textContent = Lib.computeNextEvalWindow(refNow, PAPER.as_of).text;
+        }
+      }
+
+      function renderPendingBanner(activePending) {
+        var hasPending = Array.isArray(activePending) && activePending.length > 0;
+        if (els.metricSincePending) {
+          els.metricSincePending.hidden = !hasPending;
+        }
+        if (els.heroPendingNotice) {
+          if (hasPending) {
+            els.heroPendingNotice.textContent = Lib.formatPendingEventsNotice(activePending);
+            els.heroPendingNotice.hidden = false;
+          } else {
+            els.heroPendingNotice.textContent = '';
+            els.heroPendingNotice.hidden = true;
+          }
+        }
+      }
+
+      function renderTable(portfolio, activePending, now) {
         updateSortHeaders();
+        var refNow = now instanceof Date ? now : new Date();
+        var pendingList = Array.isArray(activePending)
+          ? activePending
+          : Lib.resolvePendingEvents(PAPER, refNow);
+        var pendingByCode = Object.create(null);
+        for (var p = 0; p < pendingList.length; p++) {
+          pendingByCode[pendingList[p].code] = pendingList[p];
+        }
         var ordered = Lib.buildHoldingsRows(portfolio, state.sortKey, state.sortDir);
 
         var linkedCode = getLinkedStockCode();
@@ -6513,6 +7124,8 @@
             (item.initialShares !== item.shares
               ? '<span class="stock-sub">建仓 ' + Number(item.initialShares).toLocaleString('en-US') + unit + '</span>'
               : '');
+          var costCellInfo = Lib.formatHoldingCostCell(item);
+          var costTitleAttr = costCellInfo.title ? (' title="' + Lib.escapeHtml(costCellInfo.title) + '"') : '';
           var priceCell = item.hasQuote
             ? formatPrice(item.price, item.isEtf)
             : (state.hasLoadedQuotes ? '<span class="muted">暂无报价</span>' : '<span class="muted">--</span>');
@@ -6522,9 +7135,20 @@
           var sinceCell = item.hasQuote && Number.isFinite(item.sincePct)
             ? '<span class="' + Lib.trendClass(item.sincePct) + '">' + Lib.formatSignedPct(item.sincePct) + '</span>'
             : '<span class="muted">--</span>';
-          var weightCell = item.hasQuote && Number.isFinite(item.weight)
-            ? (item.weight * 100).toFixed(2) + '%'
+          var mvReady = item.hasQuote && Number.isFinite(item.marketValue);
+          var weightReady = item.hasQuote && Number.isFinite(item.weight);
+          var mvText = mvReady ? Lib.formatMoney(item.marketValue) : '--';
+          var mvCell = mvReady ? mvText : '<span class="muted">--</span>';
+          var weightText = weightReady ? ((item.weight * 100).toFixed(2) + '%') : '--';
+          var weightCell = weightReady
+            ? weightText + (item.needsCapReview ? '<span class="stock-sub">下次评价时复核</span>' : '')
             : '<span class="muted">--</span>';
+          var subMvText = mvReady
+            ? (' 市值 ' + mvText + (weightReady ? ('（' + weightText + '）' + (item.needsCapReview ? ' 下次评价时复核' : '')) : '（--）'))
+            : '';
+          var pendingSubHtml = pendingByCode[item.code]
+            ? '<span class="stock-sub">今日除息待入账</span>'
+            : '';
           var minEntry = state.minutes[item.code];
           var minPts = Array.isArray(minEntry) ? minEntry : (minEntry && Array.isArray(minEntry.points) ? minEntry.points : []);
           var sparkCell = item.hasQuote
@@ -6538,12 +7162,19 @@
 
           html.push(
             '<tr' + clsAttr + ' data-code="' + Lib.escapeHtml(item.code) + '" tabindex="0">' +
-              '<td><span class="stock-name">' + Lib.escapeHtml(item.name) + '</span><span class="stock-sub">' + Lib.escapeHtml(sub) + '<span class="sub-shares"> ' + sharesText + '</span></span></td>' +
+              '<td><span class="stock-name">' + Lib.escapeHtml(item.name) + '</span>' +
+                '<span class="stock-sub">' + Lib.escapeHtml(sub) +
+                  '<span class="sub-shares"> ' + sharesText + '</span>' +
+                  (subMvText ? '<span class="sub-mv">' + Lib.escapeHtml(subMvText) + '</span>' : '') +
+                '</span>' +
+                pendingSubHtml +
+              '</td>' +
               '<td class="col-num col-shares">' + sharesCell + '</td>' +
-              '<td class="col-num">' + (Number(item.cost) > 0 ? formatPrice(item.cost, item.isEtf) : '<span class="muted">--</span>') + '</td>' +
+              '<td class="col-num"' + costTitleAttr + '>' + costCellInfo.html + '</td>' +
               '<td class="col-num">' + priceCell + '</td>' +
               '<td class="col-num">' + dayCell + '</td>' +
               '<td class="col-num">' + sinceCell + '</td>' +
+              '<td class="col-num col-mv">' + mvCell + '</td>' +
               '<td class="col-num col-weight">' + weightCell + '</td>' +
               '<td class="col-spark">' + sparkCell + '</td>' +
             '</tr>'
@@ -6552,8 +7183,16 @@
         els.tbody.innerHTML = html.join('');
       }
 
-      function renderDividends() {
-        var res = Lib.renderDividendsSection(PAPER.events);
+      function renderDividends(activePending, now) {
+        var refNow = now instanceof Date ? now : new Date();
+        var pendingList = Array.isArray(activePending)
+          ? activePending
+          : Lib.resolvePendingEvents(PAPER, refNow);
+        if (els.dividendsSummary) {
+          var divSummary = Lib.computeDividendsSummary(PAPER.events, PAPER.initial_capital, refNow);
+          els.dividendsSummary.textContent = divSummary.summaryText;
+        }
+        var res = Lib.renderDividendsSection(PAPER.events, { pendingEvents: pendingList });
         els.dividendsContent.innerHTML = res.html;
       }
 
@@ -6572,13 +7211,17 @@
         els.footerText.textContent = base;
       }
 
-      function render(allowOdometer) {
+      function render(allowOdometer, now) {
+        var refNow = now instanceof Date ? now : new Date();
+        state.lastCalendarDate = Lib.formatShanghaiDate(refNow);
         var portfolio = computeCurrentPortfolio();
         state.latestPortfolio = portfolio;
+        var activePending = Lib.resolvePendingEvents(PAPER, refNow);
         var count = portfolio.items.filter(function (it) { return !it.isEtf; }).length;
         els.scrollHoldingsLabel.textContent = '持仓 ' + count + ' 只';
         renderStatus(portfolio);
         renderLiveSummary(portfolio, Boolean(allowOdometer));
+        renderPendingBanner(activePending);
         if (state.inspectMode === 'pinned') {
           if (state.chartMode === 'today' && state.pinnedWasLatest) {
             refreshPinnedLatestChart(portfolio);
@@ -6591,7 +7234,9 @@
           state.chartDirty = true;
         }
         renderRibbon(portfolio);
-        renderTable(portfolio);
+        renderHoldingsHeader(portfolio, refNow);
+        renderTable(portfolio, activePending, refNow);
+        renderDividends(activePending, refNow);
         updateLinkedStockVisuals();
       }
 
@@ -6862,6 +7507,8 @@
 
       function executeRefreshActions(actions, now) {
         if (!actions) return;
+        var refNow = now instanceof Date ? now : new Date();
+        var dateRolled = Boolean(actions.dateChanged || Lib.formatShanghaiDate(refNow) !== state.lastCalendarDate);
         var finishPostClose = function (portfolio) {
           if (actions.isPostClosePull) {
             var confirmNow = new Date();
@@ -6878,11 +7525,13 @@
           fetchQuotes().then(finishPostClose);
         } else if (actions.fetchMinutes) {
           fetchAllMinutes();
+        } else if (dateRolled) {
+          render(false, refNow);
         } else if (actions.phase && actions.phase !== state.lastMarketPhase) {
           renderStatus(state.latestPortfolio || computeCurrentPortfolio());
         }
         if (actions.reloadData) {
-          reloadDataJs(now);
+          reloadDataJs(refNow);
         }
       }
 
