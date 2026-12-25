@@ -3745,12 +3745,15 @@
           var ms = d.getTime();
           var todayStr = formatShanghaiDate(d);
           var hadCatchup = needsMinuteCatchup;
+          if (!hadCatchup) {
+            return false;
+          }
           needsMinuteCatchup = false;
           lastMinuteMs = ms;
           if (isTradingTime(d, getQuoteCtx(d, todayStr))) {
             inTrading = true;
           }
-          return hadCatchup;
+          return true;
         }
 
         function tick(now) {
@@ -6336,14 +6339,16 @@
         var refNow = now || new Date();
         if (actions.fetchQuotes) {
           fetchQuotes(refNow).then(function (report) {
-            if (actions.fetchMinutes || (report && report.needsMinuteCatchup)) {
+            var isCatchup = !!(report && report.needsMinuteCatchup);
+            if (actions.fetchMinutes || isCatchup) {
               var minuteNow = new Date();
-              scheduler.consumeMinuteCatchup(minuteNow);
+              if (isCatchup) {
+                scheduler.consumeMinuteCatchup(minuteNow);
+              }
               return fetchAllMinutes(minuteNow);
             }
           });
         } else if (actions.fetchMinutes) {
-          scheduler.consumeMinuteCatchup(refNow);
           fetchAllMinutes(refNow);
         } else if (actions.phase && actions.phase !== state.lastMarketPhase) {
           var portfolio = state.latestPortfolio || computeCurrentPortfolio();

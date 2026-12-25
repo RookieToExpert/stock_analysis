@@ -1735,36 +1735,98 @@ async function run() {
     return { promise, resolve, reject };
   }
 
-  // 29a. Pre-open request (09:29:59) returning stale quote at 09:30:01 must NOT mark session stale before an in-session fetch
-  const crossOpenSchedA = Lib.createRefreshScheduler({
-    quoteIntervalMs: 30000,
-    minuteIntervalMs: 120000,
-    staleProbeIntervalMs: 600000,
-  });
-  crossOpenSchedA.markInitialLoad(new Date('2027-01-04T09:29:58+08:00'));
-  const repCrossOpenA = crossOpenSchedA.reportQuoteDate(
-    '2026-12-31',
-    new Date('2027-01-04T09:30:01+08:00'),
-    new Date('2027-01-04T09:29:59+08:00')
-  );
-  assert.strictEqual(repCrossOpenA.phase, 'trading', 'pre-open request returning after 09:30 must not mark trading day closed');
-  assert.strictEqual(repCrossOpenA.isStale, false);
-  const tickOpenA = crossOpenSchedA.tick(new Date('2027-01-04T09:30:02+08:00'));
-  assert.strictEqual(tickOpenA.phase, 'trading');
-  assert.strictEqual(tickOpenA.trading, true);
-  assert.strictEqual(tickOpenA.fetchQuotes, true, '09:30:02 first tick must actively fetch post-open quotes');
-  assert.strictEqual(tickOpenA.fetchMinutes, true);
+  // 29a. Pre-open focus request (09:29:59) returning stale quote at 09:30:01 + full callback chain must NOT consume open refresh
+  {
+    let clock = new Date('2027-01-04T09:29:50+08:00');
+    const crossOpenSchedA = Lib.createRefreshScheduler({
+      quoteIntervalMs: 30000,
+      minuteIntervalMs: 120000,
+      staleProbeIntervalMs: 600000,
+      focusDebounceMs: 2000,
+    });
+    crossOpenSchedA.markInitialLoad(clock);
+
+    const quoteCalls = [];
+    const minuteCalls = [];
+    const quoteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      quoteCalls.push({ startedAt, def });
+      return def.promise.then((qDate) => crossOpenSchedA.reportQuoteDate(qDate, clock, startedAt));
+    }, () => clock);
+    const minuteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      minuteCalls.push({ startedAt, def });
+      return def.promise;
+    }, () => clock);
+
+    // Mirror page executeRefreshActions callback chain
+    function simExecute(actions, refNow) {
+      if (actions.fetchQuotes) {
+        return quoteRunner.run(refNow).then((report) => {
+          if (actions.fetchMinutes || (report && report.needsMinuteCatchup)) {
+            const consumed = crossOpenSchedA.consumeMinuteCatchup(clock);
+            assert.strictEqual(consumed, !!(report && report.needsMinuteCatchup));
+            return minuteRunner.run(clock);
+          }
+          return null;
+        });
+      }
+      if (actions.fetchMinutes) {
+        return minuteRunner.run(refNow);
+      }
+      return Promise.resolve(null);
+    }
+
+    clock = new Date('2027-01-04T09:29:59+08:00');
+    const focusActions = crossOpenSchedA.onImmediateRefresh(clock);
+    assert.strictEqual(focusActions.throttled, false);
+    assert.strictEqual(focusActions.fetchQuotes, true);
+    assert.strictEqual(focusActions.fetchMinutes, true);
+    const pFocusChain = simExecute(focusActions, clock);
+    assert.strictEqual(quoteCalls.length, 1);
+
+    // Pre-open focus request resolves at 09:30:01 with yesterday's quote
+    clock = new Date('2027-01-04T09:30:01+08:00');
+    quoteCalls[0].def.resolve('2026-12-31');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.strictEqual(minuteCalls.length, 1, 'focus minute follow-up ran at 09:30:01');
+    // Even if consumeMinuteCatchup is called directly with no pending catchup, it must be a no-op
+    assert.strictEqual(crossOpenSchedA.consumeMinuteCatchup(clock), false);
+
+    // First post-open tick at 09:30:02 MUST still fetch opening quotes and minutes
+    clock = new Date('2027-01-04T09:30:02+08:00');
+    const tickOpenA = crossOpenSchedA.tick(clock);
+    assert.strictEqual(tickOpenA.phase, 'trading');
+    assert.strictEqual(tickOpenA.trading, true);
+    assert.strictEqual(tickOpenA.fetchQuotes, true, '09:30:02 first tick must actively fetch post-open quotes');
+    assert.strictEqual(tickOpenA.fetchMinutes, true, '09:30:02 first tick must actively fetch post-open minutes');
+
+    const pOpenChain = simExecute(tickOpenA, clock);
+    assert.strictEqual(quoteCalls.length, 2, '09:30:02 tick must launch a real post-open quote request');
+
+    clock = new Date('2027-01-04T09:30:03+08:00');
+    quoteCalls[1].def.resolve('2027-01-04');
+    minuteCalls[0].def.resolve('ok');
+    await pFocusChain;
+    for (let i = 1; i < minuteCalls.length; i += 1) {
+      minuteCalls[i].def.resolve('ok');
+    }
+    await pOpenChain;
+  }
 
   // Once a real post-open request (started 09:30:02) confirms stale quote on a holiday (2027-01-01), throttling engages
   const crossOpenHoliday = Lib.createRefreshScheduler({ staleProbeIntervalMs: 600000 });
-  crossOpenHoliday.markInitialLoad(new Date('2027-01-01T09:29:58+08:00'));
+  crossOpenHoliday.markInitialLoad(new Date('2027-01-01T09:29:50+08:00'));
+  crossOpenHoliday.onImmediateRefresh(new Date('2027-01-01T09:29:59+08:00'));
   crossOpenHoliday.reportQuoteDate(
     '2026-12-31',
     new Date('2027-01-01T09:30:01+08:00'),
     new Date('2027-01-01T09:29:59+08:00')
   );
+  assert.strictEqual(crossOpenHoliday.consumeMinuteCatchup(new Date('2027-01-01T09:30:01+08:00')), false);
   const holidayOpenProbe = crossOpenHoliday.tick(new Date('2027-01-01T09:30:02+08:00'));
-  assert.strictEqual(holidayOpenProbe.fetchQuotes, true, 'holiday must still issue one post-open probe after pre-open response');
+  assert.strictEqual(holidayOpenProbe.fetchQuotes, true, 'holiday must still issue one post-open probe after pre-open focus response');
   const repHolidayPostOpen = crossOpenHoliday.reportQuoteDate(
     '2026-12-31',
     new Date('2027-01-01T09:30:03+08:00'),
@@ -1773,6 +1835,16 @@ async function run() {
   assert.strictEqual(repHolidayPostOpen.phase, 'closed');
   assert.strictEqual(repHolidayPostOpen.isStale, true);
   assert.strictEqual(crossOpenHoliday.tick(new Date('2027-01-01T09:30:35+08:00')).fetchQuotes, false);
+
+  // Verify executeRefreshActions only consumes catchup when needsMinuteCatchup is set
+  {
+    const execStart = html.indexOf('function executeRefreshActions(');
+    const execEnd = html.indexOf('function triggerImmediateRefresh()', execStart);
+    const execBody = html.slice(execStart, execEnd);
+    assert(execBody.includes('if (isCatchup)'), 'executeRefreshActions must guard consumeMinuteCatchup with isCatchup');
+    const elseBranch = execBody.slice(execBody.indexOf('else if (actions.fetchMinutes)'));
+    assert(!elseBranch.includes('consumeMinuteCatchup'), 'non-catchup fetchMinutes branch must not call consumeMinuteCatchup');
+  }
 
   // 29b. Pre-open request (09:29:59) + 09:30:00 tick while in flight: must serially issue a fresh post-open request
   {
