@@ -1651,15 +1651,16 @@ async function run() {
   assert.strictEqual(nextTickAfterFocus.fetchQuotes, true);
   assert.strictEqual(nextTickAfterFocus.fetchMinutes, false, 'consumed catchup must not trigger duplicate minute fetch on next tick');
 
-  const fetchQuotesStart = html.indexOf('function fetchQuotes()');
+  const fetchQuotesStart = html.indexOf('function runFetchQuotesOnce(');
   const fetchQuotesEnd = html.indexOf('var dataReloadController =', fetchQuotesStart);
   const fetchQuotesBody = html.slice(fetchQuotesStart, fetchQuotesEnd);
   assert(!fetchQuotesBody.includes('fetchAllMinutes('), 'fetchQuotes must not directly invoke fetchAllMinutes');
-  assert(fetchQuotesBody.includes('quotesInFlight'), 'fetchQuotes must guard against concurrent overlapping loads');
-  const fetchMinStart = html.indexOf('function fetchAllMinutes()');
+  assert(fetchQuotesBody.includes('quotesRunner') && fetchQuotesBody.includes('createPhaseAwareRunner'), 'fetchQuotes must use phase-aware single-flight runner');
+  assert(fetchQuotesBody.includes('requestStartedAt'), 'fetchQuotes must pass requestStartedAt to reportQuoteDate');
+  const fetchMinStart = html.indexOf('function runFetchAllMinutesOnce(');
   const fetchMinEnd = html.indexOf('function computeCurrentPortfolio()', fetchMinStart);
   const fetchMinBody = html.slice(fetchMinStart, fetchMinEnd);
-  assert(fetchMinBody.includes('minutesInFlight'), 'fetchAllMinutes must guard against concurrent overlapping loads');
+  assert(fetchMinBody.includes('minutesRunner') && fetchMinBody.includes('createPhaseAwareRunner'), 'fetchAllMinutes must use phase-aware single-flight runner');
 
   // 28d. Pre-open same-day 09:25 quote must NOT be labeled 收盘估算 or enter estimated state; cross-day unbooked close stays
   const preOpenSameDayTime = new Date('2027-01-04T09:26:00+08:00');
@@ -1722,6 +1723,172 @@ async function run() {
   assert.strictEqual(tickAfterFuture.phase, 'trading');
   assert.strictEqual(tickAfterFuture.trading, true);
   assert.strictEqual(tickAfterFuture.fetchQuotes, true, 'scheduler must continue polling after abnormal future quoteDate');
+
+  // 29. Round-3 regression tests: cross-open / cross-close async requests and phase-aware single-flight runner
+  function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  // 29a. Pre-open request (09:29:59) returning stale quote at 09:30:01 must NOT mark session stale before an in-session fetch
+  const crossOpenSchedA = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+  });
+  crossOpenSchedA.markInitialLoad(new Date('2027-01-04T09:29:58+08:00'));
+  const repCrossOpenA = crossOpenSchedA.reportQuoteDate(
+    '2026-12-31',
+    new Date('2027-01-04T09:30:01+08:00'),
+    new Date('2027-01-04T09:29:59+08:00')
+  );
+  assert.strictEqual(repCrossOpenA.phase, 'trading', 'pre-open request returning after 09:30 must not mark trading day closed');
+  assert.strictEqual(repCrossOpenA.isStale, false);
+  const tickOpenA = crossOpenSchedA.tick(new Date('2027-01-04T09:30:02+08:00'));
+  assert.strictEqual(tickOpenA.phase, 'trading');
+  assert.strictEqual(tickOpenA.trading, true);
+  assert.strictEqual(tickOpenA.fetchQuotes, true, '09:30:02 first tick must actively fetch post-open quotes');
+  assert.strictEqual(tickOpenA.fetchMinutes, true);
+
+  // Once a real post-open request (started 09:30:02) confirms stale quote on a holiday (2027-01-01), throttling engages
+  const crossOpenHoliday = Lib.createRefreshScheduler({ staleProbeIntervalMs: 600000 });
+  crossOpenHoliday.markInitialLoad(new Date('2027-01-01T09:29:58+08:00'));
+  crossOpenHoliday.reportQuoteDate(
+    '2026-12-31',
+    new Date('2027-01-01T09:30:01+08:00'),
+    new Date('2027-01-01T09:29:59+08:00')
+  );
+  const holidayOpenProbe = crossOpenHoliday.tick(new Date('2027-01-01T09:30:02+08:00'));
+  assert.strictEqual(holidayOpenProbe.fetchQuotes, true, 'holiday must still issue one post-open probe after pre-open response');
+  const repHolidayPostOpen = crossOpenHoliday.reportQuoteDate(
+    '2026-12-31',
+    new Date('2027-01-01T09:30:03+08:00'),
+    new Date('2027-01-01T09:30:02+08:00')
+  );
+  assert.strictEqual(repHolidayPostOpen.phase, 'closed');
+  assert.strictEqual(repHolidayPostOpen.isStale, true);
+  assert.strictEqual(crossOpenHoliday.tick(new Date('2027-01-01T09:30:35+08:00')).fetchQuotes, false);
+
+  // 29b. Pre-open request (09:29:59) + 09:30:00 tick while in flight: must serially issue a fresh post-open request
+  {
+    let clock = new Date('2027-01-04T09:29:59+08:00');
+    const sched = Lib.createRefreshScheduler({ quoteIntervalMs: 30000, staleProbeIntervalMs: 600000 });
+    sched.markInitialLoad(clock);
+    const quoteCalls = [];
+    const quoteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      quoteCalls.push({ startedAt, def });
+      return def.promise.then((qDate) => sched.reportQuoteDate(qDate, clock, startedAt));
+    }, () => clock);
+
+    const pPreOpen = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1);
+
+    clock = new Date('2027-01-04T09:30:00+08:00');
+    const tickAt0930 = sched.tick(clock);
+    assert.strictEqual(tickAt0930.fetchQuotes, true);
+    const pOpen = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1, 'follow-up must wait serially until pre-open request finishes');
+    assert.strictEqual(quoteRunner.hasPending(), true);
+
+    clock = new Date('2027-01-04T09:30:01+08:00');
+    quoteCalls[0].def.resolve('2026-12-31');
+    const rep1 = await pPreOpen;
+    assert.strictEqual(rep1.isStale, false);
+    assert.strictEqual(quoteCalls.length, 2, 'must immediately launch post-open quote request after pre-open settles');
+    assert.strictEqual(quoteCalls[1].startedAt.getTime(), clock.getTime());
+
+    clock = new Date('2027-01-04T09:30:02+08:00');
+    quoteCalls[1].def.resolve('2027-01-04');
+    const rep2 = await pOpen;
+    assert.strictEqual(rep2.phase, 'trading');
+    assert.strictEqual(rep2.isStale, false);
+
+    clock = new Date('2027-01-04T09:30:31+08:00');
+    assert.strictEqual(sched.tick(clock).fetchQuotes, true, 'must keep 30s polling after post-open recovery');
+  }
+
+  // 29c. Pre-close focus request (14:59:59) + 15:00:02 post-close pull: must serially fetch closing quotes after 15:00:03
+  {
+    let clock = new Date('2027-01-04T14:59:59+08:00');
+    const sched = Lib.createRefreshScheduler({ quoteIntervalMs: 30000, minuteIntervalMs: 120000 });
+    sched.markInitialLoad(new Date('2027-01-04T14:50:00+08:00'));
+    sched.reportQuoteDate('2027-01-04', new Date('2027-01-04T14:50:01+08:00'), new Date('2027-01-04T14:50:00+08:00'));
+
+    const quoteCalls = [];
+    const quoteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      quoteCalls.push({ startedAt, def });
+      return def.promise;
+    }, () => clock);
+
+    const focusAct = sched.onImmediateRefresh(clock);
+    assert.strictEqual(focusAct.fetchQuotes, true);
+    const pFocus = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1);
+
+    clock = new Date('2027-01-04T15:00:02+08:00');
+    const postCloseAct = sched.tick(clock);
+    assert.strictEqual(postCloseAct.isPostClosePull, true);
+    assert.strictEqual(postCloseAct.fetchQuotes, true);
+    const pClose = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1, 'post-close pull queues serially behind 14:59:59 request');
+
+    // Another call in the same closed phase while queued must coalesce into the single pending follow-up
+    clock = new Date('2027-01-04T15:00:02.500+08:00');
+    const pCloseDup = quoteRunner.run(clock);
+    assert.strictEqual(pCloseDup, pClose, 'multiple follow-up calls in same phase must coalesce');
+
+    clock = new Date('2027-01-04T15:00:03+08:00');
+    quoteCalls[0].def.resolve({ ts: '20270104145958' });
+    const resFocus = await pFocus;
+    assert.strictEqual(resFocus.ts, '20270104145958');
+    assert.strictEqual(quoteCalls.length, 2, 'must fire serial post-close quote fetch once 14:59:59 settles');
+
+    clock = new Date('2027-01-04T15:00:04+08:00');
+    quoteCalls[1].def.resolve({ ts: '20270104150000' });
+    const resClose = await pClose;
+    assert.strictEqual(resClose.ts, '20270104150000', 'post-close caller receives final closing quote');
+    assert.strictEqual(quoteCalls.length, 2, 'coalesced follow-up must not trigger a third request');
+  }
+
+  // 29d. Minute request crossing 15:00 close + same-phase concurrency deduplication
+  {
+    let clock = new Date('2027-01-04T14:59:59+08:00');
+    const minCalls = [];
+    const minRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      minCalls.push({ startedAt, def });
+      return def.promise;
+    }, () => clock);
+
+    const pMin1 = minRunner.run(clock);
+    // Same-phase concurrent call at 14:59:59.5 must be deduplicated
+    clock = new Date('2027-01-04T14:59:59.500+08:00');
+    const pMin1Dup = minRunner.run(clock);
+    assert.strictEqual(pMin1Dup, pMin1, 'same-phase concurrent minute calls must share in-flight promise');
+    assert.strictEqual(minCalls.length, 1);
+
+    // Cross-close minute pull at 15:00:02 must queue a serial follow-up
+    clock = new Date('2027-01-04T15:00:02+08:00');
+    const pMinClose = minRunner.run(clock);
+    assert.notStrictEqual(pMinClose, pMin1);
+    assert.strictEqual(minCalls.length, 1);
+
+    clock = new Date('2027-01-04T15:00:03+08:00');
+    minCalls[0].def.resolve('pre-close-partial');
+    assert.strictEqual(await pMin1, 'pre-close-partial');
+    assert.strictEqual(minCalls.length, 2, 'cross-close minute pull must run serially after 15:00');
+
+    clock = new Date('2027-01-04T15:00:04+08:00');
+    minCalls[1].def.resolve('post-close-complete');
+    assert.strictEqual(await pMinClose, 'post-close-complete');
+  }
 
   console.log('selftest passed: all assertions succeeded.');
 }

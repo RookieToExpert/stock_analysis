@@ -3687,13 +3687,23 @@
           }
         }
 
-        function reportQuoteDate(quoteDate, now) {
+        function reportQuoteDate(quoteDate, now, requestStartedAt) {
           var d = now instanceof Date ? now : new Date(now || Date.now());
+          var reqD = requestStartedAt != null
+            ? (requestStartedAt instanceof Date ? requestStartedAt : new Date(requestStartedAt))
+            : d;
+          if (isNaN(reqD.getTime())) {
+            reqD = d;
+          }
           var ms = d.getTime();
           var todayStr = formatShanghaiDate(d);
           resetIfNewDay(todayStr);
 
           var clockPhase = getClockMarketPhase(d);
+          var reqDateStr = formatShanghaiDate(reqD);
+          var reqClockPhase = getClockMarketPhase(reqD);
+          var startedInOpenSession = (reqDateStr === todayStr) &&
+            (reqClockPhase === 'trading' || reqClockPhase === 'lunch');
           var parsed = (typeof quoteDate === 'string' && parseIsoDateParts(quoteDate))
             ? quoteDate
             : parseQuoteDate(quoteDate);
@@ -3705,7 +3715,7 @@
           if (parsed !== null) {
             observedOnDate = todayStr;
             observedQuoteDate = parsed;
-            if (clockPhase === 'trading' || clockPhase === 'lunch') {
+            if (startedInOpenSession) {
               observedInOpenSession = true;
             }
             if (parsed === todayStr) {
@@ -3853,6 +3863,76 @@
         };
       }
 
+      function getSessionPhaseKey(date) {
+        var d = date instanceof Date ? date : new Date(date || Date.now());
+        return formatShanghaiDate(d) + ':' + getClockMarketPhase(d);
+      }
+
+      function createPhaseAwareRunner(runFn, getNow) {
+        var nowFn = typeof getNow === 'function' ? getNow : function () { return new Date(); };
+        var inFlight = null;
+        var pending = null;
+
+        function startRun(phaseKey, startedAt) {
+          var p;
+          try {
+            p = Promise.resolve(runFn(startedAt));
+          } catch (err) {
+            p = Promise.reject(err);
+          }
+          inFlight = { phaseKey: phaseKey, promise: p };
+
+          function onSettled() {
+            inFlight = null;
+            if (pending) {
+              var next = pending;
+              pending = null;
+              var nextNow = nowFn();
+              var nextKey = getSessionPhaseKey(nextNow);
+              var nextPromise = startRun(nextKey, nextNow);
+              nextPromise.then(next.resolve, next.reject);
+            }
+          }
+
+          p.then(onSettled, onSettled);
+          return p;
+        }
+
+        function run(refNow) {
+          var d = refNow instanceof Date ? refNow : (refNow != null ? new Date(refNow) : nowFn());
+          var key = getSessionPhaseKey(d);
+          if (!inFlight) {
+            return startRun(key, d);
+          }
+          if (inFlight.phaseKey === key) {
+            return inFlight.promise;
+          }
+          if (pending) {
+            pending.phaseKey = key;
+            return pending.promise;
+          }
+          var resolvePending;
+          var rejectPending;
+          var pendingPromise = new Promise(function (resolve, reject) {
+            resolvePending = resolve;
+            rejectPending = reject;
+          });
+          pending = {
+            phaseKey: key,
+            promise: pendingPromise,
+            resolve: resolvePending,
+            reject: rejectPending
+          };
+          return pendingPromise;
+        }
+
+        return {
+          run: run,
+          isInFlight: function () { return inFlight !== null; },
+          hasPending: function () { return pending !== null; }
+        };
+      }
+
       root.PaperLib = {
         BENCH300_ETF: BENCH300_ETF,
         CHART_MODES: CHART_MODES,
@@ -3906,6 +3986,8 @@
         hasPaperChanged: hasPaperChanged,
         createDataReloadController: createDataReloadController,
         createRefreshScheduler: createRefreshScheduler,
+        getSessionPhaseKey: getSessionPhaseKey,
+        createPhaseAwareRunner: createPhaseAwareRunner,
         formatSignedPct: formatSignedPct,
         formatDrawdownPct: formatDrawdownPct,
         formatMoney: formatMoney,
@@ -4085,15 +4167,12 @@
         });
       }
 
-      var quotesInFlight = null;
-      var minutesInFlight = null;
-
-      function fetchQuotes() {
-        if (quotesInFlight) return quotesInFlight;
+      function runFetchQuotesOnce(startedAt) {
+        var requestStartedAt = startedAt instanceof Date ? startedAt : new Date();
         var symbols = getAllSymbols();
         var secids = symbols.map(function (s) { return s.secid; });
         var url = 'https://qt.gtimg.cn/q=' + secids.join(',');
-        quotesInFlight = loadScript(url, 'gbk').then(function () {
+        return loadScript(url, 'gbk').then(function () {
           var nextQuotes = {};
           for (var i = 0; i < symbols.length; i++) {
             var sym = symbols[i];
@@ -4110,7 +4189,11 @@
           state.lastQuoteRefresh = new Date();
           state.hasLoadedQuotes = true;
           var portfolio = computeCurrentPortfolio();
-          var report = scheduler.reportQuoteDate(portfolio.latestQuoteDate, state.lastQuoteRefresh);
+          var report = scheduler.reportQuoteDate(
+            portfolio.latestQuoteDate,
+            state.lastQuoteRefresh,
+            requestStartedAt
+          );
           if (isFirstQuoteLoad && !state.userSwitchedChartMode) {
             var effectiveMode = Lib.getDefaultChartMode(state.lastQuoteRefresh, {
               hasLoadedQuotes: true,
@@ -4131,11 +4214,13 @@
           state.hasLoadedQuotes = true;
           render(false);
           return null;
-        }).then(function (report) {
-          quotesInFlight = null;
-          return report;
         });
-        return quotesInFlight;
+      }
+
+      var quotesRunner = Lib.createPhaseAwareRunner(runFetchQuotesOnce);
+
+      function fetchQuotes(refNow) {
+        return quotesRunner.run(refNow);
       }
 
       var dataReloadController = Lib.createDataReloadController({
@@ -4214,8 +4299,7 @@
         });
       }
 
-      function fetchAllMinutes() {
-        if (minutesInFlight) return minutesInFlight;
+      function runFetchAllMinutesOnce() {
         var symbols = getAllSymbols();
         var concurrency = 5;
         var index = 0;
@@ -4232,7 +4316,7 @@
         for (var i = 0; i < concurrency; i++) {
           runners.push(worker());
         }
-        minutesInFlight = Promise.all(runners).then(function () {
+        return Promise.all(runners).then(function () {
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
           if (state.inspectMode === 'pinned') {
@@ -4248,12 +4332,13 @@
           }
           renderTable(portfolio);
           updateLinkedStockVisuals();
-        }).then(function () {
-          minutesInFlight = null;
-        }, function () {
-          minutesInFlight = null;
         });
-        return minutesInFlight;
+      }
+
+      var minutesRunner = Lib.createPhaseAwareRunner(runFetchAllMinutesOnce);
+
+      function fetchAllMinutes(refNow) {
+        return minutesRunner.run(refNow);
       }
 
       function computeCurrentPortfolio() {
@@ -6250,15 +6335,16 @@
         if (!actions) return;
         var refNow = now || new Date();
         if (actions.fetchQuotes) {
-          fetchQuotes().then(function (report) {
+          fetchQuotes(refNow).then(function (report) {
             if (actions.fetchMinutes || (report && report.needsMinuteCatchup)) {
-              scheduler.consumeMinuteCatchup(new Date());
-              return fetchAllMinutes();
+              var minuteNow = new Date();
+              scheduler.consumeMinuteCatchup(minuteNow);
+              return fetchAllMinutes(minuteNow);
             }
           });
         } else if (actions.fetchMinutes) {
           scheduler.consumeMinuteCatchup(refNow);
-          fetchAllMinutes();
+          fetchAllMinutes(refNow);
         } else if (actions.phase && actions.phase !== state.lastMarketPhase) {
           var portfolio = state.latestPortfolio || computeCurrentPortfolio();
           renderStatus(portfolio);
