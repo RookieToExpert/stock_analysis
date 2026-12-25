@@ -2073,6 +2073,14 @@
         return mins !== null && mins >= 15 * 60;
       }
 
+      function hasTrackedSymbolsChanged(symDiff) {
+        if (!symDiff) return false;
+        return (
+          (Array.isArray(symDiff.addedTracked) && symDiff.addedTracked.length > 0) ||
+          (Array.isArray(symDiff.removedTracked) && symDiff.removedTracked.length > 0)
+        );
+      }
+
       function shouldApplyAsyncResponse(reqMeta, currentMeta) {
         if (!reqMeta || !currentMeta) return false;
         if (reqMeta.epoch !== currentMeta.epoch) return false;
@@ -2080,15 +2088,51 @@
         return true;
       }
 
-      function planReloadBackfill(symDiff, nextPaper, quotesMap, minutesMap, hasLoadedQuotes) {
+      function commitMinuteBatch(minuteCache, batchItems, reqMeta, currentMeta, allowedCodes) {
+        var curLatest = currentMeta && Number.isFinite(currentMeta.latestAppliedSeq)
+          ? currentMeta.latestAppliedSeq : 0;
+        if (!shouldApplyAsyncResponse(reqMeta, currentMeta)) {
+          return { applied: false, latestAppliedSeq: curLatest };
+        }
+        var hasAllowed = Array.isArray(allowedCodes);
+        var allowedSet = Object.create(null);
+        if (hasAllowed) {
+          for (var a = 0; a < allowedCodes.length; a++) {
+            allowedSet[allowedCodes[a]] = true;
+          }
+        }
+        var list = Array.isArray(batchItems) ? batchItems : [];
+        if (minuteCache && typeof minuteCache.set === 'function') {
+          for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            if (!item || !item.code || !item.date || !Array.isArray(item.points) || item.points.length === 0) {
+              continue;
+            }
+            if (hasAllowed && !allowedSet[item.code]) {
+              continue;
+            }
+            minuteCache.set(item.code, item.date, item.points);
+          }
+          if (hasAllowed && typeof minuteCache.pruneCodes === 'function') {
+            minuteCache.pruneCodes(allowedCodes);
+          }
+        }
+        return { applied: true, latestAppliedSeq: reqMeta.seq };
+      }
+
+      function planReloadBackfill(symDiff, nextPaper, quotesMap, minutesMap, hasLoadedQuotes, opts) {
         var diff = symDiff || { addedTracked: [], addedHoldings: [] };
+        var cfg = opts || {};
         var tracked = getTrackedSymbols(nextPaper).map(function (s) { return s.code; });
         var holdings = getActiveHoldings(nextPaper).map(function (h) { return h.code; });
         var quotes = quotesMap || {};
         var minutes = minutesMap || {};
         var activeDate = getActiveQuoteDate(quotes);
 
-        var needQuotes = Array.isArray(diff.addedTracked) && diff.addedTracked.length > 0;
+        var needQuotes = Boolean(
+          (Array.isArray(diff.addedTracked) && diff.addedTracked.length > 0) ||
+          cfg.invalidatedInFlightQuotes
+        );
         if (!needQuotes && hasLoadedQuotes) {
           for (var i = 0; i < tracked.length; i++) {
             if (!quotes[tracked[i]]) {
@@ -2110,7 +2154,7 @@
           return true;
         }
 
-        var needMinutes = needQuotes;
+        var needMinutes = Boolean(needQuotes || cfg.invalidatedInFlightMinutes);
         if (!needMinutes) {
           var addedHoldings = Array.isArray(diff.addedHoldings) ? diff.addedHoldings : [];
           for (var j = 0; j < addedHoldings.length; j++) {
@@ -2215,6 +2259,27 @@
         };
       }
 
+      function hasMixedPortfolioQuoteDates(portfolio) {
+        if (!portfolio || !Array.isArray(portfolio.items) || portfolio.items.length === 0) {
+          return false;
+        }
+        var seenDate = '';
+        var hasUndated = false;
+        for (var i = 0; i < portfolio.items.length; i++) {
+          var it = portfolio.items[i];
+          if (!it || !it.hasQuote) continue;
+          var qDate = extractQuoteDate(it.timestamp || it.date || '');
+          if (!qDate) {
+            hasUndated = true;
+          } else if (!seenDate) {
+            seenDate = qDate;
+          } else if (qDate !== seenDate) {
+            return true;
+          }
+        }
+        return Boolean(seenDate && hasUndated);
+      }
+
       function canEstimatePortfolio(portfolio, requiredDate) {
         if (!(
           portfolio &&
@@ -2223,6 +2288,9 @@
           Number.isFinite(portfolio.totalAsset) &&
           portfolio.totalAsset > 0
         )) {
+          return false;
+        }
+        if (hasMixedPortfolioQuoteDates(portfolio)) {
           return false;
         }
         var targetDate = '';
@@ -2390,7 +2458,8 @@
       }
 
       function buildRibbonItems(portfolio) {
-        if (!portfolio || portfolio.hasMissingQuotes || !Array.isArray(portfolio.items) || portfolio.items.length === 0) {
+        if (!portfolio || portfolio.hasMissingQuotes || hasMixedPortfolioQuoteDates(portfolio) ||
+          !Array.isArray(portfolio.items) || portfolio.items.length === 0) {
           return [];
         }
         var list = [];
@@ -2590,7 +2659,12 @@
             : (baseTotal > 0 ? sinceChangeTotal / baseTotal : null);
           var lastBench = benchmarkNav(lastNav.bench_nav);
           var lastBench300 = benchmarkNav(lastNav.bench300_nav);
-          var note = '截至 ' + lastNav.date + (missingCount > 0 ? ('，缺 ' + missingCount + ' 只报价') : (tradingNow ? '，等待今日报价' : ''));
+          var mixedDates = hasMixedPortfolioQuoteDates(portfolio);
+          var note = '截至 ' + lastNav.date + (
+            missingCount > 0
+              ? ('，缺 ' + missingCount + ' 只报价')
+              : (mixedDates ? '，部分报价未同步' : (tradingNow ? '，等待今日报价' : ''))
+          );
           return {
             mode: 'fallback_nav',
             totalAsset: lastTotal,
@@ -4114,12 +4188,14 @@
         function onImmediateRefresh(now) {
           var d = now instanceof Date ? now : new Date(now || Date.now());
           var ms = d.getTime();
+          var phase = getMarketPhase(d);
+          var trading = phase === 'trading';
           var todayStr = formatShanghaiDate(d);
           resetPostCloseIfNewDay(todayStr);
           if (lastImmediateMs !== null && ms - lastImmediateMs < focusDebounceMs) {
             return {
-              phase: getMarketPhase(d),
-              trading: isTradingTime(d),
+              phase: phase,
+              trading: trading,
               fetchQuotes: false,
               fetchMinutes: false,
               reloadData: false,
@@ -4128,20 +4204,23 @@
             };
           }
           lastImmediateMs = ms;
-          lastQuoteMs = ms;
-          lastMinuteMs = ms;
           lastDataMs = ms;
-          inTrading = isTradingTime(d);
-          var isPostClose = canTriggerPostClosePull(d, ms, todayStr);
+          inTrading = trading;
+          var weekdayClosed = isWeekdayClosed(d);
+          var isPostClose = weekdayClosed && canTriggerPostClosePull(d, ms, todayStr);
+          var doQuotes = weekdayClosed ? isPostClose : true;
+          var doMinutes = weekdayClosed ? isPostClose : true;
           if (isPostClose) {
             postCloseInFlight = true;
             postCloseAttemptDate = todayStr;
           }
+          if (doQuotes) lastQuoteMs = ms;
+          if (doMinutes) lastMinuteMs = ms;
           return {
-            phase: getMarketPhase(d),
+            phase: phase,
             trading: inTrading,
-            fetchQuotes: true,
-            fetchMinutes: true,
+            fetchQuotes: doQuotes,
+            fetchMinutes: doMinutes,
             reloadData: true,
             isPostClosePull: isPostClose,
             throttled: false
@@ -4199,9 +4278,12 @@
         getActiveHoldings: getActiveHoldings,
         getTrackedSymbols: getTrackedSymbols,
         diffPaperSymbols: diffPaperSymbols,
+        hasTrackedSymbolsChanged: hasTrackedSymbolsChanged,
         shouldApplyAsyncResponse: shouldApplyAsyncResponse,
+        commitMinuteBatch: commitMinuteBatch,
         planReloadBackfill: planReloadBackfill,
         applyQuotePollResult: applyQuotePollResult,
+        hasMixedPortfolioQuoteDates: hasMixedPortfolioQuoteDates,
         canEstimatePortfolio: canEstimatePortfolio,
         isPostCloseQuoteConfirmed: isPostCloseQuoteConfirmed,
         resolveLiveSummary: resolveLiveSummary,
@@ -4295,8 +4377,10 @@
         paperEpoch: 0,
         quoteRequestSeq: 0,
         latestAppliedQuoteSeq: 0,
+        inFlightQuoteCount: 0,
         minuteRequestSeq: 0,
         latestAppliedMinuteSeq: 0,
+        inFlightMinuteCount: 0,
         activeTradeDate: '',
         sortKey: 'weight',
         sortDir: 'desc',
@@ -4469,10 +4553,12 @@
       function fetchQuotes() {
         var reqEpoch = state.paperEpoch;
         var reqSeq = ++state.quoteRequestSeq;
+        state.inFlightQuoteCount += 1;
         var symbols = getAllSymbols();
         var secids = symbols.map(function (s) { return s.secid; });
         var url = 'https://qt.gtimg.cn/q=' + secids.join(',');
         return loadScript(url, 'gbk').then(function () {
+          state.inFlightQuoteCount = Math.max(0, state.inFlightQuoteCount - 1);
           var incomingQuotes = {};
           for (var i = 0; i < symbols.length; i++) {
             var sym = symbols[i];
@@ -4511,6 +4597,7 @@
           render(!state.quoteState.refreshFailed);
           return state.latestPortfolio;
         }).catch(function () {
+          state.inFlightQuoteCount = Math.max(0, state.inFlightQuoteCount - 1);
           for (var i = 0; i < symbols.length; i++) {
             clearGlobal('v_' + symbols[i].secid);
           }
@@ -4554,10 +4641,15 @@
         onReloadApplied: function (nextPaper, refDate) {
           var prevPaper = PAPER;
           var symDiff = Lib.diffPaperSymbols(prevPaper, nextPaper);
+          var trackedChanged = Lib.hasTrackedSymbolsChanged(symDiff);
+          var hadInFlightQuotes = state.inFlightQuoteCount > 0;
+          var hadInFlightMinutes = state.inFlightMinuteCount > 0;
           PAPER = nextPaper;
-          state.paperEpoch += 1;
-          state.latestAppliedQuoteSeq = 0;
-          state.latestAppliedMinuteSeq = 0;
+          if (trackedChanged) {
+            state.paperEpoch += 1;
+            state.latestAppliedQuoteSeq = 0;
+            state.latestAppliedMinuteSeq = 0;
+          }
           state.lastDataUpdatedAt = refDate;
           state.baseYAxis = null;
           state.baseYAxisExpanded = false;
@@ -4630,7 +4722,11 @@
             PAPER,
             state.quotes,
             state.minutes,
-            state.hasLoadedQuotes
+            state.hasLoadedQuotes,
+            {
+              invalidatedInFlightQuotes: trackedChanged && hadInFlightQuotes,
+              invalidatedInFlightMinutes: trackedChanged && hadInFlightMinutes
+            }
           );
           if (backfill.needQuotes) {
             fetchQuotes().then(function () {
@@ -4652,36 +4748,30 @@
         });
       }
 
-      function fetchSingleMinute(sym, reqEpoch, reqSeq) {
+      function fetchSingleMinute(sym) {
         var varName = 'min_' + sym.secid;
         var url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?_var=' +
           encodeURIComponent(varName) + '&code=' + encodeURIComponent(sym.secid);
         return loadScript(url, 'utf-8').then(function () {
           var payload = root[varName];
           clearGlobal(varName);
-          if (!Lib.shouldApplyAsyncResponse(
-            { epoch: reqEpoch, seq: reqSeq },
-            { epoch: state.paperEpoch, latestAppliedSeq: state.latestAppliedMinuteSeq }
-          )) {
-            return;
-          }
-          var currentCodes = getAllSymbols().map(function (s) { return s.code; });
-          if (currentCodes.indexOf(sym.code) === -1) {
-            return;
-          }
           var parsed = Lib.parseMinutePayload(payload, sym.secid);
           if (parsed.date && parsed.points.length > 0) {
-            state.minuteCache.set(sym.code, parsed.date, parsed.points);
+            return { code: sym.code, date: parsed.date, points: parsed.points };
           }
+          return null;
         }).catch(function () {
           clearGlobal(varName);
+          return null;
         });
       }
 
       function fetchAllMinutes() {
         var reqEpoch = state.paperEpoch;
         var reqSeq = ++state.minuteRequestSeq;
+        state.inFlightMinuteCount += 1;
         var symbols = getAllSymbols();
+        var batchItems = [];
         var concurrency = 5;
         var index = 0;
 
@@ -4690,7 +4780,10 @@
             return Promise.resolve();
           }
           var sym = symbols[index++];
-          return fetchSingleMinute(sym, reqEpoch, reqSeq).then(worker);
+          return fetchSingleMinute(sym).then(function (item) {
+            if (item) batchItems.push(item);
+            return worker();
+          });
         }
 
         var runners = [];
@@ -4698,15 +4791,19 @@
           runners.push(worker());
         }
         return Promise.all(runners).then(function () {
-          if (!Lib.shouldApplyAsyncResponse(
+          state.inFlightMinuteCount = Math.max(0, state.inFlightMinuteCount - 1);
+          var currentAllowedCodes = getAllSymbols().map(function (s) { return s.code; });
+          var commitRes = Lib.commitMinuteBatch(
+            state.minuteCache,
+            batchItems,
             { epoch: reqEpoch, seq: reqSeq },
-            { epoch: state.paperEpoch, latestAppliedSeq: state.latestAppliedMinuteSeq }
-          )) {
+            { epoch: state.paperEpoch, latestAppliedSeq: state.latestAppliedMinuteSeq },
+            currentAllowedCodes
+          );
+          if (!commitRes.applied) {
             return;
           }
-          state.latestAppliedMinuteSeq = reqSeq;
-          var currentAllowedCodes = getAllSymbols().map(function (s) { return s.code; });
-          state.minuteCache.pruneCodes(currentAllowedCodes);
+          state.latestAppliedMinuteSeq = commitRes.latestAppliedSeq;
           syncActiveMinutes();
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;

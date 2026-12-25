@@ -993,13 +993,15 @@ async function run() {
   const tClosed30m = sched.tick(new Date('2026-12-11T15:30:30+08:00'));
   assert.strictEqual(tClosed30m.reloadData, true, 'Closed phase reloads data.js after 30 min');
 
-  // Immediate refresh on visibilitychange / focus with deduplication
-  const imm1 = sched.onImmediateRefresh(new Date('2026-12-11T15:35:00+08:00'));
+  // Immediate refresh on visibilitychange / focus with deduplication (during trading hours)
+  const schedFocus = Lib.createRefreshScheduler();
+  schedFocus.markInitialLoad(new Date('2026-12-11T14:30:00+08:00'));
+  const imm1 = schedFocus.onImmediateRefresh(new Date('2026-12-11T14:35:00+08:00'));
   assert.strictEqual(imm1.throttled, false);
   assert.strictEqual(imm1.fetchQuotes, true);
   assert.strictEqual(imm1.fetchMinutes, true);
   assert.strictEqual(imm1.reloadData, true);
-  const imm2 = sched.onImmediateRefresh(new Date('2026-12-11T15:35:00.500+08:00'));
+  const imm2 = schedFocus.onImmediateRefresh(new Date('2026-12-11T14:35:00.500+08:00'));
   assert.strictEqual(imm2.throttled, true, 'Focus right after visibilitychange must coalesce');
   assert.strictEqual(imm2.fetchQuotes, false);
 
@@ -1531,38 +1533,70 @@ async function run() {
     'missing-quote portfolio must not confirm post-close'
   );
 
-  // onImmediateRefresh shares post-close pull gate (in-flight, backoff, exhausted)
+  // onImmediateRefresh shares post-close pull gate (in-flight, backoff, exhausted, confirmed)
+  // and must block actual fetchQuotes / fetchMinutes network calls when gated
   const immSched = Lib.createRefreshScheduler({
     postCloseMaxRetries: 2,
     postCloseRetryBaseMs: 30000,
     focusDebounceMs: 0,
   });
+  let simQuoteReqs = 0;
+  let simMinuteReqs = 0;
+  let simReloadReqs = 0;
+  function dispatchActions(actions) {
+    if (actions.fetchQuotes) simQuoteReqs += 1;
+    if (actions.fetchMinutes) simMinuteReqs += 1;
+    if (actions.reloadData) simReloadReqs += 1;
+    return actions;
+  }
   immSched.markInitialLoad(new Date('2026-12-11T14:55:00+08:00'));
-  assert.strictEqual(immSched.tick(new Date('2026-12-11T15:00:10+08:00')).isPostClosePull, true);
-  // 1) In-flight: focus must NOT return isPostClosePull=true
-  assert.strictEqual(
-    immSched.onImmediateRefresh(new Date('2026-12-11T15:00:12+08:00')).isPostClosePull,
-    false,
-    'onImmediateRefresh during post-close in-flight must not trigger duplicate post-close pull'
-  );
-  // 2) Backoff: fail #1 -> next retry at 15:00:45; focus at 15:00:30 must NOT return isPostClosePull=true
+  const a0 = dispatchActions(immSched.tick(new Date('2026-12-11T15:00:10+08:00')));
+  assert.strictEqual(a0.isPostClosePull, true);
+  assert.strictEqual(simQuoteReqs, 1);
+  assert.strictEqual(simMinuteReqs, 1);
+
+  // 1) In-flight: focus must NOT fire duplicate quote/minute requests
+  const aInFlight = dispatchActions(immSched.onImmediateRefresh(new Date('2026-12-11T15:00:12+08:00')));
+  assert.strictEqual(aInFlight.isPostClosePull, false, 'onImmediateRefresh during post-close in-flight must not trigger duplicate post-close pull');
+  assert.strictEqual(aInFlight.fetchQuotes, false, 'in-flight gate must block fetchQuotes');
+  assert.strictEqual(aInFlight.fetchMinutes, false, 'in-flight gate must block fetchMinutes');
+  assert.strictEqual(aInFlight.reloadData, true, 'data.js reload remains allowed on focus');
+  assert.strictEqual(simQuoteReqs, 1, 'no 2nd quote request while post-close is in-flight');
+  assert.strictEqual(simMinuteReqs, 1, 'no 2nd minute request while post-close is in-flight');
+
+  // 2) Backoff: fail #1 -> next retry at 15:00:45; focus at 15:00:30 must NOT fire requests
   immSched.completePostClosePull(false, new Date('2026-12-11T15:00:15+08:00'));
-  assert.strictEqual(
-    immSched.onImmediateRefresh(new Date('2026-12-11T15:00:30+08:00')).isPostClosePull,
-    false,
-    'onImmediateRefresh during backoff must not bypass post-close backoff'
-  );
+  const aBackoff = dispatchActions(immSched.onImmediateRefresh(new Date('2026-12-11T15:00:30+08:00')));
+  assert.strictEqual(aBackoff.isPostClosePull, false, 'onImmediateRefresh during backoff must not bypass post-close backoff');
+  assert.strictEqual(aBackoff.fetchQuotes, false, 'backoff gate must block fetchQuotes');
+  assert.strictEqual(aBackoff.fetchMinutes, false, 'backoff gate must block fetchMinutes');
+  assert.strictEqual(simQuoteReqs, 1, 'request count unchanged during backoff');
+
   // Exhaust remaining retries (retry #1 at 15:00:45, retry #2 at 15:01:50)
-  assert.strictEqual(immSched.tick(new Date('2026-12-11T15:00:45+08:00')).isPostClosePull, true);
+  assert.strictEqual(dispatchActions(immSched.tick(new Date('2026-12-11T15:00:45+08:00'))).isPostClosePull, true);
   immSched.completePostClosePull(false, new Date('2026-12-11T15:00:50+08:00'));
-  assert.strictEqual(immSched.tick(new Date('2026-12-11T15:01:50+08:00')).isPostClosePull, true);
+  assert.strictEqual(dispatchActions(immSched.tick(new Date('2026-12-11T15:01:50+08:00'))).isPostClosePull, true);
   assert.strictEqual(immSched.completePostClosePull(false, new Date('2026-12-11T15:01:55+08:00')).exhausted, true);
-  // 3) Exhausted: focus must NOT return isPostClosePull=true
-  assert.strictEqual(
-    immSched.onImmediateRefresh(new Date('2026-12-11T15:05:00+08:00')).isPostClosePull,
-    false,
-    'onImmediateRefresh after retries exhausted must not trigger post-close pull'
-  );
+  assert.strictEqual(simQuoteReqs, 3);
+
+  // 3) Exhausted: focus must NOT fire requests
+  const aExhausted = dispatchActions(immSched.onImmediateRefresh(new Date('2026-12-11T15:05:00+08:00')));
+  assert.strictEqual(aExhausted.isPostClosePull, false, 'onImmediateRefresh after retries exhausted must not trigger post-close pull');
+  assert.strictEqual(aExhausted.fetchQuotes, false, 'exhausted gate must block fetchQuotes');
+  assert.strictEqual(aExhausted.fetchMinutes, false, 'exhausted gate must block fetchMinutes');
+  assert.strictEqual(simQuoteReqs, 3, 'request count unchanged after retries exhausted');
+
+  // 4) Confirmed: next trading day confirms post-close, subsequent focus must NOT fire requests
+  const aNextDay = dispatchActions(immSched.tick(new Date('2026-12-14T15:00:10+08:00')));
+  assert.strictEqual(aNextDay.isPostClosePull, true);
+  assert.strictEqual(simQuoteReqs, 4);
+  assert.strictEqual(immSched.completePostClosePull(true, new Date('2026-12-14T15:00:12+08:00')).confirmed, true);
+  const aConfirmed = dispatchActions(immSched.onImmediateRefresh(new Date('2026-12-14T15:10:00+08:00')));
+  assert.strictEqual(aConfirmed.isPostClosePull, false);
+  assert.strictEqual(aConfirmed.fetchQuotes, false, 'confirmed post-close gate must block fetchQuotes');
+  assert.strictEqual(aConfirmed.fetchMinutes, false, 'confirmed post-close gate must block fetchMinutes');
+  assert.strictEqual(simQuoteReqs, 4, 'no extra quote request after post-close confirmed');
+  assert(simReloadReqs >= 4, 'data.js reload remains active across focus checks');
 
   // 27. Full hot reload detection & zero-share ETF separation
   const baseReloadPaper = JSON.parse(JSON.stringify(PAPER));
@@ -1754,6 +1788,122 @@ async function run() {
     'buildRibbonItems must return empty array when quotes are incomplete (no cost*shares fallback)'
   );
   assert(html.includes('ribbon-empty'), 'index.html must render explicit no-data state for ribbon when quotes incomplete');
+
+  // 29. Round-3 regressions: out-of-order minute batch commit, non-trading mixed-date quote blocking,
+  //     and hot-reload concurrency with in-flight quotes
+
+  // 29a. Out-of-order minute batches: batch 2 returns [0930, 0931] first, batch 1 returns [0930] later;
+  //      0931 must NOT be overwritten/lost
+  const oooMinCache = Lib.createMinuteCache();
+  let oooLatestSeq = 0;
+  const commit2 = Lib.commitMinuteBatch(
+    oooMinCache,
+    [{ code: '600001', date: '2026-12-10', points: [{ time: '0930', price: 10.1 }, { time: '0931', price: 10.2 }] }],
+    { epoch: 0, seq: 2 },
+    { epoch: 0, latestAppliedSeq: oooLatestSeq },
+    ['600001']
+  );
+  assert.strictEqual(commit2.applied, true, 'newer batch 2 commits');
+  oooLatestSeq = commit2.latestAppliedSeq;
+  const commit1Late = Lib.commitMinuteBatch(
+    oooMinCache,
+    [{ code: '600001', date: '2026-12-10', points: [{ time: '0930', price: 10.1 }] }],
+    { epoch: 0, seq: 1 },
+    { epoch: 0, latestAppliedSeq: oooLatestSeq },
+    ['600001']
+  );
+  assert.strictEqual(commit1Late.applied, false, 'older late batch 1 must be rejected');
+  const cachedPts = oooMinCache.get('600001', '2026-12-10');
+  assert.strictEqual(cachedPts.length, 2, '0931 point from batch 2 must be preserved');
+  assert.strictEqual(cachedPts[1].time, '0931');
+  assert(html.includes('Lib.commitMinuteBatch('), 'fetchAllMinutes must commit via Lib.commitMinuteBatch');
+
+  // 29b. Mixed trading-day quotes must be blocked in lunch AND post-close (not just trading)
+  const twoStockPaper = {
+    inception_date: '2026-12-08',
+    initial_capital: 200,
+    cash: 0,
+    holdings: [
+      { code: '600001', name: '甲股', shares: 10, cost: 10, initial_shares: 10, dividends_cash: 0 },
+      { code: '000002', name: '乙股', shares: 10, cost: 10, initial_shares: 10, dividends_cash: 0 },
+    ],
+    etf: { code: '515080', name: '中证红利ETF', shares: 0, cost: 1.5, initial_shares: 0, dividends_cash: 0 },
+    nav: [
+      { date: '2026-12-09', total: 220, nav: 1.1, bench_nav: 1.02, bench300_nav: 1.01, excess: 0.0784 },
+    ],
+  };
+  const mixedLunchQuotes = {
+    '600001': { code: '600001', price: 10.0, prevClose: 10.0, changePct: 0.0, timestamp: '20261210113000' },
+    '000002': { code: '000002', price: 12.0, prevClose: 10.0, changePct: 0.2, timestamp: '20261209150000' },
+  };
+  const mixedCloseQuotes2 = {
+    '600001': { code: '600001', price: 10.0, prevClose: 10.0, changePct: 0.0, timestamp: '20261210150000' },
+    '000002': { code: '000002', price: 12.0, prevClose: 10.0, changePct: 0.2, timestamp: '20261209150000' },
+  };
+  const portMixedLunch = Lib.computePortfolio(twoStockPaper, mixedLunchQuotes);
+  const portMixedClose2 = Lib.computePortfolio(twoStockPaper, mixedCloseQuotes2);
+  assert.strictEqual(Lib.hasMixedPortfolioQuoteDates(portMixedLunch), true, 'detects mixed quote dates during lunch');
+  assert.strictEqual(Lib.canEstimatePortfolio(portMixedLunch), false, 'mixed quote dates cannot estimate portfolio');
+  assert.strictEqual(Lib.canEstimatePortfolio(portMixedClose2), false, 'mixed quote dates cannot estimate portfolio after close');
+  assert.deepStrictEqual([...Lib.buildRibbonItems(portMixedClose2)], [], 'ribbon must not render mixed-date market values');
+
+  const lunchMixedSummary = Lib.resolveLiveSummary(twoStockPaper, portMixedLunch, new Date('2026-12-10T12:00:00+08:00'));
+  assert.strictEqual(lunchMixedSummary.mode, 'fallback_nav', 'lunch partial refresh with mixed dates must fallback to official nav');
+  assert.strictEqual(lunchMixedSummary.dayChangePct, null, 'mixed-date lunch summary must not show fabricated dayChangePct');
+  const closeMixedSummary = Lib.resolveLiveSummary(twoStockPaper, portMixedClose2, new Date('2026-12-10T15:05:00+08:00'));
+  assert.strictEqual(closeMixedSummary.mode, 'fallback_nav', 'post-close partial refresh with mixed dates must fallback to official nav');
+  assert.strictEqual(closeMixedSummary.dayChangePct, null, 'mixed-date post-close summary must not show fabricated +6.67% dayChangePct');
+
+  // 29c. Hot reload concurrency: NAV-only reload does not change tracked symbols so in-flight today quotes still apply;
+  //      tracked-symbol removal that invalidates an in-flight quote request must force quote+minute backfill
+  const navOnlyNextPaper = JSON.parse(JSON.stringify(twoStockPaper));
+  navOnlyNextPaper.nav.push({ date: '2026-12-09', total: 210, nav: 1.05, bench_nav: 1.02, bench300_nav: 1.01, excess: 0.0294 });
+  const navOnlyDiff = Lib.diffPaperSymbols(twoStockPaper, navOnlyNextPaper);
+  assert.strictEqual(Lib.hasTrackedSymbolsChanged(navOnlyDiff), false, 'NAV-only reload must not mark tracked symbols changed');
+  // Because tracked symbols did not change, paperEpoch stays at 0 and in-flight today quote (epoch 0, seq 2 -> total 220) is applied
+  assert.strictEqual(
+    Lib.shouldApplyAsyncResponse({ epoch: 0, seq: 2 }, { epoch: 0, latestAppliedSeq: 1 }),
+    true,
+    'in-flight today quote response applies when NAV-only reload kept epoch unchanged'
+  );
+  const yestCachedState = Lib.applyQuotePollResult(
+    { quotes: {}, refreshFailed: false, partialRefreshFailed: false, lastSuccessAt: null },
+    {
+      '600001': { code: '600001', price: 10.5, prevClose: 10.0, changePct: 0.05, timestamp: '20261209150000' },
+      '000002': { code: '000002', price: 10.5, prevClose: 10.0, changePct: 0.05, timestamp: '20261209150000' },
+    },
+    ['600001', '000002', '515080', '510300'],
+    new Date('2026-12-09T15:05:00+08:00'),
+    true
+  );
+  const todayArrivedState = Lib.applyQuotePollResult(
+    yestCachedState,
+    {
+      '600001': { code: '600001', price: 11.0, prevClose: 10.5, changePct: 0.0476, timestamp: '20261210113000' },
+      '000002': { code: '000002', price: 11.0, prevClose: 10.5, changePct: 0.0476, timestamp: '20261210113000' },
+    },
+    ['600001', '000002', '515080', '510300'],
+    new Date('2026-12-10T12:00:00+08:00'),
+    true
+  );
+  const portAfterNavReload = Lib.computePortfolio(navOnlyNextPaper, todayArrivedState.quotes);
+  approxEqual(portAfterNavReload.totalAsset, 220, 1e-6, 'totalAsset must reach 220 (not stall at yesterday 210)');
+
+  // When a holding is removed (trackedChanged=true) while a quote request was in flight, backfill MUST re-fetch quotes & minutes
+  const removedHoldingPaper = JSON.parse(JSON.stringify(twoStockPaper));
+  removedHoldingPaper.holdings = [removedHoldingPaper.holdings[0]];
+  const removedDiff = Lib.diffPaperSymbols(twoStockPaper, removedHoldingPaper);
+  assert.strictEqual(Lib.hasTrackedSymbolsChanged(removedDiff), true, 'removing a tracked holding changes tracked symbols');
+  const backfillAfterInvalidation = Lib.planReloadBackfill(
+    removedDiff,
+    removedHoldingPaper,
+    yestCachedState.quotes,
+    { '600001': { date: '2026-12-09', points: [{ time: '0930', price: 10.5 }] } },
+    true,
+    { invalidatedInFlightQuotes: true, invalidatedInFlightMinutes: false }
+  );
+  assert.strictEqual(backfillAfterInvalidation.needQuotes, true, 'invalidating in-flight quote request must force quote backfill');
+  assert.strictEqual(backfillAfterInvalidation.needMinutes, true, 'quote backfill also triggers minute backfill');
 
   console.log('selftest passed: all assertions succeeded.');
 }
