@@ -1573,6 +1573,156 @@ async function run() {
     'reloadDataJs must not overwrite lastDataUpdatedAt or refresh status when data.js is unchanged'
   );
 
+  // 28. Round-2 regression tests: pre-open stale quote -> 09:30 open, transient stale cache -> 15:00 post-close pull,
+  //     minute catchup deduplication, pre-open 09:25 quote exclusion, and future quoteDate resilience
+  // 28a. Pre-open stale quote at 09:29 must NOT suppress 09:30 open fetch
+  const preOpenNormalSched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+  });
+  preOpenNormalSched.markInitialLoad(new Date('2027-01-04T09:29:00+08:00'));
+  const repPreOpen = preOpenNormalSched.reportQuoteDate('2026-12-31', new Date('2027-01-04T09:29:01+08:00'));
+  assert.strictEqual(repPreOpen.phase, 'pre_open');
+  assert.strictEqual(repPreOpen.isStale, false);
+  const tickAtOpen = preOpenNormalSched.tick(new Date('2027-01-04T09:30:00+08:00'));
+  assert.strictEqual(tickAtOpen.phase, 'trading', '09:30 open must not be suppressed by 09:29 pre-open stale quote');
+  assert.strictEqual(tickAtOpen.trading, true);
+  assert.strictEqual(tickAtOpen.fetchQuotes, true, '09:30 open must actively fetch quotes');
+  assert.strictEqual(tickAtOpen.fetchMinutes, true, '09:30 open must actively fetch minutes');
+  const repOpenFresh = preOpenNormalSched.reportQuoteDate('2027-01-04', new Date('2027-01-04T09:30:01+08:00'));
+  assert.strictEqual(repOpenFresh.phase, 'trading');
+  assert.strictEqual(repOpenFresh.isStale, false);
+  const tickAfterOpen = preOpenNormalSched.tick(new Date('2027-01-04T09:30:31+08:00'));
+  assert.strictEqual(tickAfterOpen.fetchQuotes, true);
+  assert.strictEqual(tickAfterOpen.fetchMinutes, false);
+
+  // Holiday pre-open 09:29 -> 09:30 probes once, then throttles after 09:30 confirms stale quote
+  const preOpenHolidaySched = Lib.createRefreshScheduler({ staleProbeIntervalMs: 600000 });
+  preOpenHolidaySched.markInitialLoad(new Date('2027-01-01T09:29:00+08:00'));
+  preOpenHolidaySched.reportQuoteDate('2026-12-31', new Date('2027-01-01T09:29:01+08:00'));
+  const holidayOpenTick = preOpenHolidaySched.tick(new Date('2027-01-01T09:30:00+08:00'));
+  assert.strictEqual(holidayOpenTick.fetchQuotes, true, 'holiday 09:30 probes once on session entry');
+  const repHolidayOpen = preOpenHolidaySched.reportQuoteDate('2026-12-31', new Date('2027-01-01T09:30:01+08:00'));
+  assert.strictEqual(repHolidayOpen.phase, 'closed');
+  assert.strictEqual(repHolidayOpen.isStale, true);
+  const holidayPostProbeTick = preOpenHolidaySched.tick(new Date('2027-01-01T09:30:31+08:00'));
+  assert.strictEqual(holidayPostProbeTick.fetchQuotes, false, 'holiday throttles after in-session stale confirmation');
+
+  // 28b. Transient stale cache at 14:59:31 after seeing today quote at 14:57 must NOT block 15:00:30 post-close pull
+  const postCloseSched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+  });
+  postCloseSched.markInitialLoad(new Date('2027-01-04T14:56:30+08:00'));
+  postCloseSched.reportQuoteDate('2027-01-04', new Date('2027-01-04T14:57:00+08:00'));
+  postCloseSched.reportQuoteDate('2026-12-31', new Date('2027-01-04T14:59:31+08:00'));
+  const postCloseTick = postCloseSched.tick(new Date('2027-01-04T15:00:30+08:00'));
+  assert.strictEqual(postCloseTick.isPostClosePull, true, 'confirmed trading day must still run post-close pull after transient stale cache');
+  assert.strictEqual(postCloseTick.fetchQuotes, true);
+  assert.strictEqual(postCloseTick.fetchMinutes, true);
+  const postCloseTick2 = postCloseSched.tick(new Date('2027-01-04T15:01:00+08:00'));
+  assert.strictEqual(postCloseTick2.isPostClosePull, false);
+  assert.strictEqual(postCloseTick2.fetchQuotes, false);
+  // True holiday (never saw today quote) still skips post-close pull
+  const holidayPostClose = preOpenHolidaySched.tick(new Date('2027-01-01T15:00:30+08:00'));
+  assert.strictEqual(holidayPostClose.isPostClosePull, false);
+  assert.strictEqual(holidayPostClose.fetchQuotes, false);
+
+  // 28c. Minute catchup deduplication on recovery (focus refresh + next tick) and single-flight guards
+  const focusRecSched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+    focusDebounceMs: 2000,
+  });
+  focusRecSched.markInitialLoad(new Date('2027-01-04T09:30:00+08:00'));
+  focusRecSched.reportQuoteDate('2026-12-31', new Date('2027-01-04T09:30:01+08:00'));
+  const focusActions = focusRecSched.onImmediateRefresh(new Date('2027-01-04T09:35:00+08:00'));
+  assert.strictEqual(focusActions.fetchQuotes, true);
+  assert.strictEqual(focusActions.fetchMinutes, true);
+  const focusRep = focusRecSched.reportQuoteDate('2027-01-04', new Date('2027-01-04T09:35:01+08:00'));
+  assert.strictEqual(focusRep.needsMinuteCatchup, true);
+  assert.strictEqual(focusRecSched.consumeMinuteCatchup(new Date('2027-01-04T09:35:01+08:00')), true);
+  assert.strictEqual(focusRecSched.consumeMinuteCatchup(new Date('2027-01-04T09:35:01+08:00')), false);
+  const nextTickAfterFocus = focusRecSched.tick(new Date('2027-01-04T09:35:31+08:00'));
+  assert.strictEqual(nextTickAfterFocus.phase, 'trading');
+  assert.strictEqual(nextTickAfterFocus.fetchQuotes, true);
+  assert.strictEqual(nextTickAfterFocus.fetchMinutes, false, 'consumed catchup must not trigger duplicate minute fetch on next tick');
+
+  const fetchQuotesStart = html.indexOf('function fetchQuotes()');
+  const fetchQuotesEnd = html.indexOf('var dataReloadController =', fetchQuotesStart);
+  const fetchQuotesBody = html.slice(fetchQuotesStart, fetchQuotesEnd);
+  assert(!fetchQuotesBody.includes('fetchAllMinutes('), 'fetchQuotes must not directly invoke fetchAllMinutes');
+  assert(fetchQuotesBody.includes('quotesInFlight'), 'fetchQuotes must guard against concurrent overlapping loads');
+  const fetchMinStart = html.indexOf('function fetchAllMinutes()');
+  const fetchMinEnd = html.indexOf('function computeCurrentPortfolio()', fetchMinStart);
+  const fetchMinBody = html.slice(fetchMinStart, fetchMinEnd);
+  assert(fetchMinBody.includes('minutesInFlight'), 'fetchAllMinutes must guard against concurrent overlapping loads');
+
+  // 28d. Pre-open same-day 09:25 quote must NOT be labeled 收盘估算 or enter estimated state; cross-day unbooked close stays
+  const preOpenSameDayTime = new Date('2027-01-04T09:26:00+08:00');
+  const preOpenSameDayPort = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20270104092500', { stockPct: 0.01, etfPct: 0.01, etf300Pct: 0.01 }),
+    preOpenSameDayTime
+  );
+  const preOpenStatus = Lib.formatStatusText({
+    now: preOpenSameDayTime,
+    hasLoadedQuotes: true,
+    portfolio: preOpenSameDayPort,
+    paper: holidayPaper,
+  });
+  assert(preOpenStatus.startsWith('未开盘'), `pre-open status must start with 未开盘, got: ${preOpenStatus}`);
+  assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, preOpenSameDayPort, preOpenSameDayTime, false).isEstimated, false, 'pre-open same-day quote must not estimate main benchmark');
+  assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, preOpenSameDayPort, preOpenSameDayTime, true).isEstimated, false, 'pre-open same-day quote must not estimate CSI 300');
+  const preOpenSince = Lib.buildSinceSeries(holidayPaper, preOpenSameDayPort, preOpenSameDayTime);
+  assert.strictEqual(preOpenSince.points.length, 3, 'pre-open same-day quote must not append 收盘估算 point');
+  assert(preOpenSince.points.every((p) => !p.isEstimated));
+  const preOpenMdd = Lib.computeDrawdownSummary(holidayPaper, preOpenSameDayPort, preOpenSameDayTime, 'since');
+  assert.strictEqual(preOpenMdd.paperEstimated, false);
+  assert.strictEqual(preOpenMdd.benchEstimated, false);
+
+  const crossDayPreOpenTime = new Date('2027-01-05T09:10:00+08:00');
+  const crossDaySince = Lib.buildSinceSeries(holidayPaper, reopenPortClose, crossDayPreOpenTime);
+  assert.strictEqual(crossDaySince.points.length, 4, 'cross-day unbooked close estimate must be preserved during next-day pre-open');
+  assert.strictEqual(crossDaySince.points[3].date, '2027-01-04');
+  assert.strictEqual(crossDaySince.points[3].label, '2027-01-04 收盘估算');
+  assert.strictEqual(crossDaySince.points[3].isEstimated, true);
+  assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, reopenPortClose, crossDayPreOpenTime, false).isEstimated, true);
+
+  // 28e. Future quoteDate on single symbol (510300 = 2026-12-28 on 2026-12-25) must NOT lock out scheduler
+  const dec25Time = new Date('2026-12-25T10:30:00+08:00');
+  const future300Quotes = buildCompleteQuotes(holidayPaper, '20261225103000', {
+    stockPct: 0.005,
+    etfPct: 0.004,
+    etf300Pct: 0.006,
+    etf300Timestamp: '20261228103000',
+  });
+  const portFutureWithNow = Lib.computePortfolio(holidayPaper, future300Quotes, dec25Time);
+  assert.strictEqual(portFutureWithNow.latestQuoteDate, '2026-12-25', 'computePortfolio with now must ignore future 510300 date');
+  assert.strictEqual(portFutureWithNow.latestTimestamp, '20261225103000');
+  const portFutureNoNow = Lib.computePortfolio(holidayPaper, future300Quotes);
+  assert.strictEqual(Lib.getMarketPhase(dec25Time, portFutureNoNow), 'trading', 'getMarketPhase must ignore future quoteDate when valid today date exists');
+  const futureStatus = Lib.formatStatusText({
+    now: dec25Time,
+    hasLoadedQuotes: true,
+    portfolio: portFutureNoNow,
+    paper: holidayPaper,
+  });
+  assert(futureStatus.startsWith('交易中'), `status with single future symbol must remain 交易中, got: ${futureStatus}`);
+
+  const futureSched = Lib.createRefreshScheduler({ quoteIntervalMs: 30000, staleProbeIntervalMs: 600000 });
+  futureSched.markInitialLoad(new Date('2026-12-25T10:30:00+08:00'));
+  const repFuture = futureSched.reportQuoteDate('2026-12-28', new Date('2026-12-25T10:30:01+08:00'));
+  assert.strictEqual(repFuture.phase, 'trading', 'future quoteDate must not force scheduler into closed lockout');
+  assert.strictEqual(repFuture.isStale, false);
+  const tickAfterFuture = futureSched.tick(new Date('2026-12-25T10:30:31+08:00'));
+  assert.strictEqual(tickAfterFuture.phase, 'trading');
+  assert.strictEqual(tickAfterFuture.trading, true);
+  assert.strictEqual(tickAfterFuture.fetchQuotes, true, 'scheduler must continue polling after abnormal future quoteDate');
+
   console.log('selftest passed: all assertions succeeded.');
 }
 
