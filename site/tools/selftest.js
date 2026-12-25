@@ -502,10 +502,55 @@ async function run() {
   approxEqual(divPort.etfItem.sincePct, 0.10, 1e-9, 'etf sincePct with dividends');
 
   // 10. nav with 0 rows and 1 row (no errors, sparse notice, >= 8px dots, trading estimate, 3 gridlines)
+  function buildCompleteQuotes(paper, timestamp, opts = {}) {
+    const quotes = {};
+    const stockPct = opts.stockPct != null ? opts.stockPct : 0.01;
+    const etfPct = opts.etfPct != null ? opts.etfPct : 0.01;
+    for (const h of paper.holdings) {
+      const prev = h.cost;
+      const price = prev * (1 + stockPct);
+      quotes[h.code] = {
+        name: h.name,
+        code: h.code,
+        price,
+        prevClose: prev,
+        change: price - prev,
+        changePct: stockPct,
+        timestamp,
+      };
+    }
+    if (paper.etf) {
+      const prevEtf = paper.etf.cost;
+      const priceEtf = prevEtf * (1 + etfPct);
+      quotes[paper.etf.code] = {
+        name: paper.etf.name,
+        code: paper.etf.code,
+        price: priceEtf,
+        prevClose: prevEtf,
+        change: priceEtf - prevEtf,
+        changePct: etfPct,
+        timestamp: opts.etfTimestamp !== undefined ? opts.etfTimestamp : timestamp,
+      };
+    }
+    if (opts.etf300Pct !== undefined) {
+      const prev300 = 4.0;
+      const price300 = prev300 * (1 + opts.etf300Pct);
+      quotes[Lib.BENCH300_ETF] = {
+        name: '沪深300ETF',
+        code: Lib.BENCH300_ETF,
+        price: price300,
+        prevClose: prev300,
+        change: price300 - prev300,
+        changePct: opts.etf300Pct,
+        timestamp: opts.etf300Timestamp !== undefined ? opts.etf300Timestamp : timestamp,
+      };
+    }
+    return quotes;
+  }
+
   const zeroNavPaper = { ...PAPER, nav: [], latest_nav: null };
-  const portFull = Lib.computePortfolio(PAPER, {
-    '515080': { code: '515080', price: 1.58166, prevClose: 1.566, changePct: 0.01, timestamp: '20261209103000' },
-  });
+  const portFull = Lib.computePortfolio(PAPER, buildCompleteQuotes(PAPER, '20261209103000', { etfPct: 0.01 }));
+  const portClosed1208 = Lib.computePortfolio(PAPER, buildCompleteQuotes(PAPER, '20261208150000', { etfPct: 0.01 }));
   const since0 = Lib.buildSinceSeries(zeroNavPaper, portFull, new Date('2026-12-09T18:00:00+08:00'));
   assert.strictEqual(since0.points.length, 0);
   const bench0 = Lib.computeBenchmarkSummary(zeroNavPaper, portFull, new Date('2026-12-09T10:30:00+08:00'));
@@ -515,18 +560,18 @@ async function run() {
   assert.strictEqual(chart0.yAxis.ticks.length, 3, 'Chart must draw exactly 3 horizontal gridlines');
 
   const oneNavPaper = { ...PAPER, nav: [PAPER.nav[0]], latest_nav: PAPER.nav[0] };
-  const since1Closed = Lib.buildSinceSeries(oneNavPaper, portFull, new Date('2026-12-09T18:00:00+08:00'));
+  const since1Closed = Lib.buildSinceSeries(oneNavPaper, portClosed1208, new Date('2026-12-08T18:00:00+08:00'));
   assert.strictEqual(since1Closed.points.length, 1);
   assert.strictEqual(since1Closed.isSparse, true);
   assert(
     since1Closed.notice.includes('建仓于 2026-12-08，每个交易日收盘后增加一个点'),
     '1-row nav must show inception sparse notice'
   );
-  const chart1Closed = Lib.renderChartModel('since', oneNavPaper, portFull, {}, new Date('2026-12-09T18:00:00+08:00'));
+  const chart1Closed = Lib.renderChartModel('since', oneNavPaper, portClosed1208, {}, new Date('2026-12-08T18:00:00+08:00'));
   assert(chart1Closed.svgHtml.includes('r="4.5"'), '1-row nav dots must have radius >= 4 (diameter >= 8px)');
   assert(chart1Closed.svgHtml.includes('#2A2D33'), '0% baseline must use #2A2D33');
   assert(!chart1Closed.svgHtml.includes('chart-pulse-halo'), 'Non-trading chart must not render pulse halo');
-  const benchClosed = Lib.computeBenchmarkSummary(oneNavPaper, portFull, new Date('2026-12-09T18:00:00+08:00'));
+  const benchClosed = Lib.computeBenchmarkSummary(oneNavPaper, portClosed1208, new Date('2026-12-08T18:00:00+08:00'));
   approxEqual(benchClosed.pct, 0.0, 1e-9, 'closed bench summary');
   assert.strictEqual(benchClosed.isEstimated, false);
 
@@ -856,7 +901,8 @@ async function run() {
       { date: '2026-12-10', total: 1020000, nav: 1.02, bench_nav: 0.99, excess: 0.03 },
     ],
   };
-  const ddClosed = Lib.computeDrawdownSummary(mddPaper, portFull, new Date('2026-12-11T18:00:00+08:00'));
+  const portClosed1210 = Lib.computePortfolio(PAPER, buildCompleteQuotes(PAPER, '20261210150000'));
+  const ddClosed = Lib.computeDrawdownSummary(mddPaper, portClosed1210, new Date('2026-12-10T18:00:00+08:00'));
   approxEqual(ddClosed.paper.mdd, -0.15, 1e-9, 'closed paper mdd');
   assert.strictEqual(ddClosed.paper.peakIndex, 1);
   assert.strictEqual(ddClosed.paper.troughIndex, 2);
@@ -868,8 +914,12 @@ async function run() {
 
   const portDown = {
     allFailed: false,
+    isValuationComplete: true,
+    portfolioQuoteDate: '2026-12-11',
+    latestQuoteDate: '2026-12-11',
+    latestTimestamp: '20261211103000',
     totalAsset: 960000, // est nav = 0.96 -> dd from 1.2 = -0.20
-    etfItem: { hasQuote: true, dayPct: -0.05 }, // est bench = 0.99 * 0.95 = 0.9405 -> dd from 1.1 = -0.145
+    etfItem: { hasQuote: true, dayPct: -0.05, timestamp: '20261211103000', quoteDate: '2026-12-11' }, // est bench = 0.99 * 0.95 = 0.9405 -> dd from 1.1 = -0.145
   };
   const ddTrading = Lib.computeDrawdownSummary(mddPaper, portDown, new Date('2026-12-11T10:30:00+08:00'));
   approxEqual(ddTrading.paper.mdd, -0.2, 1e-9, 'trading estimated paper mdd');
@@ -1193,7 +1243,10 @@ async function run() {
   approxEqual(range300.diff300Return, 0.06, 1e-9, '1w CSI 300 range difference');
   assert.strictEqual(Lib.hasPaperNavChanged(multiYearPaper, paper300), true);
   const tradingRef300 = new Date('2026-12-22T10:30:00+08:00');
-  const tradingPort300 = { ...portFull, bench300Quote: { changePct: -0.03 } };
+  const tradingPort300 = Lib.computePortfolio(
+    PAPER,
+    buildCompleteQuotes(PAPER, '20261222103000', { etfPct: 0.01, etf300Pct: -0.03 })
+  );
   const summary300 = Lib.computeBenchmarkSummary(paper300, tradingPort300, tradingRef300, true);
   assert.strictEqual(summary300.isEstimated, true);
   approxEqual(summary300.pct, 1.26 * 0.97 - 1, 1e-9, 'CSI 300 estimate uses 510300');
@@ -1222,8 +1275,9 @@ async function run() {
       { date: '2026-12-10', total: 1020000, nav: 1.02, bench_nav: 1.01, excess: 0.01 },
     ],
   };
+  const portTrading1211 = Lib.computePortfolio(PAPER, buildCompleteQuotes(PAPER, '20261211103000'));
   for (const rMode of ['1w', '1m', '1y']) {
-    const sShort = Lib.buildDailySeries(shortPaper, portFull, new Date('2026-12-10T18:00:00+08:00'), rMode);
+    const sShort = Lib.buildDailySeries(shortPaper, portClosed1210, new Date('2026-12-10T18:00:00+08:00'), rMode);
     assert.strictEqual(sShort.points.length, 3, `${rMode} insufficient keeps all 3 points`);
     assert.strictEqual(sShort.points[0].date, '2026-12-08', `${rMode} start never earlier than inception`);
     assert.strictEqual(sShort.isInsufficient, true, `${rMode} marks isInsufficient`);
@@ -1231,7 +1285,7 @@ async function run() {
     approxEqual(sShort.points[0].paperPct, 0, 1e-9);
     approxEqual(sShort.points[2].paperPct, 0.02, 1e-9);
     // Trading hours estimate still appended and dashed in 1w/1m/1y
-    const cEst = Lib.renderChartModel(rMode, shortPaper, portFull, {}, new Date('2026-12-11T10:30:00+08:00'));
+    const cEst = Lib.renderChartModel(rMode, shortPaper, portTrading1211, {}, new Date('2026-12-11T10:30:00+08:00'));
     assert.strictEqual(cEst.points.length, 4, `${rMode} trading appends estimate point`);
     assert.strictEqual(cEst.points[3].isEstimated, true);
     assert(cEst.svgHtml.includes('stroke-dasharray="4 4"'), `${rMode} trading renders dashed estimate`);
@@ -1239,7 +1293,7 @@ async function run() {
 
   // 22d. Single-point dataset in all 4 daily modes must still render dots (never blank)
   for (const dMode of ['1w', '1m', '1y', 'since']) {
-    const c1 = Lib.renderChartModel(dMode, oneNavPaper, portFull, {}, new Date('2026-12-09T18:00:00+08:00'));
+    const c1 = Lib.renderChartModel(dMode, oneNavPaper, portClosed1208, {}, new Date('2026-12-08T18:00:00+08:00'));
     assert.strictEqual(c1.points.length, 1, `${dMode} 1-point has 1 point`);
     approxEqual(c1.points[0].paperPct, 0, 1e-9, `${dMode} 1-point paperPct`);
     approxEqual(c1.points[0].benchPct, 0, 1e-9, `${dMode} 1-point benchPct`);
@@ -1291,7 +1345,664 @@ async function run() {
   const holdingsTableIdx = html.indexOf('class="holdings-table"');
   assert(detailsIdx > 0 && holdingsTableIdx > detailsIdx, '查看数据表 must appear above 持仓清单');
 
-  // 24. Three-tier allocation (Hamilton 100.00% reconciliation), next eval window, and single-stock >=9% cap review (ETF exempt)
+  // 24. parseQuoteDate & computePortfolio quoteDate metadata (including 510300 timestamp)
+  assert.strictEqual(Lib.parseQuoteDate('20261231150000'), '2026-12-31');
+  assert.strictEqual(Lib.parseQuoteDate('20270104103005'), '2027-01-04');
+  assert.strictEqual(Lib.parseQuoteDate('00000000000000'), null);
+  assert.strictEqual(Lib.parseQuoteDate('20260230150000'), null);
+  assert.strictEqual(Lib.parseQuoteDate('20261301150000'), null);
+  assert.strictEqual(Lib.parseQuoteDate('bad'), null);
+  assert.strictEqual(Lib.parseQuoteDate(''), null);
+  assert.strictEqual(Lib.parseQuoteDate(null), null);
+  assert.strictEqual(qSh.quoteDate, '2026-12-09');
+
+  const quotesWithLater300 = buildCompleteQuotes(PAPER, '20270104103000', {
+    etf300Pct: 0.008,
+    etf300Timestamp: '20270104103015',
+  });
+  const portWith300 = Lib.computePortfolio(PAPER, quotesWithLater300);
+  assert.strictEqual(portWith300.quotedCount, 19, 'quotedCount remains portfolio holdings + 515080');
+  assert.strictEqual(portWith300.totalCount, 19);
+  assert.strictEqual(portWith300.latestTimestamp, '20270104103015', '510300 timestamp contributes to latestTimestamp');
+  assert.strictEqual(portWith300.latestQuoteDate, '2027-01-04');
+  assert.strictEqual(portWith300.portfolioQuoteDate, '2027-01-04');
+  assert.strictEqual(portWith300.isValuationComplete, true);
+  assert.strictEqual(portWith300.bench300Quote.quoteDate, '2027-01-04');
+
+  const mixedQuotes = buildCompleteQuotes(PAPER, '20270104103000');
+  mixedQuotes[PAPER.holdings[0].code].timestamp = '20261231150000';
+  const portMixed = Lib.computePortfolio(PAPER, mixedQuotes);
+  assert.strictEqual(portMixed.isValuationComplete, false, 'mismatched quoteDate across holdings must not be complete');
+  assert.strictEqual(portMixed.portfolioQuoteDate, null);
+
+  // 25. Weekday holiday stale quote: no false trading status, no pulse halo, no double-compounding, scheduler throttles
+  const holidayPaper = {
+    ...PAPER,
+    inception_date: '2026-12-08',
+    nav: [
+      { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, bench300_nav: 1.0, excess: 0 },
+      { date: '2026-12-30', total: 1020000, nav: 1.02, bench_nav: 1.01, bench300_nav: 1.015, excess: 0.01 },
+      { date: '2026-12-31', total: 1030000, nav: 1.03, bench_nav: 1.02, bench300_nav: 1.025, excess: 0.01 },
+    ],
+  };
+  const holidayPort = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20261231150000', { stockPct: 0.02, etfPct: 0.02, etf300Pct: 0.015 })
+  );
+  const holiday1030 = new Date('2027-01-01T10:30:00+08:00');
+  const holiday1200 = new Date('2027-01-01T12:00:00+08:00');
+  const holidayQuoteCtx = { hasLoadedQuotes: true, latestQuoteDate: holidayPort.latestQuoteDate };
+
+  assert.strictEqual(Lib.getMarketPhase(holiday1030, holidayQuoteCtx), 'closed', 'holiday 10:30 must resolve to closed');
+  assert.strictEqual(Lib.getMarketPhase(holiday1200, holidayQuoteCtx), 'closed', 'holiday 12:00 must resolve to closed');
+  assert.strictEqual(Lib.isTradingTime(holiday1030, holidayQuoteCtx), false, 'holiday 10:30 is not trading');
+  assert.strictEqual(Lib.getDefaultChartMode(holiday1030, holidayQuoteCtx), 'since', 'holiday defaults to since');
+
+  for (const hTime of [holiday1030, holiday1200]) {
+    const bMain = Lib.computeBenchmarkSummary(holidayPaper, holidayPort, hTime, false);
+    const b300 = Lib.computeBenchmarkSummary(holidayPaper, holidayPort, hTime, true);
+    assert.strictEqual(bMain.isEstimated, false, 'holiday must not re-estimate main benchmark');
+    assert.strictEqual(b300.isEstimated, false, 'holiday must not re-estimate CSI 300 benchmark');
+    approxEqual(bMain.pct, 0.02, 1e-9, 'holiday main benchmark keeps 2026-12-31 official NAV');
+    approxEqual(b300.pct, 0.025, 1e-9, 'holiday CSI 300 keeps 2026-12-31 official NAV');
+
+    const hSince = Lib.buildSinceSeries(holidayPaper, holidayPort, hTime);
+    const h1w = Lib.buildDailySeries(holidayPaper, holidayPort, hTime, '1w');
+    assert.strictEqual(hSince.points.length, 3, 'holiday since series must not append fake estimate point');
+    assert(hSince.points.every((p) => !p.isEstimated));
+    assert(h1w.points.every((p) => !p.isEstimated));
+
+    const hChart = Lib.renderChartModel('since', holidayPaper, holidayPort, {}, hTime);
+    assert(!hChart.svgHtml.includes('chart-pulse-halo'), 'holiday chart must not render pulse halo');
+  }
+
+  const holidayStatus = Lib.formatStatusText({
+    now: holiday1030,
+    hasLoadedQuotes: true,
+    portfolio: holidayPort,
+    paper: holidayPaper,
+  });
+  assert(holidayStatus.startsWith('休市'), `holiday status must start with 休市, got: ${holidayStatus}`);
+  assert(holidayStatus.includes('行情截至 12-31 15:00') && holidayStatus.includes('净值截至 2026-12-31'));
+
+  // Scheduler throttling on holiday stale quote + low-frequency probe + focus refresh + CDN recovery
+  const holidaySched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+    dataOpenIntervalMs: 600000,
+    dataClosedIntervalMs: 1800000,
+    focusDebounceMs: 2000,
+  });
+  holidaySched.markInitialLoad(new Date('2027-01-01T09:30:00+08:00'));
+  const repHoliday = holidaySched.reportQuoteDate('2026-12-31', new Date('2027-01-01T09:30:01+08:00'));
+  assert.strictEqual(repHoliday.phase, 'closed');
+  assert.strictEqual(repHoliday.isStale, true);
+
+  const hTick30s = holidaySched.tick(new Date('2027-01-01T09:30:31+08:00'));
+  assert.strictEqual(hTick30s.phase, 'closed');
+  assert.strictEqual(hTick30s.trading, false);
+  assert.strictEqual(hTick30s.fetchQuotes, false, 'holiday must stop 30s quote polling');
+  assert.strictEqual(hTick30s.fetchMinutes, false, 'holiday must stop minute polling');
+
+  const hTick2m = holidaySched.tick(new Date('2027-01-01T09:32:01+08:00'));
+  assert.strictEqual(hTick2m.fetchQuotes, false);
+  assert.strictEqual(hTick2m.fetchMinutes, false, 'holiday must stop 120s minute polling');
+
+  const hTick10m = holidaySched.tick(new Date('2027-01-01T09:40:01+08:00'));
+  assert.strictEqual(hTick10m.fetchQuotes, true, 'holiday keeps 10-min low-frequency quote probe');
+  assert.strictEqual(hTick10m.isStaleProbe, true);
+  assert.strictEqual(hTick10m.fetchMinutes, false);
+
+  const hFocus = holidaySched.onImmediateRefresh(new Date('2027-01-01T09:42:00+08:00'));
+  assert.strictEqual(hFocus.throttled, false);
+  assert.strictEqual(hFocus.fetchQuotes, true, 'holiday retains immediate focus refresh');
+  assert.strictEqual(hFocus.fetchMinutes, true);
+  assert.strictEqual(hFocus.reloadData, true);
+
+  // Recovery when 09:30 CDN cache briefly returns previous trading date, then fresh date arrives
+  const cdnSched = Lib.createRefreshScheduler({ staleProbeIntervalMs: 600000 });
+  cdnSched.markInitialLoad(new Date('2027-01-04T09:30:00+08:00'));
+  cdnSched.reportQuoteDate('2026-12-31', new Date('2027-01-04T09:30:01+08:00'));
+  const cdnStaleTick = cdnSched.tick(new Date('2027-01-04T09:30:31+08:00'));
+  assert.strictEqual(cdnStaleTick.fetchQuotes, false);
+  const repFresh = cdnSched.reportQuoteDate('2027-01-04', new Date('2027-01-04T09:40:01+08:00'));
+  assert.strictEqual(repFresh.phase, 'trading');
+  assert.strictEqual(repFresh.isStale, false);
+  assert.strictEqual(repFresh.needsMinuteCatchup, true);
+  const cdnRecoveredTick = cdnSched.tick(new Date('2027-01-04T09:40:31+08:00'));
+  assert.strictEqual(cdnRecoveredTick.phase, 'trading');
+  assert.strictEqual(cdnRecoveredTick.fetchQuotes, true);
+  assert.strictEqual(cdnRecoveredTick.fetchMinutes, true);
+
+  // 26. Lunch (12:00) and post-close (16:00) same-day estimation alignment across holiday first day (2026-12-31 -> 2027-01-04)
+  assert.strictEqual(Lib.isAdjacentTradingDate('2026-12-08', '2026-12-09'), true, 'consecutive weekdays');
+  assert.strictEqual(Lib.isAdjacentTradingDate('2026-12-11', '2026-12-14'), true, 'Fri to Mon across weekend');
+  assert.strictEqual(Lib.isAdjacentTradingDate('2026-12-31', '2027-01-04'), true, 'Thu 12-31 to Mon 01-04 across New Year');
+  assert.strictEqual(Lib.isAdjacentTradingDate('2026-12-31', '2026-12-31'), false, 'same date is not adjacent');
+
+  const reopenPortTrading = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20270104103000', { stockPct: 0.015, etfPct: 0.012, etf300Pct: 0.008 })
+  );
+  const reopenPortLunch = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20270104113000', { stockPct: 0.015, etfPct: 0.012, etf300Pct: 0.008 })
+  );
+  const reopenPortClose = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20270104150000', { stockPct: 0.015, etfPct: 0.012, etf300Pct: 0.008 })
+  );
+
+  for (const [label, refTime, port, expectedEstLabel, expectPulse] of [
+    ['trading 10:30', new Date('2027-01-04T10:30:00+08:00'), reopenPortTrading, '今日估算', true],
+    ['lunch 12:00', new Date('2027-01-04T12:00:00+08:00'), reopenPortLunch, '今日估算', false],
+    ['post-close 16:00', new Date('2027-01-04T16:00:00+08:00'), reopenPortClose, '收盘估算', false],
+  ]) {
+    const s = Lib.buildSinceSeries(holidayPaper, port, refTime);
+    assert.strictEqual(s.points.length, 4, `${label} must keep same-day estimate point`);
+    const estPt = s.points[3];
+    assert.strictEqual(estPt.date, '2027-01-04', `${label} estimate date must be quoteDate`);
+    assert.strictEqual(estPt.label, expectedEstLabel, `${label} estimate label`);
+    assert.strictEqual(estPt.isEstimated, true);
+    approxEqual(estPt.benchNav, 1.02 * 1.012, 1e-9, `${label} main benchmark estimate`);
+    approxEqual(estPt.bench300Nav, 1.025 * 1.008, 1e-9, `${label} CSI 300 benchmark estimate`);
+
+    const sumMain = Lib.computeBenchmarkSummary(holidayPaper, port, refTime, false);
+    const sum300 = Lib.computeBenchmarkSummary(holidayPaper, port, refTime, true);
+    assert.strictEqual(sumMain.isEstimated, true, `${label} main benchmark summary estimated`);
+    assert.strictEqual(sum300.isEstimated, true, `${label} CSI 300 summary estimated`);
+
+    const model = Lib.renderChartModel('since', holidayPaper, port, {}, refTime);
+    assert(model.svgHtml.includes(expectedEstLabel), `${label} X-axis must render ${expectedEstLabel}`);
+    assert.strictEqual(model.svgHtml.includes('chart-pulse-halo'), expectPulse, `${label} pulse halo state`);
+  }
+
+  // Once 2027-01-04 official NAV is booked, estimate point collapses automatically
+  const bookedPaper = {
+    ...holidayPaper,
+    nav: [
+      ...holidayPaper.nav,
+      { date: '2027-01-04', total: 1045000, nav: 1.045, bench_nav: 1.03224, bench300_nav: 1.0332, excess: 0.012 },
+    ],
+  };
+  const afterBookSince = Lib.buildSinceSeries(bookedPaper, reopenPortClose, new Date('2027-01-04T17:30:00+08:00'));
+  assert.strictEqual(afterBookSince.points.length, 4);
+  assert(afterBookSince.points.every((p) => !p.isEstimated), 'booked NAV must drop estimate point');
+  assert.strictEqual(Lib.computeBenchmarkSummary(bookedPaper, reopenPortClose, new Date('2027-01-04T17:30:00+08:00'), false).isEstimated, false);
+  assert.strictEqual(Lib.computeBenchmarkSummary(bookedPaper, reopenPortClose, new Date('2027-01-04T17:30:00+08:00'), true).isEstimated, false);
+
+  // 27. Independent 515080 / 510300 validation, multi-day stale NAV circuit breaker, status text & reloadDataJs
+  // 27a. 510300 missing timestamp or stale date does not splice CSI 300 estimate and does not affect 515080
+  const port300MissingTs = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20270104103000', { etfPct: 0.012, etf300Pct: 0.008, etf300Timestamp: '' })
+  );
+  const port300StaleDate = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20270104103000', { etfPct: 0.012, etf300Pct: 0.008, etf300Timestamp: '20261231150000' })
+  );
+  for (const pCase of [port300MissingTs, port300StaleDate]) {
+    const tRef = new Date('2027-01-04T10:30:00+08:00');
+    assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, pCase, tRef, false).isEstimated, true, '515080 remains estimated');
+    assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, pCase, tRef, true).isEstimated, false, '510300 must not be estimated');
+    const sCase = Lib.buildSinceSeries(holidayPaper, pCase, tRef);
+    assert.strictEqual(sCase.points.length, 4);
+    assert(Number.isFinite(sCase.points[3].benchNav), '515080 estimate present in series');
+    assert.strictEqual(sCase.points[3].bench300Nav, null, '510300 estimate omitted in series');
+  }
+
+  // 27b. Multi-day stale NAV (>= 2 trading days behind: 2026-12-21 vs 2026-12-24)
+  assert.strictEqual(Lib.isAdjacentTradingDate('2026-12-21', '2026-12-24'), false);
+  assert.strictEqual(Lib.isNavStaleMultiDay('2026-12-21', '2026-12-24'), true);
+  const staleNavPaper = {
+    ...PAPER,
+    inception_date: '2026-12-08',
+    nav: [
+      { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, bench300_nav: 1.0, excess: 0 },
+      { date: '2026-12-21', total: 1050000, nav: 1.05, bench_nav: 1.03, bench300_nav: 1.02, excess: 0.02 },
+    ],
+  };
+  const staleNavPort = Lib.computePortfolio(
+    staleNavPaper,
+    buildCompleteQuotes(staleNavPaper, '20261224103000', { stockPct: 0.01, etfPct: 0.015, etf300Pct: 0.01 })
+  );
+  const staleNavNow = new Date('2026-12-24T10:30:00+08:00');
+  assert.strictEqual(Lib.computeBenchmarkSummary(staleNavPaper, staleNavPort, staleNavNow, false).isEstimated, false);
+  assert.strictEqual(Lib.computeBenchmarkSummary(staleNavPaper, staleNavPort, staleNavNow, true).isEstimated, false);
+  const staleSince = Lib.buildSinceSeries(staleNavPaper, staleNavPort, staleNavNow);
+  assert.strictEqual(staleSince.points.length, 2, 'multi-day stale NAV must not append cross-day estimate');
+  const staleStatus = Lib.formatStatusText({
+    now: staleNavNow,
+    hasLoadedQuotes: true,
+    portfolio: staleNavPort,
+    paper: staleNavPaper,
+  });
+  assert(staleStatus.includes('行情截至 12-24 10:30'), `status must show quote time, got: ${staleStatus}`);
+  assert(staleStatus.includes('净值截至 2026-12-21'), `status must show official NAV date, got: ${staleStatus}`);
+
+  // 27c. reloadDataJs unchanged (changed === false) does not overwrite status timestamp or mask stale NAV
+  let unchangedReloadApplied = 0;
+  let staleGlobalPaper = JSON.parse(JSON.stringify(staleNavPaper));
+  const staleReloadCtrl = Lib.createDataReloadController({
+    initialPaper: staleGlobalPaper,
+    loadScript: () => {
+      staleGlobalPaper = JSON.parse(JSON.stringify(staleNavPaper));
+      return Promise.resolve();
+    },
+    getGlobalPaper: () => staleGlobalPaper,
+    setGlobalPaper: (v) => { staleGlobalPaper = v; },
+    onReloadApplied: () => { unchangedReloadApplied += 1; },
+  });
+  const staleReloadRes = await staleReloadCtrl.reload(new Date('2026-12-24T10:40:00+08:00'));
+  assert.strictEqual(staleReloadRes.ok, true);
+  assert.strictEqual(staleReloadRes.changed, false);
+  assert.strictEqual(unchangedReloadApplied, 0);
+  const statusAfterNoChange = Lib.formatStatusText({
+    now: new Date('2026-12-24T10:40:00+08:00'),
+    hasLoadedQuotes: true,
+    portfolio: staleNavPort,
+    paper: staleReloadCtrl.getPaper(),
+  });
+  assert(statusAfterNoChange.includes('净值截至 2026-12-21'), 'unchanged reload must not mask stale NAV date');
+  const reloadFnIdx = html.indexOf('function reloadDataJs(');
+  const reloadFnEnd = html.indexOf('function fetchSingleMinute(', reloadFnIdx);
+  const reloadFnBody = html.slice(reloadFnIdx, reloadFnEnd);
+  assert(
+    !reloadFnBody.includes('lastDataUpdatedAt') && !reloadFnBody.includes('renderStatus'),
+    'reloadDataJs must not overwrite lastDataUpdatedAt or refresh status when data.js is unchanged'
+  );
+
+  // 28. Round-2 regression tests: pre-open stale quote -> 09:30 open, transient stale cache -> 15:00 post-close pull,
+  //     minute catchup deduplication, pre-open 09:25 quote exclusion, and future quoteDate resilience
+  // 28a. Pre-open stale quote at 09:29 must NOT suppress 09:30 open fetch
+  const preOpenNormalSched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+  });
+  preOpenNormalSched.markInitialLoad(new Date('2027-01-04T09:29:00+08:00'));
+  const repPreOpen = preOpenNormalSched.reportQuoteDate('2026-12-31', new Date('2027-01-04T09:29:01+08:00'));
+  assert.strictEqual(repPreOpen.phase, 'pre_open');
+  assert.strictEqual(repPreOpen.isStale, false);
+  const tickAtOpen = preOpenNormalSched.tick(new Date('2027-01-04T09:30:00+08:00'));
+  assert.strictEqual(tickAtOpen.phase, 'trading', '09:30 open must not be suppressed by 09:29 pre-open stale quote');
+  assert.strictEqual(tickAtOpen.trading, true);
+  assert.strictEqual(tickAtOpen.fetchQuotes, true, '09:30 open must actively fetch quotes');
+  assert.strictEqual(tickAtOpen.fetchMinutes, true, '09:30 open must actively fetch minutes');
+  const repOpenFresh = preOpenNormalSched.reportQuoteDate('2027-01-04', new Date('2027-01-04T09:30:01+08:00'));
+  assert.strictEqual(repOpenFresh.phase, 'trading');
+  assert.strictEqual(repOpenFresh.isStale, false);
+  const tickAfterOpen = preOpenNormalSched.tick(new Date('2027-01-04T09:30:31+08:00'));
+  assert.strictEqual(tickAfterOpen.fetchQuotes, true);
+  assert.strictEqual(tickAfterOpen.fetchMinutes, false);
+
+  // Holiday pre-open 09:29 -> 09:30 probes once, then throttles after 09:30 confirms stale quote
+  const preOpenHolidaySched = Lib.createRefreshScheduler({ staleProbeIntervalMs: 600000 });
+  preOpenHolidaySched.markInitialLoad(new Date('2027-01-01T09:29:00+08:00'));
+  preOpenHolidaySched.reportQuoteDate('2026-12-31', new Date('2027-01-01T09:29:01+08:00'));
+  const holidayOpenTick = preOpenHolidaySched.tick(new Date('2027-01-01T09:30:00+08:00'));
+  assert.strictEqual(holidayOpenTick.fetchQuotes, true, 'holiday 09:30 probes once on session entry');
+  const repHolidayOpen = preOpenHolidaySched.reportQuoteDate('2026-12-31', new Date('2027-01-01T09:30:01+08:00'));
+  assert.strictEqual(repHolidayOpen.phase, 'closed');
+  assert.strictEqual(repHolidayOpen.isStale, true);
+  const holidayPostProbeTick = preOpenHolidaySched.tick(new Date('2027-01-01T09:30:31+08:00'));
+  assert.strictEqual(holidayPostProbeTick.fetchQuotes, false, 'holiday throttles after in-session stale confirmation');
+
+  // 28b. Transient stale cache at 14:59:31 after seeing today quote at 14:57 must NOT block 15:00:30 post-close pull
+  const postCloseSched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+  });
+  postCloseSched.markInitialLoad(new Date('2027-01-04T14:56:30+08:00'));
+  postCloseSched.reportQuoteDate('2027-01-04', new Date('2027-01-04T14:57:00+08:00'));
+  postCloseSched.reportQuoteDate('2026-12-31', new Date('2027-01-04T14:59:31+08:00'));
+  const postCloseTick = postCloseSched.tick(new Date('2027-01-04T15:00:30+08:00'));
+  assert.strictEqual(postCloseTick.isPostClosePull, true, 'confirmed trading day must still run post-close pull after transient stale cache');
+  assert.strictEqual(postCloseTick.fetchQuotes, true);
+  assert.strictEqual(postCloseTick.fetchMinutes, true);
+  const postCloseTick2 = postCloseSched.tick(new Date('2027-01-04T15:01:00+08:00'));
+  assert.strictEqual(postCloseTick2.isPostClosePull, false);
+  assert.strictEqual(postCloseTick2.fetchQuotes, false);
+  // True holiday (never saw today quote) still skips post-close pull
+  const holidayPostClose = preOpenHolidaySched.tick(new Date('2027-01-01T15:00:30+08:00'));
+  assert.strictEqual(holidayPostClose.isPostClosePull, false);
+  assert.strictEqual(holidayPostClose.fetchQuotes, false);
+
+  // 28c. Minute catchup deduplication on recovery (focus refresh + next tick) and single-flight guards
+  const focusRecSched = Lib.createRefreshScheduler({
+    quoteIntervalMs: 30000,
+    minuteIntervalMs: 120000,
+    staleProbeIntervalMs: 600000,
+    focusDebounceMs: 2000,
+  });
+  focusRecSched.markInitialLoad(new Date('2027-01-04T09:30:00+08:00'));
+  focusRecSched.reportQuoteDate('2026-12-31', new Date('2027-01-04T09:30:01+08:00'));
+  const focusActions = focusRecSched.onImmediateRefresh(new Date('2027-01-04T09:35:00+08:00'));
+  assert.strictEqual(focusActions.fetchQuotes, true);
+  assert.strictEqual(focusActions.fetchMinutes, true);
+  const focusRep = focusRecSched.reportQuoteDate('2027-01-04', new Date('2027-01-04T09:35:01+08:00'));
+  assert.strictEqual(focusRep.needsMinuteCatchup, true);
+  assert.strictEqual(focusRecSched.consumeMinuteCatchup(new Date('2027-01-04T09:35:01+08:00')), true);
+  assert.strictEqual(focusRecSched.consumeMinuteCatchup(new Date('2027-01-04T09:35:01+08:00')), false);
+  const nextTickAfterFocus = focusRecSched.tick(new Date('2027-01-04T09:35:31+08:00'));
+  assert.strictEqual(nextTickAfterFocus.phase, 'trading');
+  assert.strictEqual(nextTickAfterFocus.fetchQuotes, true);
+  assert.strictEqual(nextTickAfterFocus.fetchMinutes, false, 'consumed catchup must not trigger duplicate minute fetch on next tick');
+
+  const fetchQuotesStart = html.indexOf('function runFetchQuotesOnce(');
+  const fetchQuotesEnd = html.indexOf('var dataReloadController =', fetchQuotesStart);
+  const fetchQuotesBody = html.slice(fetchQuotesStart, fetchQuotesEnd);
+  assert(!fetchQuotesBody.includes('fetchAllMinutes('), 'fetchQuotes must not directly invoke fetchAllMinutes');
+  assert(fetchQuotesBody.includes('quotesRunner') && fetchQuotesBody.includes('createPhaseAwareRunner'), 'fetchQuotes must use phase-aware single-flight runner');
+  assert(fetchQuotesBody.includes('requestStartedAt'), 'fetchQuotes must pass requestStartedAt to reportQuoteDate');
+  const fetchMinStart = html.indexOf('function runFetchAllMinutesOnce(');
+  const fetchMinEnd = html.indexOf('function computeCurrentPortfolio()', fetchMinStart);
+  const fetchMinBody = html.slice(fetchMinStart, fetchMinEnd);
+  assert(fetchMinBody.includes('minutesRunner') && fetchMinBody.includes('createPhaseAwareRunner'), 'fetchAllMinutes must use phase-aware single-flight runner');
+
+  // 28d. Pre-open same-day 09:25 quote must NOT be labeled 收盘估算 or enter estimated state; cross-day unbooked close stays
+  const preOpenSameDayTime = new Date('2027-01-04T09:26:00+08:00');
+  const preOpenSameDayPort = Lib.computePortfolio(
+    holidayPaper,
+    buildCompleteQuotes(holidayPaper, '20270104092500', { stockPct: 0.01, etfPct: 0.01, etf300Pct: 0.01 }),
+    preOpenSameDayTime
+  );
+  const preOpenStatus = Lib.formatStatusText({
+    now: preOpenSameDayTime,
+    hasLoadedQuotes: true,
+    portfolio: preOpenSameDayPort,
+    paper: holidayPaper,
+  });
+  assert(preOpenStatus.startsWith('未开盘'), `pre-open status must start with 未开盘, got: ${preOpenStatus}`);
+  assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, preOpenSameDayPort, preOpenSameDayTime, false).isEstimated, false, 'pre-open same-day quote must not estimate main benchmark');
+  assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, preOpenSameDayPort, preOpenSameDayTime, true).isEstimated, false, 'pre-open same-day quote must not estimate CSI 300');
+  const preOpenSince = Lib.buildSinceSeries(holidayPaper, preOpenSameDayPort, preOpenSameDayTime);
+  assert.strictEqual(preOpenSince.points.length, 3, 'pre-open same-day quote must not append 收盘估算 point');
+  assert(preOpenSince.points.every((p) => !p.isEstimated));
+  const preOpenMdd = Lib.computeDrawdownSummary(holidayPaper, preOpenSameDayPort, preOpenSameDayTime, 'since');
+  assert.strictEqual(preOpenMdd.paperEstimated, false);
+  assert.strictEqual(preOpenMdd.benchEstimated, false);
+
+  const crossDayPreOpenTime = new Date('2027-01-05T09:10:00+08:00');
+  const crossDaySince = Lib.buildSinceSeries(holidayPaper, reopenPortClose, crossDayPreOpenTime);
+  assert.strictEqual(crossDaySince.points.length, 4, 'cross-day unbooked close estimate must be preserved during next-day pre-open');
+  assert.strictEqual(crossDaySince.points[3].date, '2027-01-04');
+  assert.strictEqual(crossDaySince.points[3].label, '2027-01-04 收盘估算');
+  assert.strictEqual(crossDaySince.points[3].isEstimated, true);
+  assert.strictEqual(Lib.computeBenchmarkSummary(holidayPaper, reopenPortClose, crossDayPreOpenTime, false).isEstimated, true);
+
+  // 28e. Future quoteDate on single symbol (510300 = 2026-12-28 on 2026-12-25) must NOT lock out scheduler
+  const dec25Time = new Date('2026-12-25T10:30:00+08:00');
+  const future300Quotes = buildCompleteQuotes(holidayPaper, '20261225103000', {
+    stockPct: 0.005,
+    etfPct: 0.004,
+    etf300Pct: 0.006,
+    etf300Timestamp: '20261228103000',
+  });
+  const portFutureWithNow = Lib.computePortfolio(holidayPaper, future300Quotes, dec25Time);
+  assert.strictEqual(portFutureWithNow.latestQuoteDate, '2026-12-25', 'computePortfolio with now must ignore future 510300 date');
+  assert.strictEqual(portFutureWithNow.latestTimestamp, '20261225103000');
+  const portFutureNoNow = Lib.computePortfolio(holidayPaper, future300Quotes);
+  assert.strictEqual(Lib.getMarketPhase(dec25Time, portFutureNoNow), 'trading', 'getMarketPhase must ignore future quoteDate when valid today date exists');
+  const futureStatus = Lib.formatStatusText({
+    now: dec25Time,
+    hasLoadedQuotes: true,
+    portfolio: portFutureNoNow,
+    paper: holidayPaper,
+  });
+  assert(futureStatus.startsWith('交易中'), `status with single future symbol must remain 交易中, got: ${futureStatus}`);
+
+  const futureSched = Lib.createRefreshScheduler({ quoteIntervalMs: 30000, staleProbeIntervalMs: 600000 });
+  futureSched.markInitialLoad(new Date('2026-12-25T10:30:00+08:00'));
+  const repFuture = futureSched.reportQuoteDate('2026-12-28', new Date('2026-12-25T10:30:01+08:00'));
+  assert.strictEqual(repFuture.phase, 'trading', 'future quoteDate must not force scheduler into closed lockout');
+  assert.strictEqual(repFuture.isStale, false);
+  const tickAfterFuture = futureSched.tick(new Date('2026-12-25T10:30:31+08:00'));
+  assert.strictEqual(tickAfterFuture.phase, 'trading');
+  assert.strictEqual(tickAfterFuture.trading, true);
+  assert.strictEqual(tickAfterFuture.fetchQuotes, true, 'scheduler must continue polling after abnormal future quoteDate');
+
+  // 29. Round-3 regression tests: cross-open / cross-close async requests and phase-aware single-flight runner
+  function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  // 29a. Pre-open focus request (09:29:59) returning stale quote at 09:30:01 + full callback chain must NOT consume open refresh
+  {
+    let clock = new Date('2027-01-04T09:29:50+08:00');
+    const crossOpenSchedA = Lib.createRefreshScheduler({
+      quoteIntervalMs: 30000,
+      minuteIntervalMs: 120000,
+      staleProbeIntervalMs: 600000,
+      focusDebounceMs: 2000,
+    });
+    crossOpenSchedA.markInitialLoad(clock);
+
+    const quoteCalls = [];
+    const minuteCalls = [];
+    const quoteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      quoteCalls.push({ startedAt, def });
+      return def.promise.then((qDate) => crossOpenSchedA.reportQuoteDate(qDate, clock, startedAt));
+    }, () => clock);
+    const minuteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      minuteCalls.push({ startedAt, def });
+      return def.promise;
+    }, () => clock);
+
+    // Mirror page executeRefreshActions callback chain
+    function simExecute(actions, refNow) {
+      if (actions.fetchQuotes) {
+        return quoteRunner.run(refNow).then((report) => {
+          if (actions.fetchMinutes || (report && report.needsMinuteCatchup)) {
+            const consumed = crossOpenSchedA.consumeMinuteCatchup(clock);
+            assert.strictEqual(consumed, !!(report && report.needsMinuteCatchup));
+            return minuteRunner.run(clock);
+          }
+          return null;
+        });
+      }
+      if (actions.fetchMinutes) {
+        return minuteRunner.run(refNow);
+      }
+      return Promise.resolve(null);
+    }
+
+    clock = new Date('2027-01-04T09:29:59+08:00');
+    const focusActions = crossOpenSchedA.onImmediateRefresh(clock);
+    assert.strictEqual(focusActions.throttled, false);
+    assert.strictEqual(focusActions.fetchQuotes, true);
+    assert.strictEqual(focusActions.fetchMinutes, true);
+    const pFocusChain = simExecute(focusActions, clock);
+    assert.strictEqual(quoteCalls.length, 1);
+
+    // Pre-open focus request resolves at 09:30:01 with yesterday's quote
+    clock = new Date('2027-01-04T09:30:01+08:00');
+    quoteCalls[0].def.resolve('2026-12-31');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.strictEqual(minuteCalls.length, 1, 'focus minute follow-up ran at 09:30:01');
+    // Even if consumeMinuteCatchup is called directly with no pending catchup, it must be a no-op
+    assert.strictEqual(crossOpenSchedA.consumeMinuteCatchup(clock), false);
+
+    // First post-open tick at 09:30:02 MUST still fetch opening quotes and minutes
+    clock = new Date('2027-01-04T09:30:02+08:00');
+    const tickOpenA = crossOpenSchedA.tick(clock);
+    assert.strictEqual(tickOpenA.phase, 'trading');
+    assert.strictEqual(tickOpenA.trading, true);
+    assert.strictEqual(tickOpenA.fetchQuotes, true, '09:30:02 first tick must actively fetch post-open quotes');
+    assert.strictEqual(tickOpenA.fetchMinutes, true, '09:30:02 first tick must actively fetch post-open minutes');
+
+    const pOpenChain = simExecute(tickOpenA, clock);
+    assert.strictEqual(quoteCalls.length, 2, '09:30:02 tick must launch a real post-open quote request');
+
+    clock = new Date('2027-01-04T09:30:03+08:00');
+    quoteCalls[1].def.resolve('2027-01-04');
+    minuteCalls[0].def.resolve('ok');
+    await pFocusChain;
+    for (let i = 1; i < minuteCalls.length; i += 1) {
+      minuteCalls[i].def.resolve('ok');
+    }
+    await pOpenChain;
+  }
+
+  // Once a real post-open request (started 09:30:02) confirms stale quote on a holiday (2027-01-01), throttling engages
+  const crossOpenHoliday = Lib.createRefreshScheduler({ staleProbeIntervalMs: 600000 });
+  crossOpenHoliday.markInitialLoad(new Date('2027-01-01T09:29:50+08:00'));
+  crossOpenHoliday.onImmediateRefresh(new Date('2027-01-01T09:29:59+08:00'));
+  crossOpenHoliday.reportQuoteDate(
+    '2026-12-31',
+    new Date('2027-01-01T09:30:01+08:00'),
+    new Date('2027-01-01T09:29:59+08:00')
+  );
+  assert.strictEqual(crossOpenHoliday.consumeMinuteCatchup(new Date('2027-01-01T09:30:01+08:00')), false);
+  const holidayOpenProbe = crossOpenHoliday.tick(new Date('2027-01-01T09:30:02+08:00'));
+  assert.strictEqual(holidayOpenProbe.fetchQuotes, true, 'holiday must still issue one post-open probe after pre-open focus response');
+  const repHolidayPostOpen = crossOpenHoliday.reportQuoteDate(
+    '2026-12-31',
+    new Date('2027-01-01T09:30:03+08:00'),
+    new Date('2027-01-01T09:30:02+08:00')
+  );
+  assert.strictEqual(repHolidayPostOpen.phase, 'closed');
+  assert.strictEqual(repHolidayPostOpen.isStale, true);
+  assert.strictEqual(crossOpenHoliday.tick(new Date('2027-01-01T09:30:35+08:00')).fetchQuotes, false);
+
+  // Verify executeRefreshActions only consumes catchup when needsMinuteCatchup is set
+  {
+    const execStart = html.indexOf('function executeRefreshActions(');
+    const execEnd = html.indexOf('function triggerImmediateRefresh()', execStart);
+    const execBody = html.slice(execStart, execEnd);
+    assert(execBody.includes('if (isCatchup)'), 'executeRefreshActions must guard consumeMinuteCatchup with isCatchup');
+    const elseBranch = execBody.slice(execBody.indexOf('else if (actions.fetchMinutes)'));
+    assert(!elseBranch.includes('consumeMinuteCatchup'), 'non-catchup fetchMinutes branch must not call consumeMinuteCatchup');
+  }
+
+  // 29b. Pre-open request (09:29:59) + 09:30:00 tick while in flight: must serially issue a fresh post-open request
+  {
+    let clock = new Date('2027-01-04T09:29:59+08:00');
+    const sched = Lib.createRefreshScheduler({ quoteIntervalMs: 30000, staleProbeIntervalMs: 600000 });
+    sched.markInitialLoad(clock);
+    const quoteCalls = [];
+    const quoteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      quoteCalls.push({ startedAt, def });
+      return def.promise.then((qDate) => sched.reportQuoteDate(qDate, clock, startedAt));
+    }, () => clock);
+
+    const pPreOpen = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1);
+
+    clock = new Date('2027-01-04T09:30:00+08:00');
+    const tickAt0930 = sched.tick(clock);
+    assert.strictEqual(tickAt0930.fetchQuotes, true);
+    const pOpen = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1, 'follow-up must wait serially until pre-open request finishes');
+    assert.strictEqual(quoteRunner.hasPending(), true);
+
+    clock = new Date('2027-01-04T09:30:01+08:00');
+    quoteCalls[0].def.resolve('2026-12-31');
+    const rep1 = await pPreOpen;
+    assert.strictEqual(rep1.isStale, false);
+    assert.strictEqual(quoteCalls.length, 2, 'must immediately launch post-open quote request after pre-open settles');
+    assert.strictEqual(quoteCalls[1].startedAt.getTime(), clock.getTime());
+
+    clock = new Date('2027-01-04T09:30:02+08:00');
+    quoteCalls[1].def.resolve('2027-01-04');
+    const rep2 = await pOpen;
+    assert.strictEqual(rep2.phase, 'trading');
+    assert.strictEqual(rep2.isStale, false);
+
+    clock = new Date('2027-01-04T09:30:31+08:00');
+    assert.strictEqual(sched.tick(clock).fetchQuotes, true, 'must keep 30s polling after post-open recovery');
+  }
+
+  // 29c. Pre-close focus request (14:59:59) + 15:00:02 post-close pull: must serially fetch closing quotes after 15:00:03
+  {
+    let clock = new Date('2027-01-04T14:59:59+08:00');
+    const sched = Lib.createRefreshScheduler({ quoteIntervalMs: 30000, minuteIntervalMs: 120000 });
+    sched.markInitialLoad(new Date('2027-01-04T14:50:00+08:00'));
+    sched.reportQuoteDate('2027-01-04', new Date('2027-01-04T14:50:01+08:00'), new Date('2027-01-04T14:50:00+08:00'));
+
+    const quoteCalls = [];
+    const quoteRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      quoteCalls.push({ startedAt, def });
+      return def.promise;
+    }, () => clock);
+
+    const focusAct = sched.onImmediateRefresh(clock);
+    assert.strictEqual(focusAct.fetchQuotes, true);
+    const pFocus = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1);
+
+    clock = new Date('2027-01-04T15:00:02+08:00');
+    const postCloseAct = sched.tick(clock);
+    assert.strictEqual(postCloseAct.isPostClosePull, true);
+    assert.strictEqual(postCloseAct.fetchQuotes, true);
+    const pClose = quoteRunner.run(clock);
+    assert.strictEqual(quoteCalls.length, 1, 'post-close pull queues serially behind 14:59:59 request');
+
+    // Another call in the same closed phase while queued must coalesce into the single pending follow-up
+    clock = new Date('2027-01-04T15:00:02.500+08:00');
+    const pCloseDup = quoteRunner.run(clock);
+    assert.strictEqual(pCloseDup, pClose, 'multiple follow-up calls in same phase must coalesce');
+
+    clock = new Date('2027-01-04T15:00:03+08:00');
+    quoteCalls[0].def.resolve({ ts: '20270104145958' });
+    const resFocus = await pFocus;
+    assert.strictEqual(resFocus.ts, '20270104145958');
+    assert.strictEqual(quoteCalls.length, 2, 'must fire serial post-close quote fetch once 14:59:59 settles');
+
+    clock = new Date('2027-01-04T15:00:04+08:00');
+    quoteCalls[1].def.resolve({ ts: '20270104150000' });
+    const resClose = await pClose;
+    assert.strictEqual(resClose.ts, '20270104150000', 'post-close caller receives final closing quote');
+    assert.strictEqual(quoteCalls.length, 2, 'coalesced follow-up must not trigger a third request');
+  }
+
+  // 29d. Minute request crossing 15:00 close + same-phase concurrency deduplication
+  {
+    let clock = new Date('2027-01-04T14:59:59+08:00');
+    const minCalls = [];
+    const minRunner = Lib.createPhaseAwareRunner((startedAt) => {
+      const def = createDeferred();
+      minCalls.push({ startedAt, def });
+      return def.promise;
+    }, () => clock);
+
+    const pMin1 = minRunner.run(clock);
+    // Same-phase concurrent call at 14:59:59.5 must be deduplicated
+    clock = new Date('2027-01-04T14:59:59.500+08:00');
+    const pMin1Dup = minRunner.run(clock);
+    assert.strictEqual(pMin1Dup, pMin1, 'same-phase concurrent minute calls must share in-flight promise');
+    assert.strictEqual(minCalls.length, 1);
+
+    // Cross-close minute pull at 15:00:02 must queue a serial follow-up
+    clock = new Date('2027-01-04T15:00:02+08:00');
+    const pMinClose = minRunner.run(clock);
+    assert.notStrictEqual(pMinClose, pMin1);
+    assert.strictEqual(minCalls.length, 1);
+
+    clock = new Date('2027-01-04T15:00:03+08:00');
+    minCalls[0].def.resolve('pre-close-partial');
+    assert.strictEqual(await pMin1, 'pre-close-partial');
+    assert.strictEqual(minCalls.length, 2, 'cross-close minute pull must run serially after 15:00');
+
+    clock = new Date('2027-01-04T15:00:04+08:00');
+    minCalls[1].def.resolve('post-close-complete');
+    assert.strictEqual(await pMinClose, 'post-close-complete');
+  }
+
+  // 30. Three-tier allocation (Hamilton 100.00% reconciliation), next eval window, and single-stock >=9% cap review (ETF exempt)
   const allocPaper = {
     as_of: '2026-12-08',
     cash: 10000,
