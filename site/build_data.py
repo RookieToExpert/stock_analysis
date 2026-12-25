@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """从本地模拟盘持仓、净值与分红流水生成静态页数据 site/data.js。不联网。"""
+import argparse
 import csv
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +15,7 @@ PAPER_DIR = ROOT / "portfolio" / "paper"
 HOLDINGS_PATH = PAPER_DIR / "holdings.json"
 NAV_PATH = PAPER_DIR / "nav.csv"
 EVENTS_PATH = PAPER_DIR / "events.jsonl"
+PENDING_DIVIDENDS_PATH = PAPER_DIR / "pending_dividends.json"
 PENDING_EVENTS_PATH = PAPER_DIR / "pending_events.jsonl"
 OUT_PATH = ROOT / "site" / "data.js"
 INITIAL_CAPITAL = 1_000_000.0
@@ -104,40 +108,80 @@ def load_events(path: Path, name_map: dict[str, str], etf_code: str) -> list[dic
     return events
 
 
+def _parse_pending_items(path: Path) -> list[dict]:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".jsonl":
+        items = []
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            item = json.loads(line)
+            if not isinstance(item, dict):
+                raise ValueError(f"{path.name} 每行必须是 JSON 对象")
+            items.append(item)
+        return items
+
+    raw = json.loads(text)
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict) and isinstance(raw.get("pending_events"), list):
+        items = raw["pending_events"]
+    else:
+        raise ValueError(f"{path.name} 必须是 JSON 数组或包含 pending_events 数组的对象")
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError(f"{path.name} 中的每条待除息记录必须是 JSON 对象")
+    return items
+
+
 def load_pending_events(
-    path: Path,
+    path: Path | list[Path],
     name_map: dict[str, str],
     etf_code: str,
-    booked_keys: set[tuple[str, str]],
+    booked_keys: set[tuple[str, str]] | None = None,
 ) -> list[dict]:
-    if not path.exists():
-        return []
+    paths = [path] if isinstance(path, Path) else list(path)
+    booked = booked_keys or set()
     pending = []
     seen: set[tuple[str, str]] = set()
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line:
+    for candidate in paths:
+        if not candidate.exists():
             continue
-        item = json.loads(line)
-        code = str(item["code"]).strip()
-        ex_date = str(item["ex_date"]).strip()
-        key = (code, ex_date)
-        if not code or not ex_date or key in booked_keys or key in seen:
-            continue
-        seen.add(key)
-        if code == etf_code:
-            name = "红利 ETF"
-        else:
-            name = name_map.get(code) or str(item.get("name") or code)
-        pending.append({
-            "code": code,
-            "name": name,
-            "ex_date": ex_date,
-            "cash_per_share": float(item.get("cash_per_share", 0.0)),
-            "tax_rate": float(item.get("tax_rate", 0.0)),
-            "net_cash": float(item.get("net_cash", 0.0)),
-            "extra_shares": int(item.get("extra_shares", 0)),
-        })
+        for item in _parse_pending_items(candidate):
+            code = str(item.get("code") or "").strip()
+            ex_raw = str(item.get("ex_date") or "").strip()
+            if not code or not ex_raw:
+                raise ValueError(f"{candidate.name} 待除息记录缺少 code 或 ex_date")
+            ex_date = date.fromisoformat(ex_raw).isoformat()
+            key = (code, ex_date)
+            if key in booked or key in seen:
+                continue
+            seen.add(key)
+            explicit_name = str(item.get("name") or "").strip()
+            if explicit_name:
+                name = explicit_name
+            elif code == etf_code:
+                name = "红利 ETF"
+            else:
+                name = name_map.get(code, code)
+            record = {
+                "code": code,
+                "name": name,
+                "ex_date": ex_date,
+                "cash_per_share": float(item["cash_per_share"]) if item.get("cash_per_share") is not None else 0.0,
+                "tax_rate": float(item["tax_rate"]) if item.get("tax_rate") is not None else 0.0,
+                "net_cash": float(item["net_cash"]) if item.get("net_cash") is not None else 0.0,
+                "extra_shares": int(item["extra_shares"]) if item.get("extra_shares") is not None else 0,
+            }
+            for extra_key in sorted(item):
+                if extra_key in record:
+                    continue
+                extra_val = item[extra_key]
+                if extra_val is None or isinstance(extra_val, (str, int, float, bool)):
+                    record[extra_key] = extra_val
+            pending.append(record)
+    pending.sort(key=lambda ev: (ev["ex_date"], ev["code"]))
     return pending
 
 
@@ -145,6 +189,8 @@ def build_payload(
     holdings_path: Path = HOLDINGS_PATH,
     nav_path: Path = NAV_PATH,
     events_path: Path = EVENTS_PATH,
+    pending_path: Path | None = None,
+    *,
     pending_events_path: Path | None = None,
 ) -> dict:
     h = load_holdings(holdings_path)
@@ -153,13 +199,17 @@ def build_payload(
     name_map = {item["code"]: item["name"] for item in h["holdings"]}
     events = load_events(events_path, name_map, etf_code)
     booked_keys = {(ev["code"], ev["ex_date"]) for ev in events}
-    resolved_pending_path = (
-        pending_events_path
-        if pending_events_path is not None
-        else holdings_path.parent / "pending_events.jsonl"
-    )
+    if pending_path is not None:
+        pending_sources: Path | list[Path] = pending_path
+    elif pending_events_path is not None:
+        pending_sources = pending_events_path
+    else:
+        pending_sources = [
+            holdings_path.parent / "pending_dividends.json",
+            holdings_path.parent / "pending_events.jsonl",
+        ]
     pending_events = load_pending_events(
-        resolved_pending_path, name_map, etf_code, booked_keys
+        pending_sources, name_map, etf_code, booked_keys
     )
 
     extra_shares_by_code: dict[str, int] = {}
@@ -181,7 +231,7 @@ def build_payload(
 
     latest_nav = nav_rows[-1] if nav_rows else None
     inception_date = nav_rows[0]["date"] if nav_rows else h["as_of"]
-    return {
+    business_payload = {
         "as_of": h["as_of"],
         "inception_date": inception_date,
         "initial_capital": INITIAL_CAPITAL,
@@ -193,6 +243,25 @@ def build_payload(
         "pending_events": pending_events,
         "latest_nav": latest_nav,
     }
+    canonical = json.dumps(
+        business_payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    content_hash = hashlib.sha256(canonical).hexdigest()
+    return {
+        **business_payload,
+        "content_hash": content_hash,
+    }
+
+
+def render_data_js(payload: dict) -> str:
+    return (
+        "// Generated by site/build_data.py from portfolio/paper/holdings.json, nav.csv, and events.jsonl.\n"
+        "// Do not edit manually.\n"
+        f"window.PAPER = {json.dumps(payload, ensure_ascii=False, indent=2)};\n"
+    )
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -206,14 +275,28 @@ def atomic_write(path: Path, text: str) -> None:
             tmp.unlink()
 
 
-def main() -> int:
-    payload = build_payload()
-    content = (
-        "// Generated by site/build_data.py from portfolio/paper/holdings.json, nav.csv, and events.jsonl.\n"
-        "// Do not edit manually.\n"
-        f"window.PAPER = {json.dumps(payload, ensure_ascii=False, indent=2)};\n"
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="只读校验 site/data.js 是否与本地账本一致，不一致时非零退出且不写盘。",
     )
-    atomic_write(OUT_PATH, content)
+    args = parser.parse_args(argv)
+    expected = render_data_js(build_payload())
+    if args.check:
+        if not OUT_PATH.exists():
+            print(f"{OUT_PATH} 不存在，请运行 python3 -I site/build_data.py 生成。", file=sys.stderr)
+            return 1
+        actual = OUT_PATH.read_text(encoding="utf-8")
+        if actual != expected:
+            print(
+                f"{OUT_PATH} 与本地账本不一致，请运行 python3 -I site/build_data.py 重新生成。",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+    atomic_write(OUT_PATH, expected)
     return 0
 
 

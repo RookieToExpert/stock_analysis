@@ -7,6 +7,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import fcntl
 import gzip
+from http.client import HTTPException
 from html.parser import HTMLParser
 import io
 import json
@@ -15,6 +16,8 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time as time_mod
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 import zlib
@@ -27,6 +30,7 @@ import tencent
 ROOT = Path(__file__).resolve().parents[1]
 PAPER = ROOT / "portfolio/paper"
 BENCH_CACHE = ROOT / "data/cache/csindex"
+ETF_DIVIDEND_CACHE = ROOT / "data/cache/etf_dividends"
 BENCH_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
 ETF_DIVIDEND_URL = "https://fundf10.eastmoney.com/fhsp_{code}.html"
 BASE = "2026-12-08"
@@ -214,19 +218,96 @@ def parse_etf_dividends(html):
     return sorted(records, key=lambda item: item[0])
 
 
-def official_etf_dividends(code):
-    """读取天天基金分红送配页，返回按除息日升序的 (除息日, 每份金额 Decimal)。"""
+def _read_etf_dividend_cache(cache_path, code):
+    if not cache_path.exists():
+        return None
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or payload.get("code") != code:
+            return None
+        covered_from = date.fromisoformat(str(payload["covered_from"])).isoformat()
+        covered_through = date.fromisoformat(str(payload["covered_through"])).isoformat()
+        if covered_from > covered_through:
+            return None
+        raw_rows = payload.get("dividends")
+        if not isinstance(raw_rows, list):
+            return None
+        records = []
+        for item in raw_rows:
+            if not isinstance(item, dict):
+                return None
+            ex_date = date.fromisoformat(str(item["ex_date"])).isoformat()
+            amount = positive(item["cash_per_share"], f"{code} {ex_date} 缓存分红")
+            records.append((ex_date, _trim_decimal(amount)))
+        records.sort(key=lambda item: item[0])
+        return covered_from, covered_through, records
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _write_etf_dividend_cache(cache_path, code, covered_through, records):
+    existing = _read_etf_dividend_cache(cache_path, code)
+    if existing is not None:
+        _, existing_through, _ = existing
+        if existing_through > covered_through:
+            covered_through = existing_through
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "code": code,
+        "covered_from": BASE,
+        "covered_through": covered_through,
+        "dividends": [
+            {"ex_date": ex_date, "cash_per_share": format(amount, "f")}
+            for ex_date, amount in records
+        ],
+    }
+    atomic_write(cache_path, dump(payload).encode("utf-8"))
+
+
+def official_etf_dividends(code, *, covered_day=None, cache_dir=None, waits=(1, 2)):
+    """读取天天基金分红送配页（带有效覆盖期本地缓存与有限次退避重试），返回按除息日升序的 (除息日, 每份金额 Decimal)。"""
+    required_day = (
+        date.fromisoformat(covered_day).isoformat()
+        if covered_day is not None
+        else exchange_cutoff()
+    )
+    target_cache_dir = Path(cache_dir) if cache_dir is not None else ETF_DIVIDEND_CACHE
+    cache_path = target_cache_dir / f"{code}.json"
+    cached = _read_etf_dividend_cache(cache_path, code)
+    if cached is not None:
+        covered_from, covered_through, cached_records = cached
+        if covered_from <= BASE and covered_through >= required_day:
+            return cached_records
+
     request = Request(ETF_DIVIDEND_URL.format(code=code), headers={"User-Agent": "Mozilla/5.0"})
-    with tencent.build_opener().open(request, timeout=8) as response:
-        raw = response.read()
-        headers = getattr(response, "headers", None)
-        encoding = (headers.get("Content-Encoding") or "").lower() if headers is not None else ""
+    raw = None
+    encoding = ""
+    for attempt in range(len(waits) + 1):
+        try:
+            with tencent.build_opener().open(request, timeout=8) as response:
+                raw = response.read()
+                headers = getattr(response, "headers", None)
+                encoding = (headers.get("Content-Encoding") or "").lower() if headers is not None else ""
+            break
+        except HTTPError as exc:
+            retryable = exc.code in (408, 429) or exc.code >= 500
+            if not retryable or attempt >= len(waits):
+                raise
+            time_mod.sleep(waits[attempt])
+        except (OSError, HTTPException):
+            if attempt >= len(waits):
+                raise
+            time_mod.sleep(waits[attempt])
+
     if "gzip" in encoding or raw.startswith(b"\x1f\x8b"):
         try:
             raw = gzip.decompress(raw)
         except (OSError, EOFError, zlib.error) as exc:
             raise ValueError(f"{code} 官方分红页面 gzip 解压失败：{exc}") from exc
-    return parse_etf_dividends(raw.decode("utf-8"))
+    records = parse_etf_dividends(raw.decode("utf-8"))
+    covered_through = max(exchange_cutoff(), required_day)
+    _write_etf_dividend_cache(cache_path, code, covered_through, records)
+    return records
 
 
 def _etf_inferred_pair(raw, adjusted, prev, ex):
@@ -297,7 +378,16 @@ def equity_distributions(code, buy, day):
         yield ex, sum(cash for cash, _ in terms), sum(bonus for _, bonus in terms)
 
 
-def apply_distributions(state, etf_bars, day, history, *, official_cache=None, adjusted_cache=None):
+def apply_distributions(
+    state,
+    etf_bars,
+    day,
+    history,
+    *,
+    official_cache=None,
+    adjusted_cache=None,
+    covered_day=None,
+):
     recorded = {(event["code"], event["ex_date"]) for event in history}
     events = []
 
@@ -323,7 +413,7 @@ def apply_distributions(state, etf_bars, day, history, *, official_cache=None, a
     if official_cache is not None and etf in official_cache:
         official_rows = official_cache[etf]
     else:
-        official_rows = official_etf_dividends(etf)
+        official_rows = official_etf_dividends(etf, covered_day=covered_day or day)
         if official_cache is not None:
             official_cache[etf] = official_rows
 
@@ -535,12 +625,14 @@ def catch_up(paper, directory_fd):
 
     official_cache = {}
     adjusted_cache = {}
+    batch_covered_day = pending[-1]
     last_written = None
     for day in pending:
         try:
             last_written = update(
                 paper, day, directory_fd, bars=bars,
                 official_cache=official_cache, adjusted_cache=adjusted_cache,
+                covered_day=batch_covered_day,
             )
         except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError) as exc:
             if last_written is not None:
@@ -549,7 +641,16 @@ def catch_up(paper, directory_fd):
     return last_written
 
 
-def update(paper, requested, directory_fd, *, bars=None, official_cache=None, adjusted_cache=None):
+def update(
+    paper,
+    requested,
+    directory_fd,
+    *,
+    bars=None,
+    official_cache=None,
+    adjusted_cache=None,
+    covered_day=None,
+):
     if requested is None:
         return catch_up(paper, directory_fd)
     journal = paper / ".paper-nav.pending"
@@ -573,6 +674,17 @@ def update(paper, requested, directory_fd, *, bars=None, official_cache=None, ad
     if rows and BASE not in rows:
         raise ValueError("净值流水缺少建仓行")
 
+    etf_official_cache = official_cache if official_cache is not None else {}
+    target_covered_day = covered_day or day
+    if day != BASE:
+        for code, prices in bars.items():
+            close_on(prices, code, day)
+        etf_code = state["etf_code"]
+        if etf_code not in etf_official_cache:
+            etf_official_cache[etf_code] = official_etf_dividends(
+                etf_code, covered_day=target_covered_day
+            )
+
     needed = {day} if rows else {BASE, day}
     levels = benchmark_levels("H00922", needed)
     missing = missing_bench300(rows)
@@ -587,12 +699,10 @@ def update(paper, requested, directory_fd, *, bars=None, official_cache=None, ad
     backfill = bool(rows and day < max(rows))
     if backfill:
         rewind_distributions(state, history, day)
-    if day != BASE:
-        for code, prices in bars.items():
-            close_on(prices, code, day)
     events = [] if day == BASE else apply_distributions(
         state, bars[state["etf_code"]], day, history,
-        official_cache=official_cache, adjusted_cache=adjusted_cache,
+        official_cache=etf_official_cache, adjusted_cache=adjusted_cache,
+        covered_day=target_covered_day,
     )
     if backfill and events:
         raise ValueError("历史估值发现未入账分红，现有流水无法还原该日持仓")
