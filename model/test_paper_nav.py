@@ -2,19 +2,22 @@ import copy
 import csv
 from decimal import Decimal
 import gzip
+from http.client import RemoteDisconnected
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError
 
 import paper_nav
 import tencent
 
 
 BASE = paper_nav.BASE
+_REAL_OFFICIAL_ETF_DIVIDENDS = paper_nav.official_etf_dividends
 WED = "2026-12-09"
 THU = "2026-12-10"
 FRI = "2026-12-11"
@@ -29,6 +32,9 @@ class PaperNavTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.paper = Path(tmp.name)
+        etf_cache_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(etf_cache_tmp.cleanup)
+        self.etf_cache = Path(etf_cache_tmp.name)
         self.state = {
             "as_of": BASE, "cash": 100, "note": "保留", "etf_code": ETF, "etf_shares": 300,
             "holdings": [
@@ -54,6 +60,7 @@ class PaperNavTests(unittest.TestCase):
         self.etf_dividends = []
         for imp, kwargs in [
             ("paper_nav.PAPER", {"new": self.paper}),
+            ("paper_nav.ETF_DIVIDEND_CACHE", {"new": self.etf_cache}),
             ("paper_nav.exchange_cutoff", {"return_value": "2026-12-20"}),
             ("paper_nav.benchmark_levels",
              {"side_effect": self.benchmark}),
@@ -68,7 +75,7 @@ class PaperNavTests(unittest.TestCase):
     def daily(self, code, *, adjusted=False):
         return self.adjusted if adjusted else self.raw[code]
 
-    def official_etf(self, code):
+    def official_etf(self, code, *, covered_day=None, **kwargs):
         return list(self.etf_dividends)
 
     def benchmark(self, code, days):
@@ -259,14 +266,84 @@ class PaperNavTests(unittest.TestCase):
         paper_nav.exchange_cutoff.return_value = FRI
         day, _ = self.run_nav(None)
         self.assertEqual(day, FRI)
-        paper_nav.official_etf_dividends.assert_called_once_with(ETF)
+        paper_nav.official_etf_dividends.assert_called_once_with(ETF, covered_day=FRI)
         self.etf_dividends = [(NEXT_FRI, Decimal("0.02"))]
         paper_nav.exchange_cutoff.return_value = NEXT_FRI
         day2, _ = self.run_nav(None)
         self.assertEqual(day2, NEXT_FRI)
         self.assertEqual(paper_nav.official_etf_dividends.call_count, 2)
+        self.assertEqual(paper_nav.official_etf_dividends.call_args, call(ETF, covered_day=NEXT_FRI))
         event, = self.events()
         self.assertEqual((event["ex_date"], event["net_cash"]), (NEXT_FRI, 6.0))
+
+    def test_warmup_cache_before_missing_benchmark_then_reuse_across_runs(self):
+        self.add_dividend(A, WED, "10派5元")
+        self.run_nav(WED)
+        before = self.snapshot()
+        self.assertEqual(set(before), {"holdings.json", "nav.csv", "events.jsonl", "weekly.md"})
+        saved_level = self.levels.pop(FRI)
+        html = (
+            "<table><tr><th>除息日</th><th>每10份分红</th><th>分红发放日</th></tr>"
+            f"<tr><td>{FRI}</td><td>每10份派现金0.2000元</td><td>2026-12-15</td></tr></table>"
+        ).encode("utf-8")
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(html)
+
+        with patch.object(paper_nav, "official_etf_dividends", side_effect=_REAL_OFFICIAL_ETF_DIVIDENDS), \
+             patch.object(paper_nav.tencent, "build_opener", return_value=opener):
+            # 09:00 UTC 首轮：基准尚未发布 -> 失败且不触碰四份账本，但已预热 ETF 分红缓存
+            _, err = self.run_nav(FRI, expected=1)
+            self.assertIn(f"H00922 缺少 {FRI}", err)
+            self.assertEqual(self.snapshot(), before)
+            cache_file = self.etf_cache / f"{ETF}.json"
+            self.assertTrue(cache_file.exists())
+            opener.open.assert_called_once()
+
+            # 13:00 UTC 主力任务：基准就绪，跨进程直接命中本地缓存不再请求网络
+            self.levels[FRI] = saved_level
+            day, _ = self.run_nav(FRI)
+            self.assertEqual(day, FRI)
+            opener.open.assert_called_once()
+            self.assertEqual(set(self.snapshot()), {"holdings.json", "nav.csv", "events.jsonl", "weekly.md"})
+            self.assertEqual(self.events()[-1]["code"], ETF)
+            self.assertEqual(self.events()[-1]["ex_date"], FRI)
+            self.assertEqual(self.events()[-1]["net_cash"], 6.0)
+
+    def test_etf_network_exhausted_or_parse_error_preserves_cache_and_four_ledgers(self):
+        self.add_dividend(A, WED, "10派5元")
+        self.run_nav(WED)
+        before_ledgers = self.snapshot()
+        self.assertEqual(set(before_ledgers), {"holdings.json", "nav.csv", "events.jsonl", "weekly.md"})
+
+        cache_file = self.etf_cache / f"{ETF}.json"
+        old_cache = json.dumps({
+            "code": ETF,
+            "covered_from": BASE,
+            "covered_through": WED,
+            "dividends": [{"ex_date": WED, "cash_per_share": "0.01"}],
+        }, ensure_ascii=False, indent=2) + "\n"
+        cache_file.write_text(old_cache, encoding="utf-8")
+
+        cases = [
+            ("network_exhausted", [OSError("timeout"), OSError("timeout"), OSError("timeout")]),
+            ("broken_html", [io.BytesIO(b"<html><body>broken</body></html>")]),
+            ("broken_gzip", [io.BytesIO(b"\x1f\x8b\x08\x00corrupted")]),
+        ]
+        for label, side_effect in cases:
+            with self.subTest(label=label):
+                opener = Mock()
+                opener.open.side_effect = side_effect
+                with patch.object(paper_nav, "official_etf_dividends", side_effect=_REAL_OFFICIAL_ETF_DIVIDENDS), \
+                     patch.object(paper_nav.tencent, "build_opener", return_value=opener), \
+                     patch.object(paper_nav.time_mod, "sleep") as sleep_mock:
+                    _, err = self.run_nav(FRI, expected=1)
+                self.assertIn("模拟盘净值更新失败", err)
+                self.assertEqual(self.snapshot(), before_ledgers)
+                self.assertEqual(cache_file.read_text(encoding="utf-8"), old_cache)
+                if label == "network_exhausted":
+                    self.assertEqual(sleep_mock.call_args_list, [call(1), call(2)])
+                else:
+                    sleep_mock.assert_not_called()
 
     def test_stock_dividend_and_nav_dates_are_idempotent(self):
         self.add_dividend(A, FRI, "10转2派5元")
@@ -542,16 +619,128 @@ class PaperNavSourceTests(unittest.TestCase):
                 self.headers = headers
 
         for headers in ({"Content-Encoding": "gzip"}, {}):
-            with self.subTest(headers=headers):
+            with self.subTest(headers=headers), tempfile.TemporaryDirectory() as tmp:
                 opener = Mock()
                 opener.open.return_value = FakeResponse(compressed, headers)
-                with patch.object(paper_nav.tencent, "build_opener", return_value=opener):
+                with patch.object(paper_nav, "ETF_DIVIDEND_CACHE", Path(tmp)), \
+                     patch.object(paper_nav, "exchange_cutoff", return_value="2026-12-24"), \
+                     patch.object(paper_nav.tencent, "build_opener", return_value=opener):
                     rows = paper_nav.official_etf_dividends(ETF)
                 self.assertEqual(rows, [("2026-12-21", Decimal("0.02"))])
                 request = opener.open.call_args.args[0]
                 self.assertEqual(request.full_url, "https://fundf10.eastmoney.com/fhsp_515080.html")
                 self.assertEqual(request.get_header("User-agent"), "Mozilla/5.0")
                 self.assertEqual(opener.open.call_args.kwargs["timeout"], 8)
+
+    def test_official_etf_dividends_retries_transient_errors_and_writes_cache(self):
+        html = (
+            "<table><tr><th>除息日</th><th>每10份分红</th><th>分红发放日</th></tr>"
+            "<tr><td>2026-12-21</td><td>每10份派现金0.1250元</td><td>2026-12-24</td></tr></table>"
+        ).encode("utf-8")
+        http_503 = HTTPError(
+            "https://fundf10.eastmoney.com/fhsp_515080.html", 503, "Service Unavailable", {}, None
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            opener = Mock()
+            opener.open.side_effect = [
+                RemoteDisconnected("peer closed"),
+                http_503,
+                io.BytesIO(html),
+            ]
+            with patch.object(paper_nav, "ETF_DIVIDEND_CACHE", cache_dir), \
+                 patch.object(paper_nav, "exchange_cutoff", return_value="2026-12-24"), \
+                 patch.object(paper_nav.tencent, "build_opener", return_value=opener), \
+                 patch.object(paper_nav.time_mod, "sleep") as sleep_mock:
+                rows = paper_nav.official_etf_dividends(ETF, covered_day="2026-12-24")
+            self.assertEqual(rows, [("2026-12-21", Decimal("0.0125"))])
+            self.assertEqual(opener.open.call_count, 3)
+            self.assertEqual(sleep_mock.call_args_list, [call(1), call(2)])
+            cached = json.loads((cache_dir / f"{ETF}.json").read_text(encoding="utf-8"))
+            self.assertEqual(cached["code"], ETF)
+            self.assertEqual(cached["covered_from"], BASE)
+            self.assertEqual(cached["covered_through"], "2026-12-24")
+            self.assertEqual(cached["dividends"], [{"ex_date": "2026-12-21", "cash_per_share": "0.0125"}])
+
+            # 覆盖期内再次查询直接命中本地缓存
+            opener2 = Mock()
+            with patch.object(paper_nav, "ETF_DIVIDEND_CACHE", cache_dir), \
+                 patch.object(paper_nav, "exchange_cutoff", return_value="2026-12-24"), \
+                 patch.object(paper_nav.tencent, "build_opener", return_value=opener2):
+                cached_rows = paper_nav.official_etf_dividends(ETF, covered_day="2026-12-22")
+            self.assertEqual(cached_rows, [("2026-12-21", Decimal("0.0125"))])
+            opener2.open.assert_not_called()
+
+    def test_official_etf_dividends_refuses_stale_cache_and_does_not_overwrite_on_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            cache_file = cache_dir / f"{ETF}.json"
+            stale_payload = json.dumps({
+                "code": ETF,
+                "covered_from": BASE,
+                "covered_through": "2026-12-21",
+                "dividends": [{"ex_date": "2026-12-21", "cash_per_share": "0.02"}],
+            }, ensure_ascii=False, indent=2) + "\n"
+            cache_file.write_text(stale_payload, encoding="utf-8")
+
+            # 1. 覆盖日期不足且网络耗尽 -> 拒绝过期兜底，抛异常且保留旧缓存
+            opener_fail = Mock()
+            opener_fail.open.side_effect = OSError("network down")
+            with patch.object(paper_nav, "ETF_DIVIDEND_CACHE", cache_dir), \
+                 patch.object(paper_nav, "exchange_cutoff", return_value="2026-12-24"), \
+                 patch.object(paper_nav.tencent, "build_opener", return_value=opener_fail), \
+                 patch.object(paper_nav.time_mod, "sleep") as sleep_mock:
+                with self.assertRaises(OSError):
+                    paper_nav.official_etf_dividends(ETF, covered_day="2026-12-24")
+            self.assertEqual(opener_fail.open.call_count, 3)
+            self.assertEqual(sleep_mock.call_args_list, [call(1), call(2)])
+            self.assertEqual(cache_file.read_text(encoding="utf-8"), stale_payload)
+
+            # 2. HTTP 404 不做无效重试且不覆盖旧缓存
+            http_404 = HTTPError(
+                "https://fundf10.eastmoney.com/fhsp_515080.html", 404, "Not Found", {}, None
+            )
+            opener_404 = Mock()
+            opener_404.open.side_effect = http_404
+            with patch.object(paper_nav, "ETF_DIVIDEND_CACHE", cache_dir), \
+                 patch.object(paper_nav, "exchange_cutoff", return_value="2026-12-24"), \
+                 patch.object(paper_nav.tencent, "build_opener", return_value=opener_404), \
+                 patch.object(paper_nav.time_mod, "sleep") as sleep_mock:
+                with self.assertRaises(HTTPError):
+                    paper_nav.official_etf_dividends(ETF, covered_day="2026-12-24")
+            opener_404.open.assert_called_once()
+            sleep_mock.assert_not_called()
+            self.assertEqual(cache_file.read_text(encoding="utf-8"), stale_payload)
+
+            # 3. HTML 解析失败不重试且不覆盖旧缓存
+            opener_bad = Mock()
+            opener_bad.open.return_value = io.BytesIO(b"<html><body>no table</body></html>")
+            with patch.object(paper_nav, "ETF_DIVIDEND_CACHE", cache_dir), \
+                 patch.object(paper_nav, "exchange_cutoff", return_value="2026-12-24"), \
+                 patch.object(paper_nav.tencent, "build_opener", return_value=opener_bad), \
+                 patch.object(paper_nav.time_mod, "sleep") as sleep_mock:
+                with self.assertRaises(ValueError):
+                    paper_nav.official_etf_dividends(ETF, covered_day="2026-12-24")
+            opener_bad.open.assert_called_once()
+            sleep_mock.assert_not_called()
+            self.assertEqual(cache_file.read_text(encoding="utf-8"), stale_payload)
+
+            # 4. 在线重拉成功 -> 返回新数据并更新缓存覆盖期
+            fresh_html = (
+                "<table><tr><th>除息日</th><th>每10份分红</th><th>分红发放日</th></tr>"
+                "<tr><td>2026-12-21</td><td>每10份派现金0.2000元</td><td>2026-12-24</td></tr>"
+                "<tr><td>2026-12-24</td><td>每10份派现金0.1000元</td><td>2026-12-28</td></tr></table>"
+            ).encode("utf-8")
+            opener_ok = Mock()
+            opener_ok.open.return_value = io.BytesIO(fresh_html)
+            with patch.object(paper_nav, "ETF_DIVIDEND_CACHE", cache_dir), \
+                 patch.object(paper_nav, "exchange_cutoff", return_value="2026-12-24"), \
+                 patch.object(paper_nav.tencent, "build_opener", return_value=opener_ok):
+                fresh = paper_nav.official_etf_dividends(ETF, covered_day="2026-12-24")
+            self.assertEqual(fresh, [("2026-12-21", Decimal("0.02")), ("2026-12-24", Decimal("0.01"))])
+            updated_cache = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(updated_cache["covered_through"], "2026-12-24")
+            self.assertEqual(len(updated_cache["dividends"]), 2)
 
 
 if __name__ == "__main__":

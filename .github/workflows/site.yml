@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'portfolio/paper/holdings.json'
+      - 'portfolio/paper/nav.csv'
+      - 'portfolio/paper/events.jsonl'
+      - 'portfolio/paper/pending_dividends.json'
       - '.github/workflows/site.yml'
   workflow_dispatch:
 
@@ -26,6 +30,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: 校验数据一致性并运行前端自测
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I site/build_data.py --check
+          node site/tools/selftest.js
       - name: 组装 dist 并自检
         shell: bash
         run: |

@@ -77,8 +77,8 @@ function assertNoCardBorderRadiusAbove2px(html) {
 }
 
 function testBuildDataPython() {
-  // 1. Run build_data.py directly (works when portfolio/paper/events.jsonl does not exist)
-  execFileSync('python3', ['-I', BUILD_PY_PATH], { cwd: ROOT, stdio: 'inherit' });
+  // 1. Verify committed site/data.js matches portfolio/paper in read-only --check mode
+  execFileSync('python3', ['-I', BUILD_PY_PATH, '--check'], { cwd: ROOT, stdio: 'inherit' });
 
   // 2. Test build_payload in a temp directory without events.jsonl and with mock events.jsonl
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-build-test-'));
@@ -119,22 +119,25 @@ function testBuildDataPython() {
       'print(json.dumps(p, ensure_ascii=False))',
     ].join('\n');
 
-    function buildFixturePayload() {
+    function buildFixturePayload({ quiet = false } = {}) {
       const outputFile = path.join(tmpDir, 'payload.json');
       const fd = fs.openSync(outputFile, 'w');
       try {
         execFileSync('python3', ['-I', '-c', pyCode, BUILD_PY_PATH, holdingsFile, navFile, eventsFile],
-          { stdio: ['ignore', fd, 'inherit'] });
+          { stdio: ['ignore', fd, quiet ? 'pipe' : 'inherit'] });
       } finally {
         fs.closeSync(fd);
       }
       return JSON.parse(fs.readFileSync(outputFile, 'utf8'));
     }
 
-    // Case A: events.jsonl and pending_events.jsonl absent
+    // Case A: events.jsonl and pending files absent
     const payloadA = buildFixturePayload();
+    const payloadA2 = buildFixturePayload();
     assert.deepStrictEqual(payloadA.events, [], 'Missing events.jsonl must yield []');
-    assert.deepStrictEqual(payloadA.pending_events, [], 'Missing pending_events.jsonl must yield []');
+    assert.deepStrictEqual(payloadA.pending_events, [], 'Missing pending files must yield []');
+    assert.match(payloadA.content_hash, /^[0-9a-f]{64}$/, 'content_hash must be 64-char lowercase hex SHA-256');
+    assert.strictEqual(payloadA.content_hash, payloadA2.content_hash, 'content_hash must be deterministic');
     assert.strictEqual(payloadA.nav.length, 1);
     assert.strictEqual(typeof payloadA.nav[0].nav, 'number');
     for (const field of ['h00300', 'bench300_nav', 'excess300']) {
@@ -208,6 +211,8 @@ function testBuildDataPython() {
     );
 
     const payloadB = buildFixturePayload();
+    assert.match(payloadB.content_hash, /^[0-9a-f]{64}$/, 'payloadB content_hash must be 64-char hex');
+    assert.notStrictEqual(payloadB.content_hash, payloadA.content_hash, 'content_hash must change when payload changes');
     assert.strictEqual(payloadB.nav[0].bench300_nav, null);
     assert.strictEqual(payloadB.latest_nav.h00300, 6502.13);
     assert.strictEqual(payloadB.latest_nav.bench300_nav, 1.02);
@@ -226,6 +231,108 @@ function testBuildDataPython() {
     approxEqual(payloadB.holdings[1].dividends_cash, 0.0);
     assert.strictEqual(payloadB.etf.initial_shares, 10000);
     approxEqual(payloadB.etf.dividends_cash, 500.0);
+
+    // Case C: pending_dividends.json (object wrapper & top-level array, sorting, extra fields, validation)
+    fs.unlinkSync(pendingFile);
+    const pendingJsonFile = path.join(tmpDir, 'pending_dividends.json');
+    fs.writeFileSync(
+      pendingJsonFile,
+      JSON.stringify({
+        pending_events: [
+          { code: '515080', ex_date: '2026-12-28', cash_per_share: 0.03, plan: '每10份派0.3元' },
+          { code: '002415', ex_date: '2026-12-23', cash_per_share: 0.5, extra_shares: 100 },
+          { code: '601919', ex_date: '2026-12-15', cash_per_share: 1.0 },
+        ],
+      }),
+      'utf8'
+    );
+    const payloadC = buildFixturePayload();
+    assert.strictEqual(payloadC.pending_events.length, 2, 'pending_dividends.json must filter booked events');
+    assert.strictEqual(payloadC.pending_events[0].code, '002415');
+    assert.strictEqual(payloadC.pending_events[0].ex_date, '2026-12-23');
+    assert.strictEqual(payloadC.pending_events[0].name, '海康威视');
+    assert.strictEqual(payloadC.pending_events[0].extra_shares, 100);
+    assert.strictEqual(payloadC.pending_events[1].code, '515080');
+    assert.strictEqual(payloadC.pending_events[1].name, '红利 ETF');
+    assert.strictEqual(payloadC.pending_events[1].plan, '每10份派0.3元');
+    assert.notStrictEqual(payloadC.content_hash, payloadB.content_hash, 'content_hash must reflect pending_dividends.json');
+
+    // Top-level array format
+    fs.writeFileSync(
+      pendingJsonFile,
+      JSON.stringify([
+        { code: '002415', name: '自定义名', ex_date: '2026-12-24', cash_per_share: 0.2 },
+      ]),
+      'utf8'
+    );
+    const payloadCArray = buildFixturePayload();
+    assert.strictEqual(payloadCArray.pending_events.length, 1);
+    assert.strictEqual(payloadCArray.pending_events[0].name, '自定义名');
+
+    // Invalid pending_dividends.json structure must raise ValueError
+    fs.writeFileSync(pendingJsonFile, JSON.stringify({ invalid: true }), 'utf8');
+    assert.throws(() => buildFixturePayload({ quiet: true }), 'Invalid pending_dividends.json must fail');
+    fs.unlinkSync(pendingJsonFile);
+
+    // Case D: CLI write & --check read-only verification in temp sandbox + zero-share ETF build_payload
+    const cliOutFile = path.join(tmpDir, 'data.js');
+    const cliTestPy = [
+      'import importlib.util, io, json, pathlib, sys',
+      'from contextlib import redirect_stderr',
+      'spec = importlib.util.spec_from_file_location("build_data", sys.argv[1])',
+      'mod = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(mod)',
+      'mod.HOLDINGS_PATH = pathlib.Path(sys.argv[2])',
+      'mod.NAV_PATH = pathlib.Path(sys.argv[3])',
+      'mod.EVENTS_PATH = pathlib.Path(sys.argv[4])',
+      'mod.OUT_PATH = pathlib.Path(sys.argv[5])',
+      'err1 = io.StringIO()',
+      'with redirect_stderr(err1): rc1 = mod.main(["--check"])',
+      'assert rc1 == 1 and not mod.OUT_PATH.exists(), f"missing file check failed: {rc1}"',
+      'rc2 = mod.main([])',
+      'assert rc2 == 0 and mod.OUT_PATH.exists(), f"write failed: {rc2}"',
+      'rc3 = mod.main(["--check"])',
+      'assert rc3 == 0, f"clean check failed: {rc3}"',
+      'tampered = mod.OUT_PATH.read_text(encoding="utf-8") + "// tampered\\n"',
+      'mod.OUT_PATH.write_text(tampered, encoding="utf-8")',
+      'err4 = io.StringIO()',
+      'with redirect_stderr(err4): rc4 = mod.main(["--check"])',
+      'assert rc4 == 1, f"tampered check must fail: {rc4}"',
+      'assert mod.OUT_PATH.read_text(encoding="utf-8") == tampered, "--check must not rewrite file"',
+    ].join('\n');
+    execFileSync('python3', ['-I', '-c', cliTestPy, BUILD_PY_PATH, holdingsFile, navFile, eventsFile, cliOutFile], {
+      stdio: 'inherit',
+    });
+
+    // Case E: zero-share ETF in holdings.json
+    const zeroEtfHoldings = path.join(tmpDir, 'holdings_zero_etf.json');
+    fs.writeFileSync(
+      zeroEtfHoldings,
+      JSON.stringify({
+        as_of: '2026-12-08',
+        cash: 50000.0,
+        etf_code: '515080',
+        etf_name: '中证红利ETF',
+        etf_shares: 0,
+        etf_price: 1.566,
+        holdings: [
+          { code: '601919', name: '中远海控', shares: 1000, cost: 18.0, buy_date: '2026-12-08' },
+        ],
+      }),
+      'utf8'
+    );
+    const zeroEtfOut = path.join(tmpDir, 'zero_etf_payload.json');
+    const fdZero = fs.openSync(zeroEtfOut, 'w');
+    try {
+      execFileSync('python3', ['-I', '-c', pyCode, BUILD_PY_PATH, zeroEtfHoldings, navFile, path.join(tmpDir, 'no_events.jsonl')],
+        { stdio: ['ignore', fdZero, 'inherit'] });
+    } finally {
+      fs.closeSync(fdZero);
+    }
+    const payloadZeroEtf = JSON.parse(fs.readFileSync(zeroEtfOut, 'utf8'));
+    assert.strictEqual(payloadZeroEtf.etf.shares, 0);
+    assert.strictEqual(payloadZeroEtf.etf.initial_shares, 0);
+    assert.strictEqual(payloadZeroEtf.etf.dividends_cash, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -254,8 +361,8 @@ async function run() {
   }
 
   // 1. data.js consistency with holdings.json, nav.csv, events
-  assert.strictEqual(PAPER.holdings.length, 18, 'Expected 18 stock holdings');
   assert.strictEqual(PAPER.holdings.length, holdingsRaw.holdings.length);
+  assert.match(PAPER.content_hash, /^[0-9a-f]{64}$/, 'PAPER.content_hash must be 64-char hex SHA-256');
   approxEqual(PAPER.cash, holdingsRaw.cash, 1e-6, 'cash');
   assert.strictEqual(PAPER.initial_capital, 1000000, 'initial_capital should be 1,000,000');
   assert.strictEqual(PAPER.etf.code, holdingsRaw.etf_code);
@@ -607,11 +714,12 @@ async function run() {
   assert.strictEqual(populatedDiv.rows[1].ex_date, '2026-12-10');
   assert(populatedDiv.html.includes('红利 ETF') && populatedDiv.html.includes('2,019.00'));
 
-  // 12. Portfolio calculation (all failed, partial, all ok)
+  // 12. Portfolio calculation (all failed, partial, all ok) — dynamic against holdings.json
+  const expectedTotalCount = holdingsRaw.holdings.length + (PAPER.etf ? 1 : 0);
   const emptyRes = Lib.computePortfolio(PAPER, {});
   assert.strictEqual(emptyRes.allFailed, true);
   assert.strictEqual(emptyRes.quotedCount, 0);
-  assert.strictEqual(emptyRes.totalCount, 19);
+  assert.strictEqual(emptyRes.totalCount, expectedTotalCount);
 
   const mockQuotes = {};
   for (const h of PAPER.holdings) {
@@ -637,17 +745,85 @@ async function run() {
 
   const fullRes = Lib.computePortfolio(PAPER, mockQuotes);
   assert.strictEqual(fullRes.allFailed, false);
-  assert.strictEqual(fullRes.quotedCount, 19);
+  assert.strictEqual(fullRes.quotedCount, expectedTotalCount);
   assert.strictEqual(fullRes.latestTimestamp, '20261209143005');
   const expectedMv = PAPER.holdings.reduce((acc, h) => acc + h.cost * 1.02 * h.shares, 0) +
     PAPER.etf.cost * 0.99 * PAPER.etf.shares + PAPER.cash;
   approxEqual(fullRes.totalAsset, expectedMv, 1e-4, 'totalAsset');
 
-  delete mockQuotes[PAPER.holdings[0].code];
-  const partialRes = Lib.computePortfolio(PAPER, mockQuotes);
-  assert.strictEqual(partialRes.allFailed, false);
-  assert.strictEqual(partialRes.quotedCount, 18);
-  assert.strictEqual(partialRes.items[0].hasQuote, false);
+  if (PAPER.holdings.length > 0) {
+    delete mockQuotes[PAPER.holdings[0].code];
+    const partialRes = Lib.computePortfolio(PAPER, mockQuotes);
+    assert.strictEqual(partialRes.allFailed, false);
+    assert.strictEqual(partialRes.quotedCount, expectedTotalCount - 1);
+    assert.strictEqual(partialRes.items[0].hasQuote, false);
+  }
+
+  // 12b. Independent fixtures: variable stock counts (0 / 3 / 20) and zero-share ETF (etf_shares: 0)
+  for (const stockCount of [0, 3, 20]) {
+    const varHoldings = [];
+    const varQuotes = {
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.6, prevClose: 1.55, changePct: 0.05 / 1.55, timestamp: '20261209143000' },
+    };
+    for (let i = 0; i < stockCount; i++) {
+      const code = String(600100 + i);
+      varHoldings.push({ code, name: `样本股${i + 1}`, shares: 100, cost: 10.0, initial_shares: 100, dividends_cash: 0 });
+      varQuotes[code] = { code, name: `样本股${i + 1}`, price: 10.5, prevClose: 10.0, changePct: 0.05, timestamp: '20261209143000' };
+    }
+    const varPaper = {
+      as_of: '2026-12-08',
+      cash: 20000,
+      initial_capital: 100000,
+      etf: { code: '515080', name: '中证红利ETF', shares: 10000, cost: 1.5, initial_shares: 10000, dividends_cash: 0 },
+      holdings: varHoldings,
+    };
+    const varPort = Lib.computePortfolio(varPaper, varQuotes);
+    assert.strictEqual(varPort.totalCount, stockCount + 1, `stockCount=${stockCount} totalCount`);
+    assert.strictEqual(varPort.quotedCount, stockCount + 1, `stockCount=${stockCount} quotedCount`);
+    assert.strictEqual(varPort.allocation.stockCount, stockCount, `stockCount=${stockCount} allocation.stockCount`);
+    approxEqual(varPort.totalAsset, stockCount * 1050 + 16000 + 20000, 1e-6, `stockCount=${stockCount} totalAsset`);
+    assert.strictEqual(
+      varPort.allocation.stockBps + varPort.allocation.etfBps + varPort.allocation.cashBps,
+      10000,
+      `stockCount=${stockCount} bps must sum to 10000`
+    );
+    const summary = Lib.formatAllocationSummary(varPort.allocation, true);
+    assert(summary.includes(`股票 ${stockCount} / 20 只`), `stockCount=${stockCount} summary text`);
+  }
+
+  // Zero-share ETF (etf_shares: 0): marketValue=0, weight=0, sincePct=null, keeps 515080 dayPct & intraday bench
+  const zeroEtfPaper = {
+    as_of: '2026-12-08',
+    cash: 10000,
+    initial_capital: 50000,
+    etf: { code: '515080', name: '中证红利ETF', shares: 0, cost: 1.566, initial_shares: 0, dividends_cash: 0 },
+    holdings: [
+      { code: '600001', name: '甲股', shares: 2000, cost: 20.0, initial_shares: 2000, dividends_cash: 0 },
+    ],
+  };
+  const zeroEtfQuotes = {
+    '600001': { code: '600001', name: '甲股', price: 21.0, prevClose: 20.0, changePct: 0.05, timestamp: '20261209143000' },
+    '515080': { code: '515080', name: '中证红利ETF', price: 1.59, prevClose: 1.566, changePct: 0.024 / 1.566, timestamp: '20261209143000' },
+  };
+  const zeroEtfPort = Lib.computePortfolio(zeroEtfPaper, zeroEtfQuotes);
+  assert.strictEqual(zeroEtfPort.etfItem.marketValue, 0, 'zero-share ETF marketValue must be 0');
+  assert.strictEqual(zeroEtfPort.etfItem.weight, 0, 'zero-share ETF weight must be 0');
+  assert.strictEqual(zeroEtfPort.etfItem.sincePct, null, 'zero-share ETF sincePct must be null');
+  assert.strictEqual(zeroEtfPort.etfItem.hasQuote, true, 'zero-share ETF quote should still be recorded');
+  approxEqual(zeroEtfPort.etfItem.dayPct, 0.024 / 1.566, 1e-9, 'zero-share ETF dayPct preserved for benchmark');
+  approxEqual(zeroEtfPort.totalAsset, 52000, 1e-6, 'zero-share ETF totalAsset = stocks + cash');
+  assert(!Number.isNaN(zeroEtfPort.dayChangePct) && !Number.isNaN(zeroEtfPort.sinceChangePct), 'no NaN in zero-share ETF');
+  assert.strictEqual(zeroEtfPort.allocation.etfValue, 0);
+  assert.strictEqual(zeroEtfPort.allocation.etfWeight, 0);
+
+  const zeroEtfIntraday = Lib.buildIntradaySeries(zeroEtfPaper, zeroEtfQuotes, {
+    '600001': [{ time: '0930', price: 20.5 }, { time: '0931', price: 21.0 }],
+    '515080': [{ time: '0930', price: 1.57 }, { time: '0931', price: 1.59 }],
+  });
+  assert.strictEqual(zeroEtfIntraday.points.length, 2);
+  approxEqual(zeroEtfIntraday.points[1].paperPct, 0.04, 1e-9, 'zero-share ETF intraday paperPct');
+  approxEqual(zeroEtfIntraday.points[1].benchPct, 0.024 / 1.566, 1e-9, 'zero-share ETF intraday benchPct');
+  assert(zeroEtfIntraday.points.every((p) => Number.isFinite(p.paperPct) && Number.isFinite(p.benchPct)), 'no NaN/Inf in intraday');
 
   // 13. Range return calculation (2 points, reversed order, missing bench, and 1-point dataset)
   const rangePts = [
@@ -2041,7 +2217,7 @@ async function run() {
   assert(degradedAllocText.includes('--（--）') && !degradedAllocText.includes('NaN'),
     'Degraded allocation summary must show -- when quotes are not loaded');
   const readyAllocText = Lib.formatAllocationSummary(realAlloc, true);
-  assert(readyAllocText.includes('股票 18 / 20 只') && readyAllocText.includes('红利 ETF') && readyAllocText.includes('现金'),
+  assert(readyAllocText.includes(`股票 ${holdingsRaw.holdings.length} / 20 只`) && readyAllocText.includes('红利 ETF') && readyAllocText.includes('现金'),
     'Ready allocation summary must show all 3 tiers');
 
   // Cap review flags: >=9% stock triggers, <9% stock does not, ETF >10% never triggers
