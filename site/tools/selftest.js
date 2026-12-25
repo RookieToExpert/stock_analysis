@@ -1422,6 +1422,48 @@ async function run() {
     '下次评价窗口：2027 年 5 月首个交易日'
   );
 
+  // Regression tests for May opening earlier than May 6 (historical actual trading days & unlisted future year)
+  const earlyMayCases = [
+    { evalDay: '2017-05-02', prevAsOf: '2017-04-28', nextDay: '2017-05-03', prevHoliday: '2017-05-01' },
+    { evalDay: '2018-05-02', prevAsOf: '2018-04-27', nextDay: '2018-05-03', prevHoliday: '2018-05-01' },
+    { evalDay: '2022-05-05', prevAsOf: '2022-04-29', nextDay: '2022-05-06', prevHoliday: '2022-05-04' },
+    { evalDay: '2023-05-04', prevAsOf: '2023-04-28', nextDay: '2023-05-05', prevHoliday: '2023-05-03' },
+  ];
+  for (const c of earlyMayCases) {
+    const y = c.evalDay.slice(0, 4);
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.prevHoliday}T10:00:00+08:00`), c.prevAsOf).text,
+      `下次评价窗口：${y} 年 5 月首个交易日`,
+      `${c.prevHoliday} holiday before opening must stay on May window`
+    );
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.evalDay}T09:00:00+08:00`), c.prevAsOf).text,
+      `下次评价窗口：${y} 年 5 月首个交易日`,
+      `${c.evalDay} pre-open before as_of update must stay on May window`
+    );
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.evalDay}T16:00:00+08:00`), c.evalDay).text,
+      `下次评价窗口：${y} 年 9 月首个交易日`,
+      `${c.evalDay} post-close with as_of on same day must advance to September window`
+    );
+    assert.strictEqual(
+      Lib.computeNextEvalWindow(new Date(`${c.nextDay}T09:00:00+08:00`), c.prevAsOf).text,
+      `下次评价窗口：${y} 年 9 月首个交易日`,
+      `${c.nextDay} after early May opening must advance to September window even if as_of lags`
+    );
+  }
+  // Unlisted future year opening earlier than May 6: actual trading-day as_of still advances window
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2028-05-04T16:00:00+08:00'), '2028-05-04').text,
+    '下次评价窗口：2028 年 9 月首个交易日',
+    'Unlisted future year with actual May trading-day as_of must advance to September window'
+  );
+  assert.strictEqual(
+    Lib.computeNextEvalWindow(new Date('2028-05-03T10:00:00+08:00'), '2028-04-28').text,
+    '下次评价窗口：2028 年 5 月首个交易日',
+    'Unlisted future year during Labor Day holiday with April as_of must stay on May window'
+  );
+
   const allocSummaryIdx = html.indexOf('id="allocation-summary"');
   const evalWindowIdx = html.indexOf('id="eval-window"');
   assert(allocSummaryIdx > detailsIdx && allocSummaryIdx < holdingsTableIdx,
