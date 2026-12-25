@@ -7,7 +7,8 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050505'/%3E%3Cpath d='M12 46 26 31l9 8 17-19' fill='none' stroke='%23F2594B' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M43 18h10v10' fill='none' stroke='%23F2594B' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&display=swap" rel="stylesheet"></noscript>
   <style>
     :root {
       --bg: #050505;
@@ -40,7 +41,7 @@
       padding: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: "Geist", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      font-family: "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
       font-size: 15px;
       line-height: 1.5;
       font-variant-numeric: tabular-nums;
@@ -390,6 +391,7 @@
       background: var(--series-bench300);
     }
 
+    .metrics[hidden],
     .metric[hidden],
     .legend-item[hidden] {
       display: none;
@@ -3097,14 +3099,27 @@
         var cutoffDate = subtractCalendarRange(endDate, targetMode);
         var firstAvailable = allPoints[0].date || inception;
         var isInsufficient = Boolean(cutoffDate && (cutoffDate < inception || cutoffDate < firstAvailable));
-        var effectiveStart = (cutoffDate && cutoffDate > inception) ? cutoffDate : inception;
 
-        var sliced = [];
-        for (var i = 0; i < allPoints.length; i++) {
-          if (allPoints[i].date >= effectiveStart) {
-            sliced.push(allPoints[i]);
+        var startIdx = 0;
+        if (!isInsufficient && cutoffDate) {
+          var foundIdx = -1;
+          for (var i = 0; i < allPoints.length; i++) {
+            var cand = allPoints[i];
+            if (!cand.isEstimated && cand.date >= inception && cand.date <= cutoffDate) {
+              foundIdx = i;
+            }
+          }
+          startIdx = foundIdx >= 0 ? foundIdx : 0;
+        } else {
+          for (var k = 0; k < allPoints.length; k++) {
+            if (allPoints[k].date >= inception) {
+              startIdx = k;
+              break;
+            }
           }
         }
+
+        var sliced = allPoints.slice(startIdx);
         if (sliced.length === 0) {
           sliced = [allPoints[allPoints.length - 1]];
         }
@@ -3162,7 +3177,7 @@
           notice: notice,
           baseTotal: rangeBaseTotal,
           inceptionDate: inception,
-          rangeStartDate: effectiveStart
+          rangeStartDate: sliced[0].date
         };
       }
 
@@ -3766,7 +3781,7 @@
         }
 
         var rangeSvg =
-          '<g class="chart-range-layer" visibility="hidden">' +
+          '<g class="chart-range-layer" display="none">' +
             '<rect class="chart-range-band" x="0" y="' + plotTop + '" width="0" height="' + plotHeight +
             '" fill="' + COLOR_SURFACE_HOVER + '" />' +
             '<line class="chart-range-start" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
@@ -3776,41 +3791,45 @@
           '</g>';
 
         var mddBandSvg =
-          '<g class="chart-mdd-band-layer" visibility="hidden" pointer-events="none">' +
+          '<g class="chart-mdd-band-layer" display="none" pointer-events="none">' +
             '<rect class="chart-mdd-band" x="0" y="' + plotTop + '" width="0" height="' + plotHeight +
             '" fill="' + COLOR_SURFACE_HOVER + '" />' +
           '</g>';
 
         var mddDotsSvg =
-          '<g class="chart-mdd-dots-layer" visibility="hidden" pointer-events="none">' +
+          '<g class="chart-mdd-dots-layer" display="none" pointer-events="none">' +
             '<circle class="chart-mdd-dot-peak" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
             '<circle class="chart-mdd-dot-trough" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
           '</g>';
 
         var crosshairSvg =
-          '<g class="chart-crosshair" visibility="hidden">' +
+          '<g class="chart-crosshair" display="none">' +
             '<line class="chart-cross-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
             '" stroke="' + COLOR_MUTED + '" stroke-width="1" stroke-opacity="0.45" />' +
             '<circle class="chart-dot-bench" cx="0" cy="0" r="4" fill="' + SERIES_BENCH_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
+            (lastBench300Pt ? '<circle class="chart-dot-bench300" cx="0" cy="0" r="6" fill="none" stroke="' +
+              SERIES_BENCH300_COLOR + '" stroke-width="2" display="none" />' : '') +
             '<circle class="chart-dot-paper" cx="0" cy="0" r="4.5" fill="' + SERIES_PAPER_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
             '<circle class="chart-dot-start-paper" cx="0" cy="0" r="4" fill="' + SERIES_PAPER_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
             '<circle class="chart-dot-start-bench" cx="0" cy="0" r="3.5" fill="' + SERIES_BENCH_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
+            (lastBench300Pt ? '<circle class="chart-dot-start-bench300" cx="0" cy="0" r="5.5" fill="none" stroke="' +
+              SERIES_BENCH300_COLOR + '" stroke-width="1.8" display="none" />' : '') +
           '</g>';
 
         var pinSvg =
-          '<g class="chart-pin-layer" visibility="hidden">' +
+          '<g class="chart-pin-layer" display="none">' +
             '<line class="chart-pin-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
             '" stroke="' + COLOR_TEXT + '" stroke-opacity="0.4" stroke-width="1" />' +
             '<circle class="chart-pin-dot-bench" cx="0" cy="0" r="4" fill="' + SERIES_BENCH_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
             (lastBench300Pt ? '<circle class="chart-pin-dot-bench300" cx="0" cy="0" r="6" fill="none" stroke="' +
-              SERIES_BENCH300_COLOR + '" stroke-width="2" visibility="hidden" />' : '') +
+              SERIES_BENCH300_COLOR + '" stroke-width="2" display="none" />' : '') +
             '<circle class="chart-pin-dot-paper" cx="0" cy="0" r="4" fill="' + SERIES_PAPER_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
           '</g>';
 
         var seriesMarkup = seriesSvg.join('');
@@ -4491,6 +4510,20 @@
         };
       }
 
+      function pointKey(mode, pt) {
+        if (!pt) return null;
+        if (mode === 'today') return pt.time || pt.label || null;
+        return pt.date || pt.label || null;
+      }
+
+      function findPointIndexByKey(mode, points, key) {
+        if (!key || !Array.isArray(points)) return -1;
+        for (var i = 0; i < points.length; i++) {
+          if (pointKey(mode, points[i]) === key) return i;
+        }
+        return -1;
+      }
+
       root.PaperLib = {
         BENCH300_ETF: BENCH300_ETF,
         CHART_MODES: CHART_MODES,
@@ -4521,6 +4554,8 @@
         minuteIndex: minuteIndex,
         minuteToX: minuteToX,
         findNearestPointIndex: findNearestPointIndex,
+        pointKey: pointKey,
+        findPointIndexByKey: findPointIndexByKey,
         classifyGesture: classifyGesture,
         resolveChartPointerAction: resolveChartPointerAction,
         pinnedValues: pinnedValues,
@@ -4606,15 +4641,18 @@
         baseYAxisExpanded: false,
         overlayRestoreTimer: null,
         activeChartIdx: -1,
+        activeChartKey: null,
         pinnedIdx: -1,
         pinnedKey: null,
-        pinnedWasLatest: false,
         pinnedSnapshot: null,
         chartDirty: false,
         rangeAnchorIdx: -1,
         rangeFocusIdx: -1,
+        rangeAnchorKey: null,
+        rangeFocusKey: null,
         rangeLocked: false,
         lastRangeLockTs: 0,
+        scrubShowBackLive: false,
         inspectMode: 'live', // 'live' | 'scrub' | 'pinned' | 'range'
         hasAnimatedChart: false,
         drawRafId: null,
@@ -4842,15 +4880,8 @@
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
           render(false, refDate);
-          if (state.inspectMode === 'pinned' && Lib.isDailyMode(state.chartMode)) {
-            renderChart(portfolio);
-            var model = state.chartModel;
-            if (model && model.points && state.pinnedIdx >= 0 && state.pinnedIdx < model.points.length) {
-              showChartPin(state.pinnedIdx, false);
-            } else {
-              clearChartSelection(false);
-            }
-          } else if (state.rangeLocked && Lib.isDailyMode(state.chartMode)) {
+          if (state.chartDirty && Lib.isDailyMode(state.chartMode) &&
+            (state.inspectMode === 'pinned' || state.rangeLocked || state.inspectMode === 'scrub')) {
             renderChart(portfolio);
           }
         }
@@ -4902,13 +4933,10 @@
         return Promise.all(runners).then(function () {
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
-          if (state.inspectMode === 'pinned') {
-            if (state.chartMode === 'today' && state.pinnedWasLatest) {
-              refreshPinnedLatestChart(portfolio);
-            } else {
-              state.chartDirty = true;
-            }
-          } else if (!state.rangeLocked && state.inspectMode === 'live') {
+          if (!state.rangeLocked && state.inspectMode === 'live') {
+            renderChart(portfolio);
+          } else if (state.chartMode === 'today' &&
+            (state.inspectMode === 'pinned' || state.rangeLocked || state.inspectMode === 'scrub')) {
             renderChart(portfolio);
           } else {
             state.chartDirty = true;
@@ -5126,12 +5154,12 @@
           (isEstimated ? '<span class="metric-note">估算</span>' : '') + '</span>';
       }
 
-      function renderHeroScrub(pt, mode) {
+      function renderHeroScrub(pt, mode, showBackLive) {
         cancelReturnAnimation();
         state.inspectMode = 'scrub';
         els.heroMetrics.hidden = true;
         els.heroInspectMetrics.hidden = false;
-        els.heroBackLive.hidden = true;
+        els.heroBackLive.hidden = !showBackLive;
 
         var benchName = Lib.benchmarkLabel(mode, false);
         var bench300 = percentMetric(Lib.benchmarkLabel(mode, true), pt.bench300Pct, pt.isEstimated);
@@ -5369,40 +5397,51 @@
         state.drawRafId = root.requestAnimationFrame(step);
       }
 
+      function setSvgVisible(el, visible) {
+        if (!el) return;
+        if (visible) {
+          el.removeAttribute('display');
+        } else {
+          el.setAttribute('display', 'none');
+        }
+      }
+
       function hideRangeVisuals(svg) {
         if (!svg) return;
-        var rangeGroup = svg.querySelector('.chart-range-layer');
-        if (rangeGroup) rangeGroup.setAttribute('visibility', 'hidden');
-        var startPaper = svg.querySelector('.chart-dot-start-paper');
-        var startBench = svg.querySelector('.chart-dot-start-bench');
-        if (startPaper) startPaper.setAttribute('visibility', 'hidden');
-        if (startBench) startBench.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-range-layer'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench300'), false);
       }
 
       function hidePinVisuals(svg) {
         if (!svg) return;
-        var pinGroup = svg.querySelector('.chart-pin-layer');
-        if (pinGroup) pinGroup.setAttribute('visibility', 'hidden');
-        var dotPaper = svg.querySelector('.chart-pin-dot-paper');
-        var dotBench = svg.querySelector('.chart-pin-dot-bench');
-        if (dotPaper) dotPaper.setAttribute('visibility', 'hidden');
-        if (dotBench) dotBench.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pin-layer'), false);
+        setSvgVisible(svg.querySelector('.chart-pin-dot-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-pin-dot-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-pin-dot-bench300'), false);
       }
 
       function hideHoverCrosshair(svg) {
         if (!svg) return;
-        var group = svg.querySelector('.chart-crosshair');
-        if (group) group.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-crosshair'), false);
         var line = svg.querySelector('.chart-cross-line');
-        if (line) line.setAttribute('stroke-opacity', '0.45');
+        if (line) {
+          setSvgVisible(line, false);
+          line.setAttribute('stroke-opacity', '0.45');
+        }
+        setSvgVisible(svg.querySelector('.chart-dot-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench300'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench300'), false);
       }
 
       function hideDrawdownVisuals(svg) {
         if (!svg) return;
-        var bandLayer = svg.querySelector('.chart-mdd-band-layer');
-        var dotsLayer = svg.querySelector('.chart-mdd-dots-layer');
-        if (bandLayer) bandLayer.setAttribute('visibility', 'hidden');
-        if (dotsLayer) dotsLayer.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-mdd-band-layer'), false);
+        setSvgVisible(svg.querySelector('.chart-mdd-dots-layer'), false);
       }
 
       function updateDrawdownHighlight() {
@@ -5459,7 +5498,7 @@
           var x2 = Math.max(peakPt.x, troughPt.x);
           bandRect.setAttribute('x', x1.toFixed(1));
           bandRect.setAttribute('width', Math.max(2, x2 - x1).toFixed(1));
-          bandLayer.setAttribute('visibility', 'visible');
+          setSvgVisible(bandLayer, true);
         }
         if (dotsLayer && dotPeak && dotTrough) {
           dotPeak.setAttribute('cx', peakPt.x.toFixed(1));
@@ -5468,14 +5507,8 @@
           dotTrough.setAttribute('cx', troughPt.x.toFixed(1));
           dotTrough.setAttribute('cy', troughY.toFixed(1));
           dotTrough.setAttribute('fill', dotColor);
-          dotsLayer.setAttribute('visibility', 'visible');
+          setSvgVisible(dotsLayer, true);
         }
-      }
-
-      function pointKey(mode, pt) {
-        if (!pt) return null;
-        if (mode === 'today') return pt.time || pt.label || '';
-        return (pt.date || pt.label || '') + (pt.isEstimated ? ':est' : '');
       }
 
       function getPinContext(model) {
@@ -5493,8 +5526,7 @@
       function applyPinVisualsOnSvg(svg, pt, model, vals) {
         if (!svg || !pt || !model) return;
         hideRangeVisuals(svg);
-        var pulse = svg.querySelector('.chart-pulse-layer');
-        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pulse-layer'), false);
         setChartClipSplit(pt.x);
 
         var pinGroup = svg.querySelector('.chart-pin-layer');
@@ -5504,7 +5536,7 @@
         var dotBench300 = svg.querySelector('.chart-pin-dot-bench300');
 
         if (pinGroup && pinLine) {
-          pinGroup.setAttribute('visibility', 'visible');
+          setSvgVisible(pinGroup, true);
           pinLine.setAttribute('x1', pt.x.toFixed(1));
           pinLine.setAttribute('x2', pt.x.toFixed(1));
         }
@@ -5512,23 +5544,23 @@
           if (Number.isFinite(pt.yPaper)) {
             dotPaper.setAttribute('cx', pt.x.toFixed(1));
             dotPaper.setAttribute('cy', pt.yPaper.toFixed(1));
-            dotPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotPaper, true);
           } else {
-            dotPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotPaper, false);
           }
         }
         if (dotBench) {
           if (Number.isFinite(pt.yBench)) {
             dotBench.setAttribute('cx', pt.x.toFixed(1));
             dotBench.setAttribute('cy', pt.yBench.toFixed(1));
-            dotBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotBench, true);
           } else {
-            dotBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotBench, false);
           }
         }
         if (dotBench300) {
           var hasBench300 = Number.isFinite(pt.yBench300);
-          dotBench300.setAttribute('visibility', hasBench300 ? 'visible' : 'hidden');
+          setSvgVisible(dotBench300, hasBench300);
           if (hasBench300) {
             dotBench300.setAttribute('cx', pt.x.toFixed(1));
             dotBench300.setAttribute('cy', pt.yBench300.toFixed(1));
@@ -5551,17 +5583,15 @@
         var pt = model.points[idx];
         var group = svg.querySelector('.chart-crosshair');
         var line = svg.querySelector('.chart-cross-line');
-        var dotPaper = svg.querySelector('.chart-dot-paper');
-        var dotBench = svg.querySelector('.chart-dot-bench');
-        var startPaper = svg.querySelector('.chart-dot-start-paper');
-        var startBench = svg.querySelector('.chart-dot-start-bench');
-        if (dotPaper) dotPaper.setAttribute('visibility', 'hidden');
-        if (dotBench) dotBench.setAttribute('visibility', 'hidden');
-        if (startPaper) startPaper.setAttribute('visibility', 'hidden');
-        if (startBench) startBench.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-dot-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench300'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench300'), false);
         if (group && line) {
-          group.setAttribute('visibility', 'visible');
-          line.setAttribute('visibility', 'visible');
+          setSvgVisible(group, true);
+          setSvgVisible(line, true);
           line.setAttribute('stroke-opacity', '0.22');
           line.setAttribute('x1', pt.x.toFixed(1));
           line.setAttribute('x2', pt.x.toFixed(1));
@@ -5579,11 +5609,14 @@
         state.activeChartIdx = idx;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
+        state.rangeAnchorKey = null;
+        state.rangeFocusKey = null;
         state.rangeLocked = false;
+        state.scrubShowBackLive = false;
 
         var pt = model.points[idx];
-        state.pinnedKey = pointKey(model.mode, pt);
-        state.pinnedWasLatest = (idx === model.points.length - 1);
+        state.pinnedKey = Lib.pointKey(model.mode, pt);
+        state.activeChartKey = state.pinnedKey;
 
         var vals = Lib.pinnedValues(model.mode, pt, getPinContext(model));
         state.pinnedSnapshot = {
@@ -5606,31 +5639,23 @@
         }
       }
 
-      function refreshPinnedLatestChart(portfolio) {
-        renderChart(portfolio);
-        var model = state.chartModel;
-        if (!model || !model.points || model.points.length === 0) {
-          clearChartSelection(false);
-          return;
-        }
-        showChartPin(model.points.length - 1, false);
-      }
-
       function clearChartSelection(animateReturn) {
         state.activeChartIdx = -1;
+        state.activeChartKey = null;
         state.pinnedIdx = -1;
         state.pinnedKey = null;
-        state.pinnedWasLatest = false;
         state.pinnedSnapshot = null;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
+        state.rangeAnchorKey = null;
+        state.rangeFocusKey = null;
         state.rangeLocked = false;
+        state.scrubShowBackLive = false;
         var svg = els.chartSvgHost.querySelector('svg');
         if (svg) {
           hideHoverCrosshair(svg);
           hidePinVisuals(svg);
-          var pulse = svg.querySelector('.chart-pulse-layer');
-          if (pulse) pulse.setAttribute('visibility', 'visible');
+          setSvgVisible(svg.querySelector('.chart-pulse-layer'), true);
           hideRangeVisuals(svg);
           if (state.chartModel && state.chartModel.ariaLabel) {
             svg.setAttribute('aria-label', state.chartModel.ariaLabel);
@@ -5645,7 +5670,7 @@
         }
       }
 
-      function showChartScrub(idx, announce) {
+      function showChartScrub(idx, announce, showBackLive) {
         var model = state.chartModel;
         if (!model || !model.points || idx < 0 || idx >= model.points.length) {
           clearChartSelection(true);
@@ -5655,13 +5680,16 @@
         state.activeChartIdx = idx;
         state.pinnedIdx = -1;
         state.pinnedKey = null;
-        state.pinnedWasLatest = false;
         state.pinnedSnapshot = null;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
+        state.rangeAnchorKey = null;
+        state.rangeFocusKey = null;
         state.rangeLocked = false;
+        state.scrubShowBackLive = Boolean(showBackLive);
 
         var pt = model.points[idx];
+        state.activeChartKey = Lib.pointKey(model.mode, pt);
         var svg = els.chartSvgHost.querySelector('svg');
         if (!svg) return;
 
@@ -5670,18 +5698,18 @@
         if (model.ariaLabel) {
           svg.setAttribute('aria-label', model.ariaLabel);
         }
-        var pulse = svg.querySelector('.chart-pulse-layer');
-        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pulse-layer'), false);
         setChartClipSplit(pt.x);
 
         var group = svg.querySelector('.chart-crosshair');
         var line = svg.querySelector('.chart-cross-line');
         var dotPaper = svg.querySelector('.chart-dot-paper');
         var dotBench = svg.querySelector('.chart-dot-bench');
+        var dotBench300 = svg.querySelector('.chart-dot-bench300');
 
         if (group && line) {
-          group.setAttribute('visibility', 'visible');
-          line.setAttribute('visibility', 'visible');
+          setSvgVisible(group, true);
+          setSvgVisible(line, true);
           line.setAttribute('stroke-opacity', '0.45');
           line.setAttribute('x1', pt.x.toFixed(1));
           line.setAttribute('x2', pt.x.toFixed(1));
@@ -5690,22 +5718,31 @@
           if (Number.isFinite(pt.yPaper)) {
             dotPaper.setAttribute('cx', pt.x.toFixed(1));
             dotPaper.setAttribute('cy', pt.yPaper.toFixed(1));
-            dotPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotPaper, true);
           } else {
-            dotPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotPaper, false);
           }
         }
         if (dotBench) {
           if (Number.isFinite(pt.yBench)) {
             dotBench.setAttribute('cx', pt.x.toFixed(1));
             dotBench.setAttribute('cy', pt.yBench.toFixed(1));
-            dotBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotBench, true);
           } else {
-            dotBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotBench, false);
+          }
+        }
+        if (dotBench300) {
+          if (Number.isFinite(pt.yBench300)) {
+            dotBench300.setAttribute('cx', pt.x.toFixed(1));
+            dotBench300.setAttribute('cy', pt.yBench300.toFixed(1));
+            setSvgVisible(dotBench300, true);
+          } else {
+            setSvgVisible(dotBench300, false);
           }
         }
 
-        renderHeroScrub(pt, model.mode);
+        renderHeroScrub(pt, model.mode, state.scrubShowBackLive);
 
         if (announce) {
           var benchName = Lib.benchmarkLabel(model.mode, false);
@@ -5727,11 +5764,14 @@
 
         state.pinnedIdx = -1;
         state.pinnedKey = null;
-        state.pinnedWasLatest = false;
         state.pinnedSnapshot = null;
+        state.scrubShowBackLive = false;
         state.rangeAnchorIdx = idxA;
         state.rangeFocusIdx = idxB;
+        state.rangeAnchorKey = Lib.pointKey(model.mode, model.points[idxA]);
+        state.rangeFocusKey = Lib.pointKey(model.mode, model.points[idxB]);
         state.activeChartIdx = idxB;
+        state.activeChartKey = state.rangeFocusKey;
 
         var startPt = metrics.startPoint;
         var endPt = metrics.endPoint;
@@ -5742,8 +5782,7 @@
         if (model.ariaLabel) {
           svg.setAttribute('aria-label', model.ariaLabel);
         }
-        var pulse = svg.querySelector('.chart-pulse-layer');
-        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pulse-layer'), false);
         setChartClipSplit(null);
 
         var rangeGroup = svg.querySelector('.chart-range-layer');
@@ -5754,7 +5793,7 @@
         if (rangeGroup && band && startLine && endLine) {
           var x1 = Math.min(startPt.x, endPt.x);
           var x2 = Math.max(startPt.x, endPt.x);
-          rangeGroup.setAttribute('visibility', 'visible');
+          setSvgVisible(rangeGroup, true);
           band.setAttribute('x', x1.toFixed(1));
           band.setAttribute('width', Math.max(2, x2 - x1).toFixed(1));
           startLine.setAttribute('x1', x1.toFixed(1));
@@ -5767,46 +5806,66 @@
         var crossLine = svg.querySelector('.chart-cross-line');
         var dotPaper = svg.querySelector('.chart-dot-paper');
         var dotBench = svg.querySelector('.chart-dot-bench');
+        var dotBench300 = svg.querySelector('.chart-dot-bench300');
         var dotStartPaper = svg.querySelector('.chart-dot-start-paper');
         var dotStartBench = svg.querySelector('.chart-dot-start-bench');
+        var dotStartBench300 = svg.querySelector('.chart-dot-start-bench300');
 
-        if (crossGroup) crossGroup.setAttribute('visibility', 'visible');
-        if (crossLine) crossLine.setAttribute('visibility', 'hidden');
+        setSvgVisible(crossGroup, true);
+        setSvgVisible(crossLine, false);
 
         if (dotPaper) {
           if (Number.isFinite(endPt.yPaper)) {
             dotPaper.setAttribute('cx', endPt.x.toFixed(1));
             dotPaper.setAttribute('cy', endPt.yPaper.toFixed(1));
-            dotPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotPaper, true);
           } else {
-            dotPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotPaper, false);
           }
         }
         if (dotBench) {
           if (Number.isFinite(endPt.yBench)) {
             dotBench.setAttribute('cx', endPt.x.toFixed(1));
             dotBench.setAttribute('cy', endPt.yBench.toFixed(1));
-            dotBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotBench, true);
           } else {
-            dotBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotBench, false);
+          }
+        }
+        if (dotBench300) {
+          if (Number.isFinite(endPt.yBench300)) {
+            dotBench300.setAttribute('cx', endPt.x.toFixed(1));
+            dotBench300.setAttribute('cy', endPt.yBench300.toFixed(1));
+            setSvgVisible(dotBench300, true);
+          } else {
+            setSvgVisible(dotBench300, false);
           }
         }
         if (dotStartPaper) {
           if (!metrics.singlePoint && Number.isFinite(startPt.yPaper)) {
             dotStartPaper.setAttribute('cx', startPt.x.toFixed(1));
             dotStartPaper.setAttribute('cy', startPt.yPaper.toFixed(1));
-            dotStartPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotStartPaper, true);
           } else {
-            dotStartPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotStartPaper, false);
           }
         }
         if (dotStartBench) {
           if (!metrics.singlePoint && Number.isFinite(startPt.yBench)) {
             dotStartBench.setAttribute('cx', startPt.x.toFixed(1));
             dotStartBench.setAttribute('cy', startPt.yBench.toFixed(1));
-            dotStartBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotStartBench, true);
           } else {
-            dotStartBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotStartBench, false);
+          }
+        }
+        if (dotStartBench300) {
+          if (!metrics.singlePoint && Number.isFinite(startPt.yBench300)) {
+            dotStartBench300.setAttribute('cx', startPt.x.toFixed(1));
+            dotStartBench300.setAttribute('cy', startPt.yBench300.toFixed(1));
+            setSvgVisible(dotStartBench300, true);
+          } else {
+            setSvgVisible(dotStartBench300, false);
           }
         }
 
@@ -6038,7 +6097,7 @@
                   if (state.inspectMode === 'pinned') {
                     showChartHoverWhilePinned(sIdx);
                   } else {
-                    showChartScrub(sIdx, false);
+                    showChartScrub(sIdx, false, false);
                   }
                 }
               } else {
@@ -6055,7 +6114,7 @@
               if (state.inspectMode === 'pinned') {
                 showChartHoverWhilePinned(idx);
               } else {
-                showChartScrub(idx, false);
+                showChartScrub(idx, false, false);
               }
             }
           }
@@ -6316,6 +6375,7 @@
         state.chartModel = model;
         if (!extraVals) {
           state.baseYAxis = model.yAxis;
+          state.chartDirty = false;
         }
         els.legendBenchName.textContent = model.benchLabel;
         els.legendBench300.hidden = !model.hasBench300;
@@ -6332,23 +6392,40 @@
           }
         }
 
-        if (state.rangeLocked && state.rangeAnchorIdx >= 0 && state.rangeFocusIdx >= 0) {
-          showChartRange(state.rangeAnchorIdx, state.rangeFocusIdx, false);
+        if (state.rangeLocked) {
+          var anchorIdx = Lib.findPointIndexByKey(model.mode, model.points, state.rangeAnchorKey);
+          var focusIdx = Lib.findPointIndexByKey(model.mode, model.points, state.rangeFocusKey);
+          if (anchorIdx >= 0 && focusIdx >= 0) {
+            showChartRange(anchorIdx, focusIdx, false);
+          } else {
+            clearChartSelection(false);
+          }
         } else if (state.inspectMode === 'pinned' && state.pinnedSnapshot && state.pinnedSnapshot.mode === model.mode) {
-          var pinIdx = -1;
-          for (var pi = 0; pi < model.points.length; pi++) {
-            if (pointKey(model.mode, model.points[pi]) === state.pinnedKey) {
-              pinIdx = pi;
-              break;
-            }
-          }
-          if (pinIdx < 0 && state.pinnedIdx >= 0 && model.points.length > 0) {
-            pinIdx = Math.min(state.pinnedIdx, model.points.length - 1);
-          }
+          var pinIdx = Lib.findPointIndexByKey(model.mode, model.points, state.pinnedKey);
           if (pinIdx >= 0) {
+            var pinnedPt = model.points[pinIdx];
+            var refreshedVals = Lib.pinnedValues(model.mode, pinnedPt, getPinContext(model));
             state.pinnedIdx = pinIdx;
+            state.activeChartIdx = pinIdx;
+            state.activeChartKey = state.pinnedKey;
+            state.pinnedSnapshot = {
+              mode: model.mode,
+              point: pinnedPt,
+              vals: refreshedVals,
+              key: state.pinnedKey
+            };
             var svgEl = els.chartSvgHost.querySelector('svg');
-            applyPinVisualsOnSvg(svgEl, model.points[pinIdx], model, state.pinnedSnapshot.vals);
+            applyPinVisualsOnSvg(svgEl, pinnedPt, model, refreshedVals);
+            renderHeroPin(pinnedPt, refreshedVals, model.mode);
+          } else {
+            clearChartSelection(false);
+          }
+        } else if (state.inspectMode === 'scrub') {
+          var scrubIdx = Lib.findPointIndexByKey(model.mode, model.points, state.activeChartKey);
+          if (scrubIdx >= 0) {
+            showChartScrub(scrubIdx, false, state.scrubShowBackLive);
+          } else {
+            clearChartSelection(false);
           }
         }
         if (!extraVals) {
@@ -6679,12 +6756,15 @@
         renderStatus(portfolio);
         renderLiveSummary(portfolio, Boolean(allowOdometer));
         renderPendingBanner(activePending);
-        if (state.inspectMode === 'pinned') {
-          if (state.chartMode === 'today' && state.pinnedWasLatest) {
-            refreshPinnedLatestChart(portfolio);
-          } else {
-            state.chartDirty = true;
-          }
+        var pinnedDailyEst = Boolean(
+          state.inspectMode === 'pinned' &&
+          Lib.isDailyMode(state.chartMode) &&
+          state.pinnedSnapshot &&
+          state.pinnedSnapshot.point &&
+          state.pinnedSnapshot.point.isEstimated
+        );
+        if (pinnedDailyEst) {
+          renderChart(portfolio);
         } else if (!state.rangeLocked && state.inspectMode === 'live') {
           renderChart(portfolio);
         } else {
@@ -6781,7 +6861,11 @@
         } else {
           nextIdx = Math.max(0, Math.min(len - 1, state.activeChartIdx + step));
         }
-        showChartScrub(nextIdx, true);
+        showChartScrub(nextIdx, true, true);
+      }
+
+      function isChartFocused() {
+        return Boolean(document.activeElement && els.chartStage && els.chartStage.contains(document.activeElement));
       }
 
       function bindEvents() {
@@ -6847,8 +6931,11 @@
 
         document.addEventListener('click', function (e) {
           var target = e.target;
-          if (state.rangeLocked && (Date.now() - state.lastRangeLockTs > 250) &&
-            (!target || !els.chartStage.contains(target))) {
+          var outsideChart = !target || !els.chartStage.contains(target);
+          if (outsideChart && (
+            (state.rangeLocked && (Date.now() - state.lastRangeLockTs > 250)) ||
+            state.inspectMode === 'scrub'
+          )) {
             clearChartSelection(true);
           }
           if (state.pinnedStockCode && (!target || (!els.tbody.contains(target) && !els.ribbon.contains(target)))) {
@@ -6883,11 +6970,12 @@
             e.preventDefault();
             switchChartMode('since');
           } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-            e.preventDefault();
-            handleChartArrowKey(e);
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
+              e.preventDefault();
+              handleChartArrowKey(e);
+            }
           } else if (e.key === 'Enter' || e.key === ' ') {
-            if (state.chartModel && state.chartModel.points.length > 0 &&
-              document.activeElement && els.chartStage.contains(document.activeElement)) {
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
               e.preventDefault();
               var len = state.chartModel.points.length;
               var targetIdx = state.activeChartIdx >= 0 && state.activeChartIdx < len
@@ -6901,26 +6989,24 @@
               }
             }
           } else if (e.key === 'Home') {
-            if (state.chartModel && state.chartModel.points.length > 0 &&
-              document.activeElement && els.chartStage.contains(document.activeElement)) {
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
               e.preventDefault();
               if (state.inspectMode === 'pinned') {
                 state.activeChartIdx = 0;
                 showChartHoverWhilePinned(0);
               } else {
-                showChartScrub(0, true);
+                showChartScrub(0, true, true);
               }
             }
           } else if (e.key === 'End') {
-            if (state.chartModel && state.chartModel.points.length > 0 &&
-              document.activeElement && els.chartStage.contains(document.activeElement)) {
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
               e.preventDefault();
               var lastIdx = state.chartModel.points.length - 1;
               if (state.inspectMode === 'pinned') {
                 state.activeChartIdx = lastIdx;
                 showChartHoverWhilePinned(lastIdx);
               } else {
-                showChartScrub(lastIdx, true);
+                showChartScrub(lastIdx, true, true);
               }
             }
           } else if (e.key === 'Escape') {
@@ -6947,7 +7033,8 @@
         root.addEventListener('resize', function () {
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = setTimeout(function () {
-            if (!state.rangeLocked && (state.inspectMode === 'live' || state.inspectMode === 'pinned')) {
+            if (state.inspectMode === 'live' || state.inspectMode === 'pinned' ||
+              state.rangeLocked || state.inspectMode === 'scrub') {
               renderChart(state.latestPortfolio || computeCurrentPortfolio());
               updateLinkedStockVisuals();
             }
