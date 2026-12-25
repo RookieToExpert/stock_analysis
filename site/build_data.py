@@ -12,6 +12,7 @@ PAPER_DIR = ROOT / "portfolio" / "paper"
 HOLDINGS_PATH = PAPER_DIR / "holdings.json"
 NAV_PATH = PAPER_DIR / "nav.csv"
 EVENTS_PATH = PAPER_DIR / "events.jsonl"
+PENDING_EVENTS_PATH = PAPER_DIR / "pending_events.jsonl"
 OUT_PATH = ROOT / "site" / "data.js"
 INITIAL_CAPITAL = 1_000_000.0
 CENT = Decimal("0.01")
@@ -103,16 +104,63 @@ def load_events(path: Path, name_map: dict[str, str], etf_code: str) -> list[dic
     return events
 
 
+def load_pending_events(
+    path: Path,
+    name_map: dict[str, str],
+    etf_code: str,
+    booked_keys: set[tuple[str, str]],
+) -> list[dict]:
+    if not path.exists():
+        return []
+    pending = []
+    seen: set[tuple[str, str]] = set()
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        item = json.loads(line)
+        code = str(item["code"]).strip()
+        ex_date = str(item["ex_date"]).strip()
+        key = (code, ex_date)
+        if not code or not ex_date or key in booked_keys or key in seen:
+            continue
+        seen.add(key)
+        if code == etf_code:
+            name = "红利 ETF"
+        else:
+            name = name_map.get(code) or str(item.get("name") or code)
+        pending.append({
+            "code": code,
+            "name": name,
+            "ex_date": ex_date,
+            "cash_per_share": float(item.get("cash_per_share", 0.0)),
+            "tax_rate": float(item.get("tax_rate", 0.0)),
+            "net_cash": float(item.get("net_cash", 0.0)),
+            "extra_shares": int(item.get("extra_shares", 0)),
+        })
+    return pending
+
+
 def build_payload(
     holdings_path: Path = HOLDINGS_PATH,
     nav_path: Path = NAV_PATH,
     events_path: Path = EVENTS_PATH,
+    pending_events_path: Path | None = None,
 ) -> dict:
     h = load_holdings(holdings_path)
     nav_rows = load_nav(nav_path)
     etf_code = h["etf"]["code"]
     name_map = {item["code"]: item["name"] for item in h["holdings"]}
     events = load_events(events_path, name_map, etf_code)
+    booked_keys = {(ev["code"], ev["ex_date"]) for ev in events}
+    resolved_pending_path = (
+        pending_events_path
+        if pending_events_path is not None
+        else holdings_path.parent / "pending_events.jsonl"
+    )
+    pending_events = load_pending_events(
+        resolved_pending_path, name_map, etf_code, booked_keys
+    )
 
     extra_shares_by_code: dict[str, int] = {}
     dividends_cash_by_code: dict[str, Decimal] = {}
@@ -142,6 +190,7 @@ def build_payload(
         "holdings": h["holdings"],
         "nav": nav_rows,
         "events": events,
+        "pending_events": pending_events,
         "latest_nav": latest_nav,
     }
 
