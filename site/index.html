@@ -541,6 +541,18 @@
       background: var(--bg);
     }
 
+    .ribbon-empty {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      height: 100%;
+      padding: 0 10px;
+      background: var(--surface-hover);
+      border: 1px solid var(--line);
+      color: var(--muted-text);
+      font-size: 13px;
+    }
+
     .ribbon-seg {
       flex: 1 1 0;
       min-width: 2px;
@@ -1262,6 +1274,7 @@
       var SERIES_PAPER_COLOR = '#6F8FF5';
       var SERIES_BENCH_COLOR = '#C2924A';
       var SERIES_BENCH300_COLOR = '#8A8F98';
+      var BENCH_RED_ETF = '515080';
       var BENCH300_ETF = '510300';
       var COLOR_TEXT = '#F2F2F0';
       var COLOR_MUTED = '#8B8F96';
@@ -1336,6 +1349,9 @@
         if (!code || !Number.isFinite(rawPrice) || !Number.isFinite(prevClose) || prevClose <= 0 || rawPrice < 0) {
           return null;
         }
+        if (!extractQuoteDate(timestamp)) {
+          return null;
+        }
         var price = rawPrice === 0 ? prevClose : rawPrice;
         var change = price - prevClose;
         var changePct = change / prevClose;
@@ -1349,6 +1365,18 @@
           timestamp: timestamp,
           quoteDate: parseQuoteDate(timestamp)
         };
+      }
+
+      function extractQuoteDate(tsOrDate) {
+        if (typeof tsOrDate !== 'string') return '';
+        var s = tsOrDate.trim();
+        if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+          return s.slice(0, 10);
+        }
+        if (/^\d{8}/.test(s)) {
+          return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
+        }
+        return '';
       }
 
       function parseMinute(payload, secid) {
@@ -1372,6 +1400,145 @@
           out.push({ time: time, price: price });
         }
         return out;
+      }
+
+      function parseMinutePayload(payload, secid) {
+        var points = parseMinute(payload, secid);
+        var date = '';
+        if (payload && payload.data && secid && payload.data[secid]) {
+          var node = payload.data[secid];
+          if (node.data && typeof node.data.date === 'string') {
+            date = extractQuoteDate(node.data.date);
+          }
+          if (!date && node.qt && Array.isArray(node.qt[secid]) && typeof node.qt[secid][30] === 'string') {
+            date = extractQuoteDate(node.qt[secid][30]);
+          }
+        }
+        return { date: date, points: points };
+      }
+
+      function getActiveQuoteDate(quotesMap) {
+        var quotes = quotesMap || {};
+        var keys = Object.keys(quotes);
+        var maxDate = '';
+        for (var i = 0; i < keys.length; i++) {
+          var q = quotes[keys[i]];
+          if (!q) continue;
+          var d = extractQuoteDate(q.timestamp || q.date || '');
+          if (d && d > maxDate) {
+            maxDate = d;
+          }
+        }
+        return maxDate;
+      }
+
+      function createMinuteCache() {
+        var activeDate = '';
+        var entries = Object.create(null);
+
+        function pruneOtherDates(keepDate) {
+          if (!keepDate) return;
+          var keys = Object.keys(entries);
+          for (var i = 0; i < keys.length; i++) {
+            if (entries[keys[i]].date !== keepDate) {
+              delete entries[keys[i]];
+            }
+          }
+        }
+
+        function setActiveDate(tradeDate) {
+          var d = extractQuoteDate(tradeDate);
+          if (!d) return activeDate;
+          if (!activeDate || d > activeDate) {
+            activeDate = d;
+            pruneOtherDates(activeDate);
+          }
+          return activeDate;
+        }
+
+        function set(code, date, points) {
+          if (!code || !Array.isArray(points) || points.length === 0) return false;
+          var d = extractQuoteDate(date);
+          if (!d) return false;
+          if (activeDate && d < activeDate) {
+            return false;
+          }
+          if (!activeDate || d > activeDate) {
+            activeDate = d;
+            pruneOtherDates(activeDate);
+          }
+          entries[d + ':' + code] = { date: d, points: points };
+          return true;
+        }
+
+        function getEntry(code, tradeDate) {
+          if (!code) return null;
+          var d = extractQuoteDate(tradeDate) || activeDate || '';
+          if (!d) return null;
+          return entries[d + ':' + code] || null;
+        }
+
+        function get(code, tradeDate) {
+          var entry = getEntry(code, tradeDate);
+          return entry ? entry.points : [];
+        }
+
+        function getForQuotes(quotesMap, tradeDate) {
+          var quotes = quotesMap || {};
+          var targetDate = extractQuoteDate(tradeDate) || getActiveQuoteDate(quotes) || activeDate || '';
+          if (targetDate) {
+            setActiveDate(targetDate);
+          }
+          var map = {};
+          var keys = Object.keys(entries);
+          for (var i = 0; i < keys.length; i++) {
+            var entry = entries[keys[i]];
+            var sepIdx = keys[i].indexOf(':');
+            var code = sepIdx >= 0 ? keys[i].slice(sepIdx + 1) : keys[i];
+            if (targetDate && entry.date !== targetDate) continue;
+            if (targetDate) {
+              var q = quotes[code];
+              if (!q) continue;
+              var qDate = extractQuoteDate(q.timestamp || q.date || '');
+              if (qDate !== targetDate) continue;
+            }
+            map[code] = { date: entry.date, points: entry.points };
+          }
+          return { date: targetDate, minutes: map };
+        }
+
+        function pruneCodes(allowedCodes) {
+          if (!Array.isArray(allowedCodes)) return;
+          var allowed = Object.create(null);
+          for (var i = 0; i < allowedCodes.length; i++) {
+            allowed[allowedCodes[i]] = true;
+          }
+          var keys = Object.keys(entries);
+          for (var j = 0; j < keys.length; j++) {
+            var sepIdx = keys[j].indexOf(':');
+            var code = sepIdx >= 0 ? keys[j].slice(sepIdx + 1) : keys[j];
+            if (!allowed[code]) {
+              delete entries[keys[j]];
+            }
+          }
+        }
+
+        function clear() {
+          activeDate = '';
+          entries = Object.create(null);
+        }
+
+        return {
+          setActiveDate: setActiveDate,
+          set: set,
+          get: get,
+          getEntry: getEntry,
+          getForQuotes: getForQuotes,
+          pruneCodes: pruneCodes,
+          getActiveDate: function () { return activeDate; },
+          size: function () { return Object.keys(entries).length; },
+          clear: clear
+        };
       }
 
       var shanghaiFormatter = new Intl.DateTimeFormat('en-US', {
@@ -1665,6 +1832,39 @@
         if (!cfg.hasLoadedQuotes) {
           return '行情加载中' + (navText ? '，' + navText : '');
         }
+        var missingCount = 0;
+        if (portfolio) {
+          if (portfolio.missingCount != null) {
+            missingCount = Math.max(0, Number(portfolio.missingCount) || 0);
+          } else if (Number.isFinite(portfolio.quotedCount) && Number.isFinite(portfolio.totalCount)) {
+            missingCount = Math.max(0, portfolio.totalCount - portfolio.quotedCount);
+          }
+        }
+        var missingSuffix = missingCount > 0 ? ('缺 ' + missingCount + ' 只报价') : '';
+        var lastSuccessHHMM = cfg.lastSuccessAt ? formatShanghaiHHMM(cfg.lastSuccessAt) : '';
+
+        if (cfg.refreshFailed) {
+          var failParts = ['行情刷新失败'];
+          if (lastSuccessHHMM) {
+            failParts.push('上次成功 ' + lastSuccessHHMM);
+          } else if (cfg.lastDataUpdatedAt) {
+            failParts.push(formatDataUpdated(cfg.lastDataUpdatedAt));
+          }
+          if (navText) failParts.push(navText);
+          if (missingSuffix) failParts.push(missingSuffix);
+          return failParts.join('，');
+        }
+
+        if (cfg.partialRefreshFailed) {
+          var partialParts = ['部分行情刷新失败'];
+          if (lastSuccessHHMM) {
+            partialParts.push('上次成功 ' + lastSuccessHHMM);
+          }
+          if (navText) partialParts.push(navText);
+          if (missingSuffix) partialParts.push(missingSuffix);
+          return partialParts.join('，');
+        }
+
         if (!portfolio || portfolio.allFailed) {
           return '行情加载失败' + (navText ? '，' + navText : '');
         }
@@ -1691,10 +1891,6 @@
         } else {
           prefix = (latestQuoteDate && latestQuoteDate < todayStr) ? '休市' : '已收盘';
         }
-        var missingSuffix = (Number.isFinite(portfolio.quotedCount) && Number.isFinite(portfolio.totalCount) &&
-          portfolio.quotedCount < portfolio.totalCount)
-          ? ('缺 ' + (portfolio.totalCount - portfolio.quotedCount) + ' 只报价')
-          : '';
         var parts = [prefix];
         if (quotePart) parts.push(quotePart);
         if (navText) parts.push(navText);
@@ -2151,6 +2347,399 @@
         return (price * shares + divCash) / (cost * initShares) - 1;
       }
 
+      function getRedBenchCode(paper) {
+        if (paper && paper.etf && paper.etf.code) {
+          return String(paper.etf.code).trim();
+        }
+        return BENCH_RED_ETF;
+      }
+
+      function getActiveHoldings(paper) {
+        var list = [];
+        if (!paper || typeof paper !== 'object') return list;
+        var holdings = Array.isArray(paper.holdings) ? paper.holdings : [];
+        for (var i = 0; i < holdings.length; i++) {
+          var h = holdings[i];
+          if (h && h.code && Number(h.shares) > 0) {
+            list.push({
+              code: String(h.code).trim(),
+              name: h.name,
+              shares: Number(h.shares),
+              cost: Number(h.cost) || 0,
+              initial_shares: h.initial_shares,
+              dividends_cash: h.dividends_cash,
+              isEtf: false
+            });
+          }
+        }
+        if (paper.etf && paper.etf.code && Number(paper.etf.shares) > 0) {
+          list.push({
+            code: String(paper.etf.code).trim(),
+            name: paper.etf.name,
+            shares: Number(paper.etf.shares),
+            cost: Number(paper.etf.cost) || 0,
+            initial_shares: paper.etf.initial_shares,
+            dividends_cash: paper.etf.dividends_cash,
+            isEtf: true
+          });
+        }
+        return list;
+      }
+
+      function getTrackedSymbols(paper) {
+        var list = [];
+        var seen = Object.create(null);
+        function addCode(code) {
+          var c = String(code || '').trim();
+          if (!c || seen[c]) return;
+          seen[c] = true;
+          list.push({ code: c, secid: toTencentCode(c) });
+        }
+        var active = getActiveHoldings(paper);
+        for (var i = 0; i < active.length; i++) {
+          addCode(active[i].code);
+        }
+        addCode(getRedBenchCode(paper));
+        addCode(BENCH300_ETF);
+        return list;
+      }
+
+      function diffPaperSymbols(prevPaper, nextPaper) {
+        var prevTracked = getTrackedSymbols(prevPaper);
+        var nextTracked = getTrackedSymbols(nextPaper);
+        var prevHoldings = getActiveHoldings(prevPaper);
+        var nextHoldings = getActiveHoldings(nextPaper);
+
+        function diffCodeLists(prevList, nextList) {
+          var prevSet = Object.create(null);
+          var nextSet = Object.create(null);
+          for (var i = 0; i < prevList.length; i++) prevSet[prevList[i].code] = true;
+          for (var j = 0; j < nextList.length; j++) nextSet[nextList[j].code] = true;
+          var added = [];
+          var removed = [];
+          for (var a = 0; a < nextList.length; a++) {
+            if (!prevSet[nextList[a].code]) added.push(nextList[a].code);
+          }
+          for (var r = 0; r < prevList.length; r++) {
+            if (!nextSet[prevList[r].code]) removed.push(prevList[r].code);
+          }
+          return { added: added, removed: removed };
+        }
+
+        var trackedDiff = diffCodeLists(prevTracked, nextTracked);
+        var holdingsDiff = diffCodeLists(prevHoldings, nextHoldings);
+        return {
+          addedTracked: trackedDiff.added,
+          removedTracked: trackedDiff.removed,
+          addedHoldings: holdingsDiff.added,
+          removedHoldings: holdingsDiff.removed
+        };
+      }
+
+      function normalizeQuoteTimestampKey(q) {
+        if (!q) return '';
+        var ts = typeof q.timestamp === 'string' ? q.timestamp.trim() : '';
+        if (/^\d{14}/.test(ts)) return ts.slice(0, 14);
+        var m = ts.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+        if (m) return m[1] + m[2] + m[3] + m[4] + m[5] + (m[6] || '00');
+        var d = extractQuoteDate(ts || q.date || '');
+        return d ? d.replace(/-/g, '') + '000000' : '';
+      }
+
+      function extractQuoteTimeMinutes(ts) {
+        if (typeof ts !== 'string') return null;
+        var s = ts.trim();
+        var hh = NaN;
+        var mm = NaN;
+        if (/^\d{14}/.test(s)) {
+          hh = Number(s.slice(8, 10));
+          mm = Number(s.slice(10, 12));
+        } else if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(s)) {
+          hh = Number(s.slice(11, 13));
+          mm = Number(s.slice(14, 16));
+        } else {
+          return null;
+        }
+        if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+          return null;
+        }
+        return hh * 60 + mm;
+      }
+
+      function isClosingQuoteForDate(q, dateStr) {
+        if (!q || !dateStr) return false;
+        var ts = q.timestamp || '';
+        if (extractQuoteDate(ts) !== dateStr) return false;
+        var mins = extractQuoteTimeMinutes(ts);
+        return mins !== null && mins >= 15 * 60;
+      }
+
+      function hasTrackedSymbolsChanged(symDiff) {
+        if (!symDiff) return false;
+        return (
+          (Array.isArray(symDiff.addedTracked) && symDiff.addedTracked.length > 0) ||
+          (Array.isArray(symDiff.removedTracked) && symDiff.removedTracked.length > 0)
+        );
+      }
+
+      function shouldApplyAsyncResponse(reqMeta, currentMeta) {
+        if (!reqMeta || !currentMeta) return false;
+        if (reqMeta.epoch !== currentMeta.epoch) return false;
+        if (reqMeta.seq < currentMeta.latestAppliedSeq) return false;
+        return true;
+      }
+
+      function commitMinuteBatch(minuteCache, batchItems, reqMeta, currentMeta, allowedCodes) {
+        var curLatest = currentMeta && Number.isFinite(currentMeta.latestAppliedSeq)
+          ? currentMeta.latestAppliedSeq : 0;
+        if (!shouldApplyAsyncResponse(reqMeta, currentMeta)) {
+          return { applied: false, latestAppliedSeq: curLatest };
+        }
+        var hasAllowed = Array.isArray(allowedCodes);
+        var allowedSet = Object.create(null);
+        if (hasAllowed) {
+          for (var a = 0; a < allowedCodes.length; a++) {
+            allowedSet[allowedCodes[a]] = true;
+          }
+        }
+        var list = Array.isArray(batchItems) ? batchItems : [];
+        if (minuteCache && typeof minuteCache.set === 'function') {
+          for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            if (!item || !item.code || !item.date || !Array.isArray(item.points) || item.points.length === 0) {
+              continue;
+            }
+            if (hasAllowed && !allowedSet[item.code]) {
+              continue;
+            }
+            minuteCache.set(item.code, item.date, item.points);
+          }
+          if (hasAllowed && typeof minuteCache.pruneCodes === 'function') {
+            minuteCache.pruneCodes(allowedCodes);
+          }
+        }
+        return { applied: true, latestAppliedSeq: reqMeta.seq };
+      }
+
+      function planReloadBackfill(symDiff, nextPaper, quotesMap, minutesMap, hasLoadedQuotes, opts) {
+        var diff = symDiff || { addedTracked: [], addedHoldings: [] };
+        var cfg = opts || {};
+        var tracked = getTrackedSymbols(nextPaper).map(function (s) { return s.code; });
+        var holdings = getActiveHoldings(nextPaper).map(function (h) { return h.code; });
+        var quotes = quotesMap || {};
+        var minutes = minutesMap || {};
+        var activeDate = getActiveQuoteDate(quotes);
+
+        var needQuotes = Boolean(
+          (Array.isArray(diff.addedTracked) && diff.addedTracked.length > 0) ||
+          cfg.invalidatedInFlightQuotes
+        );
+        if (!needQuotes && hasLoadedQuotes) {
+          for (var i = 0; i < tracked.length; i++) {
+            if (!quotes[tracked[i]]) {
+              needQuotes = true;
+              break;
+            }
+          }
+        }
+
+        function hasValidMinute(code) {
+          var entry = minutes[code];
+          if (!entry) return false;
+          var pts = Array.isArray(entry) ? entry : (Array.isArray(entry.points) ? entry.points : []);
+          if (pts.length === 0) return false;
+          if (!Array.isArray(entry) && activeDate) {
+            var mDate = extractQuoteDate(entry.date || '');
+            if (mDate !== activeDate) return false;
+          }
+          return true;
+        }
+
+        var needMinutes = Boolean(needQuotes || cfg.invalidatedInFlightMinutes);
+        if (!needMinutes) {
+          var addedHoldings = Array.isArray(diff.addedHoldings) ? diff.addedHoldings : [];
+          for (var j = 0; j < addedHoldings.length; j++) {
+            if (!hasValidMinute(addedHoldings[j])) {
+              needMinutes = true;
+              break;
+            }
+          }
+        }
+        if (!needMinutes && hasLoadedQuotes) {
+          for (var k = 0; k < holdings.length; k++) {
+            if (!hasValidMinute(holdings[k])) {
+              needMinutes = true;
+              break;
+            }
+          }
+        }
+
+        return {
+          needQuotes: needQuotes,
+          needMinutes: needMinutes
+        };
+      }
+
+      function applyQuotePollResult(prevQuoteState, incomingQuotes, allowedCodes, now, requestOk) {
+        var prev = prevQuoteState || {};
+        var prevQuotes = prev.quotes || {};
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
+        var hasAllowed = Array.isArray(allowedCodes);
+        var allowedSet = Object.create(null);
+        if (hasAllowed) {
+          for (var a = 0; a < allowedCodes.length; a++) {
+            allowedSet[allowedCodes[a]] = true;
+          }
+        }
+
+        var merged = {};
+        var prevKeys = Object.keys(prevQuotes);
+        for (var i = 0; i < prevKeys.length; i++) {
+          var pk = prevKeys[i];
+          if ((!hasAllowed || allowedSet[pk]) && prevQuotes[pk]) {
+            merged[pk] = prevQuotes[pk];
+          }
+        }
+
+        var validIncoming = {};
+        if (requestOk && incomingQuotes && typeof incomingQuotes === 'object') {
+          var inKeys = Object.keys(incomingQuotes);
+          for (var j = 0; j < inKeys.length; j++) {
+            var ik = inKeys[j];
+            var q = incomingQuotes[ik];
+            if ((!hasAllowed || allowedSet[ik]) && q && Number.isFinite(q.price) && q.price > 0 &&
+              Number.isFinite(q.prevClose) && q.prevClose > 0) {
+              validIncoming[ik] = q;
+            }
+          }
+        }
+
+        var validKeys = Object.keys(validIncoming);
+        if (requestOk && validKeys.length > 0) {
+          for (var k = 0; k < validKeys.length; k++) {
+            var vk = validKeys[k];
+            var existingQ = merged[vk];
+            var incomingQ = validIncoming[vk];
+            var existingTs = normalizeQuoteTimestampKey(existingQ);
+            var incomingTs = normalizeQuoteTimestampKey(incomingQ);
+            if (existingTs && incomingTs && incomingTs < existingTs) {
+              continue;
+            }
+            merged[vk] = incomingQ;
+          }
+          var missingIncomingCount = 0;
+          if (hasAllowed) {
+            for (var m = 0; m < allowedCodes.length; m++) {
+              if (!validIncoming[allowedCodes[m]]) missingIncomingCount += 1;
+            }
+          }
+          if (missingIncomingCount === 0) {
+            return {
+              quotes: merged,
+              refreshFailed: false,
+              partialRefreshFailed: false,
+              lastSuccessAt: refDate,
+              lastAttemptAt: refDate
+            };
+          }
+          return {
+            quotes: merged,
+            refreshFailed: false,
+            partialRefreshFailed: true,
+            lastSuccessAt: prev.lastSuccessAt || refDate,
+            lastAttemptAt: refDate
+          };
+        }
+
+        return {
+          quotes: merged,
+          refreshFailed: true,
+          partialRefreshFailed: false,
+          lastSuccessAt: prev.lastSuccessAt || null,
+          lastAttemptAt: refDate
+        };
+      }
+
+      function hasMixedPortfolioQuoteDates(portfolio) {
+        if (!portfolio || !Array.isArray(portfolio.items) || portfolio.items.length === 0) {
+          return false;
+        }
+        var seenDate = '';
+        var hasUndated = false;
+        for (var i = 0; i < portfolio.items.length; i++) {
+          var it = portfolio.items[i];
+          if (!it || !it.hasQuote) continue;
+          var qDate = extractQuoteDate(it.timestamp || it.date || '');
+          if (!qDate) {
+            hasUndated = true;
+          } else if (!seenDate) {
+            seenDate = qDate;
+          } else if (qDate !== seenDate) {
+            return true;
+          }
+        }
+        return Boolean(seenDate && hasUndated);
+      }
+
+      function canEstimatePortfolio(portfolio, requiredDate) {
+        if (!(
+          portfolio &&
+          !portfolio.allFailed &&
+          !portfolio.hasMissingQuotes &&
+          Number.isFinite(portfolio.totalAsset) &&
+          portfolio.totalAsset > 0
+        )) {
+          return false;
+        }
+        if (hasMixedPortfolioQuoteDates(portfolio)) {
+          return false;
+        }
+        var targetDate = '';
+        if (typeof requiredDate === 'string') {
+          targetDate = extractQuoteDate(requiredDate);
+        } else if (requiredDate instanceof Date) {
+          targetDate = formatShanghaiDate(requiredDate);
+        }
+        if (targetDate) {
+          var items = Array.isArray(portfolio.items) ? portfolio.items : [];
+          if (items.length > 0) {
+            for (var i = 0; i < items.length; i++) {
+              var qDate = extractQuoteDate(items[i].timestamp || items[i].date || '');
+              if (qDate && qDate !== targetDate) {
+                return false;
+              }
+            }
+          } else if (portfolio.latestTimestamp) {
+            var latestDate = extractQuoteDate(portfolio.latestTimestamp);
+            if (latestDate && latestDate !== targetDate) {
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      function isPostCloseQuoteConfirmed(portfolio, quoteState, now) {
+        if (!quoteState || quoteState.refreshFailed || quoteState.partialRefreshFailed) {
+          return false;
+        }
+        if (!canEstimatePortfolio(portfolio)) {
+          return false;
+        }
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
+        var todayStr = formatShanghaiDate(refDate);
+        var items = Array.isArray(portfolio.items) ? portfolio.items : [];
+        if (items.length === 0) {
+          return isClosingQuoteForDate(portfolio.benchRedQuote, todayStr);
+        }
+        for (var i = 0; i < items.length; i++) {
+          if (!items[i] || !items[i].hasQuote || !isClosingQuoteForDate(items[i], todayStr)) {
+            return false;
+          }
+        }
+        return true;
+      }
+
       function computeDilutedCost(cost, initialShares, shares) {
         var c = Number(cost);
         var init = Number(initialShares);
@@ -2567,12 +3156,15 @@
 
       function computePortfolio(paper, quotesMap, now) {
         var quotes = quotesMap || {};
-        var cash = Number(paper.cash) || 0;
-        var initialCapital = Number(paper.initial_capital) || 1000000;
+        var cash = Number(paper && paper.cash) || 0;
+        var initialCapital = Number(paper && paper.initial_capital) || 1000000;
+        var activeHoldings = getActiveHoldings(paper);
+        var redBenchCode = getRedBenchCode(paper);
         var maxQuoteDate = (now !== undefined && now !== null)
           ? formatShanghaiDate(now instanceof Date ? now : new Date(now))
           : null;
         var items = [];
+        var etfItem = null;
         var quotedCount = 0;
         var latestTimestamp = '';
         var latestQuoteDate = null;
@@ -2595,9 +3187,13 @@
           }
         }
 
-        function buildItem(src, isEtf) {
+        function buildItem(src) {
           var q = quotes[src.code] || null;
-          var hasQuote = Boolean(q);
+          var hasQuote = Boolean(
+            q &&
+            Number.isFinite(q.price) && q.price > 0 &&
+            Number.isFinite(q.prevClose) && q.prevClose > 0
+          );
           var quoteDate = hasQuote ? resolveQuoteDate(q) : null;
           var timestamp = hasQuote && typeof q.timestamp === 'string' ? q.timestamp : '';
           if (hasQuote) {
@@ -2606,14 +3202,13 @@
           }
           var price = hasQuote ? q.price : null;
           var prevClose = hasQuote ? q.prevClose : null;
-          var fallbackPrice = Number(src.cost) || 0;
           var shares = Number(src.shares) || 0;
           var cost = Number(src.cost) || 0;
           var initialShares = src.initial_shares != null ? Number(src.initial_shares) : shares;
           var dividendsCash = src.dividends_cash != null ? Number(src.dividends_cash) : 0;
           var diluted = computeDilutedCost(cost, initialShares, shares);
-          var mv = (hasQuote ? price : fallbackPrice) * shares;
-          var prevMv = (hasQuote ? prevClose : fallbackPrice) * shares;
+          var mv = hasQuote ? (price * shares) : null;
+          var prevMv = hasQuote ? (prevClose * shares) : null;
           var dayPct = hasQuote ? q.changePct : null;
           var sincePct = hasQuote
             ? computeHoldingSincePct(price, shares, cost, initialShares, dividendsCash)
@@ -2628,7 +3223,7 @@
             cost: cost,
             dilutedCost: diluted.dilutedCost,
             isDiluted: diluted.isDiluted,
-            isEtf: isEtf,
+            isEtf: Boolean(src.isEtf),
             hasQuote: hasQuote,
             price: price,
             prevClose: prevClose,
@@ -2638,19 +3233,32 @@
             sincePct: sincePct,
             timestamp: timestamp,
             quoteDate: quoteDate,
-            weight: 0,
+            weight: null,
             needsCapReview: false,
             isOverCap: false
           };
         }
 
-        var holdings = Array.isArray(paper.holdings) ? paper.holdings : [];
-        for (var i = 0; i < holdings.length; i++) {
-          items.push(buildItem(holdings[i], false));
+        for (var i = 0; i < activeHoldings.length; i++) {
+          var built = buildItem(activeHoldings[i]);
+          items.push(built);
+          if (built.isEtf) {
+            etfItem = built;
+          }
         }
-        var etfItem = paper.etf ? buildItem(paper.etf, true) : null;
-        if (etfItem) {
-          items.push(etfItem);
+
+        var rawBenchRed = quotes[redBenchCode] || null;
+        var benchRedQuote = null;
+        if (rawBenchRed) {
+          var qRedDate = resolveQuoteDate(rawBenchRed);
+          var qRedTs = typeof rawBenchRed.timestamp === 'string' ? rawBenchRed.timestamp : '';
+          benchRedQuote = Object.assign({}, rawBenchRed, {
+            timestamp: qRedTs,
+            quoteDate: qRedDate
+          });
+          if (!etfItem) {
+            recordTimestampAndDate(qRedTs, qRedDate);
+          }
         }
 
         var rawBench300 = quotes[BENCH300_ETF] || null;
@@ -2665,51 +3273,65 @@
           recordTimestampAndDate(q300Ts, q300Date);
         }
 
-        var totalStockAndEtf = 0;
-        var prevStockAndEtf = 0;
+        var totalCount = items.length;
+        var missingCount = totalCount - quotedCount;
+        var hasMissingQuotes = missingCount > 0;
+        var allFailed = totalCount > 0 ? (quotedCount === 0) : false;
+
+        var totalAsset = null;
+        var prevTotalAsset = null;
+        var dayChangeTotal = null;
+        var dayChangePct = null;
+        var sinceChangeTotal = null;
+        var sinceChangePct = null;
         var portfolioQuoteDate = null;
-        var allItemQuoteDatesMatch = items.length > 0 && quotedCount === items.length;
-        for (var j = 0; j < items.length; j++) {
-          totalStockAndEtf += items[j].marketValue;
-          prevStockAndEtf += items[j].prevMarketValue;
-          if (allItemQuoteDatesMatch) {
-            if (!items[j].quoteDate) {
-              allItemQuoteDatesMatch = false;
-            } else if (portfolioQuoteDate === null) {
-              portfolioQuoteDate = items[j].quoteDate;
-            } else if (items[j].quoteDate !== portfolioQuoteDate) {
-              allItemQuoteDatesMatch = false;
+        var allItemQuoteDatesMatch = items.length > 0 && !hasMissingQuotes;
+
+        if (!hasMissingQuotes) {
+          var totalStockAndEtf = 0;
+          var prevStockAndEtf = 0;
+          for (var j = 0; j < items.length; j++) {
+            totalStockAndEtf += items[j].marketValue;
+            prevStockAndEtf += items[j].prevMarketValue;
+            if (allItemQuoteDatesMatch) {
+              if (!items[j].quoteDate) {
+                allItemQuoteDatesMatch = false;
+              } else if (portfolioQuoteDate === null) {
+                portfolioQuoteDate = items[j].quoteDate;
+              } else if (items[j].quoteDate !== portfolioQuoteDate) {
+                allItemQuoteDatesMatch = false;
+              }
             }
           }
-        }
-        if (!allItemQuoteDatesMatch) {
-          portfolioQuoteDate = null;
-        }
+          if (!allItemQuoteDatesMatch) {
+            portfolioQuoteDate = null;
+          }
+          totalAsset = totalStockAndEtf + cash;
+          prevTotalAsset = prevStockAndEtf + cash;
 
-        var totalAsset = totalStockAndEtf + cash;
-        var prevTotalAsset = prevStockAndEtf + cash;
+          var totalMillis = Math.round(totalAsset * 1000);
+          var nearCapBps = Math.round(STOCK_NEAR_CAP_WEIGHT * 10000);
+          var capBps = Math.round(STOCK_CAP_WEIGHT * 10000);
+          for (var k = 0; k < items.length; k++) {
+            var w = totalAsset > 0 ? items[k].marketValue / totalAsset : 0;
+            items[k].weight = w;
+            var mvMillis = Math.round(items[k].marketValue * 1000);
+            var isStockQuoted = Boolean(!items[k].isEtf && items[k].hasQuote && totalMillis > 0);
+            items[k].needsCapReview = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * nearCapBps);
+            items[k].isOverCap = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * capBps);
+          }
 
-        var totalMillis = Math.round(totalAsset * 1000);
-        var nearCapBps = Math.round(STOCK_NEAR_CAP_WEIGHT * 10000);
-        var capBps = Math.round(STOCK_CAP_WEIGHT * 10000);
-        for (var k = 0; k < items.length; k++) {
-          var w = totalAsset > 0 ? items[k].marketValue / totalAsset : 0;
-          items[k].weight = w;
-          var mvMillis = Math.round(items[k].marketValue * 1000);
-          var isStockQuoted = Boolean(!items[k].isEtf && items[k].hasQuote && totalMillis > 0);
-          items[k].needsCapReview = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * nearCapBps);
-          items[k].isOverCap = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * capBps);
+          dayChangeTotal = totalAsset - prevTotalAsset;
+          dayChangePct = prevTotalAsset > 0 ? dayChangeTotal / prevTotalAsset : 0;
+          sinceChangeTotal = totalAsset - initialCapital;
+          sinceChangePct = initialCapital > 0 ? sinceChangeTotal / initialCapital : 0;
         }
-
         var allocation = computeAllocationSummary(items, cash, totalAsset);
-        var dayChangeTotal = totalAsset - prevTotalAsset;
-        var dayChangePct = prevTotalAsset > 0 ? dayChangeTotal / prevTotalAsset : 0;
-        var sinceChangeTotal = totalAsset - initialCapital;
-        var sinceChangePct = initialCapital > 0 ? sinceChangeTotal / initialCapital : 0;
 
         return {
           items: items,
           etfItem: etfItem,
+          benchRedQuote: benchRedQuote,
           bench300Quote: bench300Quote,
           cash: cash,
           allocation: allocation,
@@ -2720,8 +3342,10 @@
           sinceChangeTotal: sinceChangeTotal,
           sinceChangePct: sinceChangePct,
           quotedCount: quotedCount,
-          totalCount: items.length,
-          allFailed: quotedCount === 0,
+          missingCount: missingCount,
+          totalCount: totalCount,
+          hasMissingQuotes: hasMissingQuotes,
+          allFailed: allFailed,
           latestTimestamp: latestTimestamp,
           latestQuoteDate: latestQuoteDate,
           quoteDates: quoteDates,
@@ -2730,8 +3354,52 @@
         };
       }
 
+      function buildRibbonItems(portfolio) {
+        if (!portfolio || portfolio.hasMissingQuotes || hasMixedPortfolioQuoteDates(portfolio) ||
+          !Array.isArray(portfolio.items) || portfolio.items.length === 0) {
+          return [];
+        }
+        var list = [];
+        for (var i = 0; i < portfolio.items.length; i++) {
+          var it = portfolio.items[i];
+          if (!it || !Number.isFinite(it.marketValue) || it.marketValue <= 0) {
+            return [];
+          }
+          list.push(it);
+        }
+        list.sort(function (a, b) {
+          return b.marketValue - a.marketValue || a.code.localeCompare(b.code);
+        });
+        return list;
+      }
+
+      function buildHoldingsRows(portfolio, sortKey, sortDir) {
+        var key = sortKey || 'weight';
+        var dir = sortDir === 'asc' ? 'asc' : 'desc';
+        var items = (portfolio && Array.isArray(portfolio.items)) ? portfolio.items : [];
+        var stocks = [];
+        var etf = null;
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].isEtf) etf = items[i];
+          else stocks.push(items[i]);
+        }
+        stocks.sort(function (a, b) {
+          var va = a[key];
+          var vb = b[key];
+          var aNull = !Number.isFinite(va);
+          var bNull = !Number.isFinite(vb);
+          if (aNull && bNull) return a.code.localeCompare(b.code);
+          if (aNull) return 1;
+          if (bNull) return -1;
+          var diff = dir === 'asc' ? (va - vb) : (vb - va);
+          if (diff !== 0) return diff;
+          return a.code.localeCompare(b.code);
+        });
+        return etf ? stocks.concat([etf]) : stocks;
+      }
+
       function getNavRows(paper) {
-        if (paper && Array.isArray(paper.nav)) {
+        if (paper && Array.isArray(paper.nav) && paper.nav.length > 0) {
           return paper.nav;
         }
         if (paper && paper.latest_nav) {
@@ -2793,15 +3461,20 @@
       function estimateBenchmarkNav(nav, portfolio, use300, opts) {
         if (nav === null || !portfolio) return null;
         var cfg = opts || {};
-        var redEtf = portfolio.etfItem;
-        var etf300 = portfolio.bench300Quote;
-        var pct = use300
-          ? (etf300 ? etf300.changePct : null)
-          : (redEtf && redEtf.hasQuote ? redEtf.dayPct : null);
+        var pct = null;
+        var qDate = null;
+        if (use300) {
+          var etf300 = portfolio.bench300Quote;
+          pct = etf300 ? etf300.changePct : null;
+          qDate = etf300 ? resolveQuoteDate(etf300) : null;
+        } else if (portfolio.benchRedQuote && Number.isFinite(portfolio.benchRedQuote.changePct)) {
+          pct = portfolio.benchRedQuote.changePct;
+          qDate = resolveQuoteDate(portfolio.benchRedQuote);
+        } else if (portfolio.etfItem && portfolio.etfItem.hasQuote) {
+          pct = portfolio.etfItem.dayPct;
+          qDate = resolveQuoteDate(portfolio.etfItem);
+        }
         if (!Number.isFinite(pct)) return null;
-        var qDate = use300
-          ? resolveQuoteDate(etf300)
-          : (redEtf && redEtf.hasQuote ? resolveQuoteDate(redEtf) : null);
         if (!qDate) return null;
         var lastNav = cfg.lastNav || null;
         var lastNavDate = cfg.lastNavDate || (lastNav && lastNav.date) || null;
@@ -2850,88 +3523,248 @@
         };
       }
 
-      function buildIntradaySeries(paper, quotesMap, minutesMap) {
+      function resolveLiveSummary(paper, portfolio, now) {
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
+        var todayStr = formatShanghaiDate(refDate);
+        var tradingNow = isTradingTime(refDate);
+        var benchInfo = computeBenchmarkSummary(paper, portfolio, refDate, false);
+        var bench300Info = computeBenchmarkSummary(paper, portfolio, refDate, true);
+        var canUseLive = tradingNow
+          ? canEstimatePortfolio(portfolio, todayStr)
+          : canEstimatePortfolio(portfolio);
+        if (canUseLive) {
+          return {
+            mode: 'live',
+            totalAsset: portfolio.totalAsset,
+            dayChangeTotal: portfolio.dayChangeTotal,
+            dayChangePct: portfolio.dayChangePct,
+            sinceChangeTotal: portfolio.sinceChangeTotal,
+            sinceChangePct: portfolio.sinceChangePct,
+            bench: benchInfo,
+            bench300: bench300Info,
+            fallbackDate: null,
+            missingCount: 0,
+            note: ''
+          };
+        }
+
+        var missingCount = portfolio
+          ? (portfolio.missingCount != null
+            ? portfolio.missingCount
+            : Math.max(0, (portfolio.totalCount || 0) - (portfolio.quotedCount || 0)))
+          : 0;
+        var navRows = getNavRows(paper);
+        var lastNav = navRows.length > 0 ? navRows[navRows.length - 1] : null;
+        if (lastNav && Number.isFinite(Number(lastNav.total))) {
+          var lastTotal = Number(lastNav.total);
+          var lastNavNum = Number(lastNav.nav);
+          var hasOfficialNav = Number.isFinite(lastNavNum) && lastNavNum > 0;
+          var baseTotal = null;
+          if (paper && Array.isArray(paper.nav) && paper.nav.length > 0 &&
+            Number.isFinite(Number(paper.nav[0].total)) && Number(paper.nav[0].total) > 0) {
+            baseTotal = Number(paper.nav[0].total);
+          } else if (hasOfficialNav) {
+            baseTotal = lastTotal / lastNavNum;
+          } else {
+            baseTotal = Number(paper && paper.initial_capital) || 1000000;
+          }
+          var sinceChangeTotal = lastTotal - baseTotal;
+          var sinceChangePct = hasOfficialNav
+            ? (lastNavNum - 1)
+            : (baseTotal > 0 ? sinceChangeTotal / baseTotal : null);
+          var lastBench = benchmarkNav(lastNav.bench_nav);
+          var lastBench300 = benchmarkNav(lastNav.bench300_nav);
+          var mixedDates = hasMixedPortfolioQuoteDates(portfolio);
+          var note = '截至 ' + lastNav.date + (
+            missingCount > 0
+              ? ('，缺 ' + missingCount + ' 只报价')
+              : (mixedDates ? '，部分报价未同步' : (tradingNow ? '，等待今日报价' : ''))
+          );
+          return {
+            mode: 'fallback_nav',
+            totalAsset: lastTotal,
+            dayChangeTotal: null,
+            dayChangePct: null,
+            sinceChangeTotal: sinceChangeTotal,
+            sinceChangePct: sinceChangePct,
+            bench: { pct: lastBench !== null ? lastBench - 1 : null, isEstimated: false },
+            bench300: { pct: lastBench300 !== null ? lastBench300 - 1 : null, isEstimated: false },
+            fallbackDate: lastNav.date,
+            missingCount: missingCount,
+            note: note
+          };
+        }
+
+        return {
+          mode: 'unavailable',
+          totalAsset: null,
+          dayChangeTotal: null,
+          dayChangePct: null,
+          sinceChangeTotal: null,
+          sinceChangePct: null,
+          bench: benchInfo,
+          bench300: bench300Info,
+          fallbackDate: null,
+          missingCount: missingCount,
+          note: missingCount > 0 ? ('缺 ' + missingCount + ' 只报价') : ''
+        };
+      }
+
+      function buildIntradaySeries(paper, quotesMap, minutesMap, tradeDate) {
         var quotes = quotesMap || {};
         var minutes = minutesMap || {};
-        var cash = Number(paper.cash) || 0;
-        var assets = [];
-        var holdings = Array.isArray(paper.holdings) ? paper.holdings : [];
-        for (var i = 0; i < holdings.length; i++) {
-          assets.push(holdings[i]);
+        var cash = Number(paper && paper.cash) || 0;
+        var activeHoldings = getActiveHoldings(paper);
+        if (activeHoldings.length === 0) {
+          return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
         }
-        var etf = paper.etf || null;
-        if (etf) {
-          assets.push(etf);
+
+        var redBenchCode = getRedBenchCode(paper);
+        var explicitTradeDate = extractQuoteDate(tradeDate || '');
+        var hasDatedHoldingQuote = false;
+        for (var hq = 0; hq < activeHoldings.length; hq++) {
+          var hQuote = quotes[activeHoldings[hq].code];
+          if (hQuote && extractQuoteDate(hQuote.timestamp || hQuote.date || '')) {
+            hasDatedHoldingQuote = true;
+            break;
+          }
         }
-        if (!assets.some(function (asset) { return asset.code === BENCH300_ETF; })) {
-          assets.push({ code: BENCH300_ETF, shares: 0 });
+        var hasDatedMinuteEntry = false;
+        var mKeys = Object.keys(minutes);
+        var maxMinuteDate = '';
+        for (var mk = 0; mk < mKeys.length; mk++) {
+          var mEntry = minutes[mKeys[mk]];
+          if (mEntry && !Array.isArray(mEntry) && typeof mEntry === 'object') {
+            hasDatedMinuteEntry = true;
+            var md = extractQuoteDate(mEntry.date || '');
+            if (md && md > maxMinuteDate) maxMinuteDate = md;
+          }
+        }
+        var strictDates = Boolean(explicitTradeDate || hasDatedHoldingQuote || hasDatedMinuteEntry);
+        var targetDate = explicitTradeDate || getActiveQuoteDate(quotes) || maxMinuteDate;
+
+        function getValidQuote(code) {
+          var q = quotes[code];
+          if (!q || !Number.isFinite(q.prevClose) || q.prevClose <= 0) return null;
+          var qDate = extractQuoteDate(q.timestamp || q.date || '');
+          if (strictDates && targetDate) {
+            if (!qDate || qDate !== targetDate) return null;
+          } else if (targetDate && qDate && qDate !== targetDate) {
+            return null;
+          }
+          return q;
+        }
+
+        function getValidPoints(code) {
+          var entry = minutes[code];
+          var rawPts = null;
+          if (Array.isArray(entry)) {
+            if (explicitTradeDate) return [];
+            rawPts = entry;
+          } else if (entry && Array.isArray(entry.points)) {
+            var mDate = extractQuoteDate(entry.date || '');
+            if (!mDate) return [];
+            if (targetDate && mDate !== targetDate) return [];
+            rawPts = entry.points;
+          }
+          if (!rawPts) return [];
+          var valid = [];
+          for (var p = 0; p < rawPts.length; p++) {
+            var pt = rawPts[p];
+            if (pt && /^\d{4}$/.test(pt.time) && Number.isFinite(pt.price) && pt.price > 0) {
+              valid.push(pt);
+            }
+          }
+          return valid;
         }
 
         var timeSet = Object.create(null);
         var priceMaps = Object.create(null);
         var prevCloseMap = Object.create(null);
         var lastPriceMap = Object.create(null);
-        var hasAnyMinute = false;
 
-        for (var a = 0; a < assets.length; a++) {
-          var asset = assets[a];
+        for (var a = 0; a < activeHoldings.length; a++) {
+          var asset = activeHoldings[a];
           var code = asset.code;
-          var pts = Array.isArray(minutes[code]) ? minutes[code] : [];
+          var q = getValidQuote(code);
+          var pts = getValidPoints(code);
+          if (!q || pts.length === 0) {
+            return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
+          }
           var pMap = Object.create(null);
           for (var p = 0; p < pts.length; p++) {
-            var pt = pts[p];
-            if (pt && /^\d{4}$/.test(pt.time) && Number.isFinite(pt.price) && pt.price > 0) {
-              pMap[pt.time] = pt.price;
-              timeSet[pt.time] = true;
-              hasAnyMinute = true;
-            }
+            pMap[pts[p].time] = pts[p].price;
+            timeSet[pts[p].time] = true;
           }
           priceMaps[code] = pMap;
-
-          var q = quotes[code];
-          var prev = (q && Number.isFinite(q.prevClose) && q.prevClose > 0)
-            ? q.prevClose
-            : (pts.length > 0 && Number.isFinite(pts[0].price) && pts[0].price > 0
-              ? pts[0].price
-              : (Number(asset.cost) || 0));
-          prevCloseMap[code] = prev;
-          lastPriceMap[code] = prev;
+          prevCloseMap[code] = q.prevClose;
+          lastPriceMap[code] = q.prevClose;
         }
 
-        if (!hasAnyMinute) {
-          return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
+        function loadBenchProxy(code) {
+          if (priceMaps[code]) {
+            return prevCloseMap[code] > 0 && Object.keys(priceMaps[code]).length > 0;
+          }
+          var q = getValidQuote(code);
+          var pts = getValidPoints(code);
+          if (!q || pts.length === 0) return false;
+          var pMap = Object.create(null);
+          for (var p = 0; p < pts.length; p++) {
+            pMap[pts[p].time] = pts[p].price;
+            timeSet[pts[p].time] = true;
+          }
+          priceMaps[code] = pMap;
+          prevCloseMap[code] = q.prevClose;
+          lastPriceMap[code] = q.prevClose;
+          return true;
         }
+
+        var hasBench = loadBenchProxy(redBenchCode);
+        var hasBench300 = loadBenchProxy(BENCH300_ETF);
 
         var prevTotal = cash;
-        for (var b = 0; b < assets.length; b++) {
-          prevTotal += (Number(assets[b].shares) || 0) * prevCloseMap[assets[b].code];
+        for (var b = 0; b < activeHoldings.length; b++) {
+          prevTotal += (Number(activeHoldings[b].shares) || 0) * prevCloseMap[activeHoldings[b].code];
         }
         if (!(prevTotal > 0)) {
           return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
         }
 
         var times = Object.keys(timeSet).sort();
-        var etfCode = etf ? etf.code : null;
-        var hasEtfMin = Boolean(etfCode && Array.isArray(minutes[etfCode]) && minutes[etfCode].length > 0);
-        var etfPrev = etfCode ? prevCloseMap[etfCode] : 0;
-        var etf300Prev = prevCloseMap[BENCH300_ETF];
-        var hasEtf300Min = etf300Prev > 0 && Object.keys(priceMaps[BENCH300_ETF]).length > 0;
+        if (times.length === 0) {
+          return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
+        }
+
+        var trackedProxyCodes = [];
+        if (hasBench && !activeHoldings.some(function (h) { return h.code === redBenchCode; })) {
+          trackedProxyCodes.push(redBenchCode);
+        }
+        if (hasBench300 && !activeHoldings.some(function (h) { return h.code === BENCH300_ETF; })) {
+          trackedProxyCodes.push(BENCH300_ETF);
+        }
 
         var series = [];
         for (var t = 0; t < times.length; t++) {
           var hhmm = times[t];
           var totalVal = cash;
-          for (var c = 0; c < assets.length; c++) {
-            var item = assets[c];
+          for (var c = 0; c < activeHoldings.length; c++) {
+            var item = activeHoldings[c];
             var cur = priceMaps[item.code][hhmm];
             if (Number.isFinite(cur) && cur > 0) {
               lastPriceMap[item.code] = cur;
             }
             totalVal += (Number(item.shares) || 0) * lastPriceMap[item.code];
           }
+          for (var pc = 0; pc < trackedProxyCodes.length; pc++) {
+            var pCode = trackedProxyCodes[pc];
+            var pCur = priceMaps[pCode][hhmm];
+            if (Number.isFinite(pCur) && pCur > 0) {
+              lastPriceMap[pCode] = pCur;
+            }
+          }
           var paperPct = totalVal / prevTotal - 1;
-          var benchPct = (hasEtfMin && etfPrev > 0)
-            ? (lastPriceMap[etfCode] / etfPrev - 1)
+          var benchPct = hasBench
+            ? (lastPriceMap[redBenchCode] / prevCloseMap[redBenchCode] - 1)
             : null;
           var diffPct = benchPct !== null ? (paperPct - benchPct) : null;
           series.push({
@@ -2941,7 +3774,7 @@
             totalAsset: totalVal,
             paperPct: paperPct,
             benchPct: benchPct,
-            bench300Pct: hasEtf300Min ? lastPriceMap[BENCH300_ETF] / etf300Prev - 1 : null,
+            bench300Pct: hasBench300 ? (lastPriceMap[BENCH300_ETF] / prevCloseMap[BENCH300_ETF] - 1) : null,
             diffPct: diffPct,
             isEstimated: false
           });
@@ -2950,8 +3783,10 @@
         return {
           points: series,
           hasPaper: series.length > 0,
-          hasBench: hasEtfMin && etfPrev > 0,
-          prevTotal: prevTotal
+          hasBench: hasBench,
+          hasBench300: hasBench300,
+          prevTotal: prevTotal,
+          tradeDate: targetDate
         };
       }
 
@@ -3001,7 +3836,7 @@
         var pQuoteDate = portfolio && portfolio.isValuationComplete ? portfolio.portfolioQuoteDate : null;
         var isSameDayPreOpen = pQuoteDate === todayStr && clockPhase === 'pre_open';
 
-        if (portfolio && !portfolio.allFailed && baseTotal > 0 &&
+        if (canEstimatePortfolio(portfolio, pQuoteDate) && baseTotal > 0 &&
           pQuoteDate && !isSameDayPreOpen && pQuoteDate > lastNav.date && pQuoteDate <= todayStr &&
           isAdjacentTradingDate(lastNav.date, pQuoteDate, {
             paper: paper,
@@ -3442,9 +4277,14 @@
           for (var qi = 0; qi < portfolio.items.length; qi++) {
             var qItem = portfolio.items[qi];
             if (qItem && qItem.code && Number.isFinite(qItem.prevClose) && qItem.prevClose > 0) {
-              quotesForIntraday[qItem.code] = { prevClose: qItem.prevClose, price: qItem.price };
+              quotesForIntraday[qItem.code] = {
+                prevClose: qItem.prevClose,
+                price: qItem.price,
+                timestamp: qItem.timestamp || ''
+              };
             }
           }
+          if (portfolio.benchRedQuote) quotesForIntraday[getRedBenchCode(paper)] = portfolio.benchRedQuote;
           if (portfolio.bench300Quote) quotesForIntraday[BENCH300_ETF] = portfolio.bench300Quote;
         }
 
@@ -3850,6 +4690,7 @@
 
         return {
           mode: mode,
+          tradeDate: mode === 'today' ? (seriesData.tradeDate || '') : '',
           benchLabel: benchLabel,
           bench300Label: bench300Label,
           hasBench300: Boolean(lastBench300Pt),
@@ -4051,56 +4892,41 @@
         );
       }
 
+      function deepEqualValue(a, b) {
+        if (a === b) return true;
+        if (typeof a === 'number' && typeof b === 'number' && isNaN(a) && isNaN(b)) return true;
+        if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+        var aArr = Array.isArray(a);
+        var bArr = Array.isArray(b);
+        if (aArr !== bArr) return false;
+        if (aArr) {
+          if (a.length !== b.length) return false;
+          for (var i = 0; i < a.length; i++) {
+            if (!deepEqualValue(a[i], b[i])) return false;
+          }
+          return true;
+        }
+        var keysA = Object.keys(a);
+        var keysB = Object.keys(b);
+        if (keysA.length !== keysB.length) return false;
+        for (var j = 0; j < keysA.length; j++) {
+          var k = keysA[j];
+          if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+          if (!deepEqualValue(a[k], b[k])) return false;
+        }
+        return true;
+      }
+
       function hasPaperNavChanged(prevPaper, nextPaper) {
         if (!isValidPaperData(nextPaper)) return false;
         if (!isValidPaperData(prevPaper)) return true;
-        var a = prevPaper.nav;
-        var b = nextPaper.nav;
-        if (a.length !== b.length) return true;
-        var fields = ['date', 'stock_value', 'etf_value', 'cash', 'total', 'nav', 'h00922', 'bench_nav', 'excess',
-          'h00300', 'bench300_nav', 'excess300'];
-        for (var i = 0; i < a.length; i++) {
-          for (var f = 0; f < fields.length; f++) {
-            var k = fields[f];
-            if (a[i][k] !== b[i][k]) return true;
-          }
-        }
-        return false;
+        return !deepEqualValue(prevPaper.nav, nextPaper.nav);
       }
 
       function hasPaperChanged(prevPaper, nextPaper) {
         if (!isValidPaperData(nextPaper)) return false;
-        if (hasPaperNavChanged(prevPaper, nextPaper)) return true;
         if (!isValidPaperData(prevPaper)) return true;
-        if (prevPaper.as_of !== nextPaper.as_of || prevPaper.cash !== nextPaper.cash) return true;
-        var evA = Array.isArray(prevPaper.events) ? prevPaper.events : [];
-        var evB = Array.isArray(nextPaper.events) ? nextPaper.events : [];
-        if (evA.length !== evB.length) return true;
-        for (var i = 0; i < evA.length; i++) {
-          if (evA[i].code !== evB[i].code || evA[i].ex_date !== evB[i].ex_date ||
-            evA[i].net_cash !== evB[i].net_cash || evA[i].extra_shares !== evB[i].extra_shares) {
-            return true;
-          }
-        }
-        var pendA = Array.isArray(prevPaper.pending_events) ? prevPaper.pending_events : [];
-        var pendB = Array.isArray(nextPaper.pending_events) ? nextPaper.pending_events : [];
-        if (pendA.length !== pendB.length) return true;
-        for (var p = 0; p < pendA.length; p++) {
-          if (pendA[p].code !== pendB[p].code || pendA[p].ex_date !== pendB[p].ex_date ||
-            pendA[p].net_cash !== pendB[p].net_cash || pendA[p].extra_shares !== pendB[p].extra_shares ||
-            pendA[p].cash_per_share !== pendB[p].cash_per_share) {
-            return true;
-          }
-        }
-        if (prevPaper.holdings.length !== nextPaper.holdings.length) return true;
-        for (var h = 0; h < prevPaper.holdings.length; h++) {
-          if (prevPaper.holdings[h].code !== nextPaper.holdings[h].code ||
-            prevPaper.holdings[h].shares !== nextPaper.holdings[h].shares ||
-            prevPaper.holdings[h].cost !== nextPaper.holdings[h].cost) {
-            return true;
-          }
-        }
-        return false;
+        return !deepEqualValue(prevPaper, nextPaper);
       }
 
       function createDataReloadController(opts) {
@@ -4165,6 +4991,8 @@
         var dataClosedIntervalMs = cfg.dataClosedIntervalMs || 1800000;
         var staleProbeIntervalMs = cfg.staleProbeIntervalMs || 600000;
         var focusDebounceMs = cfg.focusDebounceMs != null ? cfg.focusDebounceMs : 2000;
+        var postCloseMaxRetries = cfg.postCloseMaxRetries != null ? cfg.postCloseMaxRetries : 3;
+        var postCloseRetryBaseMs = cfg.postCloseRetryBaseMs != null ? cfg.postCloseRetryBaseMs : 30000;
 
         var inTrading = false;
         var lastQuoteMs = null;
@@ -4172,6 +5000,11 @@
         var lastDataMs = null;
         var lastImmediateMs = null;
         var postClosePulledDate = null;
+        var postCloseInFlight = false;
+        var postCloseAttemptDate = null;
+        var postCloseFailCount = 0;
+        var postCloseNextRetryMs = 0;
+        var postCloseExhaustedDate = null;
         var observedQuoteDate = null;
         var observedOnDate = null;
         var observedInOpenSession = false;
@@ -4188,6 +5021,7 @@
             lastProbeMs = null;
             needsMinuteCatchup = false;
           }
+          resetPostCloseIfNewDay(todayStr);
         }
 
         function getQuoteCtx(date, todayStr) {
@@ -4220,10 +5054,30 @@
           return getClockMarketPhase(date) === 'closed';
         }
 
+        function canTriggerPostClosePull(d, ms, todayStr) {
+          return (
+            isWeekdayPostClose(d) &&
+            postClosePulledDate !== todayStr &&
+            postCloseExhaustedDate !== todayStr &&
+            !postCloseInFlight &&
+            ms >= postCloseNextRetryMs
+          );
+        }
+
+        function resetPostCloseIfNewDay(todayStr) {
+          if (postCloseAttemptDate && postCloseAttemptDate !== todayStr) {
+            postCloseInFlight = false;
+            postCloseFailCount = 0;
+            postCloseNextRetryMs = 0;
+            postCloseAttemptDate = null;
+          }
+        }
+
         function markInitialLoad(now) {
           var d = now instanceof Date ? now : new Date(now || Date.now());
           var ms = d.getTime();
           var todayStr = formatShanghaiDate(d);
+          resetIfNewDay(todayStr);
           inTrading = isTradingTime(d, getQuoteCtx(d, todayStr));
           lastQuoteMs = ms;
           lastMinuteMs = ms;
@@ -4231,7 +5085,8 @@
           lastProbeMs = ms;
           lastCalendarDate = todayStr;
           if (isWeekdayPostClose(d)) {
-            postClosePulledDate = todayStr;
+            postCloseInFlight = true;
+            postCloseAttemptDate = todayStr;
           }
         }
 
@@ -4338,7 +5193,7 @@
               isStaleProbe = true;
               lastProbeMs = ms;
             }
-          } else if (isWeekdayPostClose(d) && postClosePulledDate !== todayStr) {
+          } else if (canTriggerPostClosePull(d, ms, todayStr)) {
             var knownHoliday = confirmedTradingDate !== todayStr &&
               observedOnDate === todayStr &&
               observedInOpenSession &&
@@ -4348,7 +5203,8 @@
               doQuotes = true;
               doMinutes = true;
               isPostClosePull = true;
-              postClosePulledDate = todayStr;
+              postCloseInFlight = true;
+              postCloseAttemptDate = todayStr;
             }
           }
 
@@ -4378,13 +5234,16 @@
           var todayStr = formatShanghaiDate(d);
           resetIfNewDay(todayStr);
           var quoteCtx = getQuoteCtx(d, todayStr);
+          var phase = getMarketPhase(d, quoteCtx);
+          var trading = phase === 'trading';
           if (lastImmediateMs !== null && ms - lastImmediateMs < focusDebounceMs) {
             return {
-              phase: getMarketPhase(d, quoteCtx),
-              trading: isTradingTime(d, quoteCtx),
+              phase: phase,
+              trading: trading,
               fetchQuotes: false,
               fetchMinutes: false,
               reloadData: false,
+              isPostClosePull: false,
               dateChanged: false,
               throttled: true
             };
@@ -4392,24 +5251,55 @@
           var dateChanged = Boolean(lastCalendarDate && lastCalendarDate !== todayStr);
           lastCalendarDate = todayStr;
           lastImmediateMs = ms;
-          lastQuoteMs = ms;
-          lastMinuteMs = ms;
           lastDataMs = ms;
           lastProbeMs = ms;
           needsMinuteCatchup = false;
-          inTrading = isTradingTime(d, quoteCtx);
-          if (isWeekdayPostClose(d)) {
-            postClosePulledDate = todayStr;
+          inTrading = trading;
+          var weekdayPostClose = isWeekdayPostClose(d);
+          var isPostClose = weekdayPostClose && canTriggerPostClosePull(d, ms, todayStr);
+          var doQuotes = weekdayPostClose ? isPostClose : true;
+          var doMinutes = weekdayPostClose ? isPostClose : true;
+          if (isPostClose) {
+            postCloseInFlight = true;
+            postCloseAttemptDate = todayStr;
           }
+          if (doQuotes) lastQuoteMs = ms;
+          if (doMinutes) lastMinuteMs = ms;
           return {
-            phase: getMarketPhase(d, quoteCtx),
+            phase: phase,
             trading: inTrading,
-            fetchQuotes: true,
-            fetchMinutes: true,
+            fetchQuotes: doQuotes,
+            fetchMinutes: doMinutes,
             reloadData: true,
+            isPostClosePull: isPostClose,
             dateChanged: dateChanged,
             throttled: false
           };
+        }
+
+        function completePostClosePull(ok, now) {
+          var d = now instanceof Date ? now : new Date(now || Date.now());
+          var ms = d.getTime();
+          var todayStr = formatShanghaiDate(d);
+          resetPostCloseIfNewDay(todayStr);
+          postCloseInFlight = false;
+          if (ok) {
+            postClosePulledDate = todayStr;
+            postCloseFailCount = 0;
+            postCloseNextRetryMs = 0;
+            postCloseExhaustedDate = null;
+            return { confirmed: true, exhausted: false, failCount: 0, nextRetryMs: 0 };
+          }
+          postCloseAttemptDate = todayStr;
+          postCloseFailCount += 1;
+          if (postCloseFailCount > postCloseMaxRetries) {
+            postCloseExhaustedDate = todayStr;
+            postCloseNextRetryMs = Infinity;
+            return { confirmed: false, exhausted: true, failCount: postCloseFailCount, nextRetryMs: Infinity };
+          }
+          var delay = postCloseRetryBaseMs * Math.pow(2, postCloseFailCount - 1);
+          postCloseNextRetryMs = ms + delay;
+          return { confirmed: false, exhausted: false, failCount: postCloseFailCount, nextRetryMs: postCloseNextRetryMs };
         }
 
         return {
@@ -4417,7 +5307,8 @@
           reportQuoteDate: reportQuoteDate,
           consumeMinuteCatchup: consumeMinuteCatchup,
           tick: tick,
-          onImmediateRefresh: onImmediateRefresh
+          onImmediateRefresh: onImmediateRefresh,
+          completePostClosePull: completePostClosePull
         };
       }
 
@@ -4492,6 +5383,7 @@
       }
 
       root.PaperLib = {
+        BENCH_RED_ETF: BENCH_RED_ETF,
         BENCH300_ETF: BENCH300_ETF,
         CHART_MODES: CHART_MODES,
         CN_MARKET_HOLIDAYS: CN_MARKET_HOLIDAYS,
@@ -4502,9 +5394,29 @@
         isDailyMode: isDailyMode,
         getChartModeTitle: getChartModeTitle,
         toTencentCode: toTencentCode,
+        extractQuoteDate: extractQuoteDate,
         parseQuoteDate: parseQuoteDate,
         parseQuote: parseQuote,
         parseMinute: parseMinute,
+        parseMinutePayload: parseMinutePayload,
+        getActiveQuoteDate: getActiveQuoteDate,
+        createMinuteCache: createMinuteCache,
+        getRedBenchCode: getRedBenchCode,
+        getActiveHoldings: getActiveHoldings,
+        getTrackedSymbols: getTrackedSymbols,
+        diffPaperSymbols: diffPaperSymbols,
+        hasTrackedSymbolsChanged: hasTrackedSymbolsChanged,
+        shouldApplyAsyncResponse: shouldApplyAsyncResponse,
+        commitMinuteBatch: commitMinuteBatch,
+        planReloadBackfill: planReloadBackfill,
+        applyQuotePollResult: applyQuotePollResult,
+        hasMixedPortfolioQuoteDates: hasMixedPortfolioQuoteDates,
+        canEstimatePortfolio: canEstimatePortfolio,
+        isPostCloseQuoteConfirmed: isPostCloseQuoteConfirmed,
+        resolveLiveSummary: resolveLiveSummary,
+        formatStatusText: formatStatusText,
+        buildRibbonItems: buildRibbonItems,
+        buildHoldingsRows: buildHoldingsRows,
         getShanghaiParts: getShanghaiParts,
         formatShanghaiDate: formatShanghaiDate,
         isAdjacentTradingDate: isAdjacentTradingDate,
@@ -4512,7 +5424,6 @@
         getMarketPhase: getMarketPhase,
         isTradingTime: isTradingTime,
         getDefaultChartMode: getDefaultChartMode,
-        formatStatusText: formatStatusText,
         formatShanghaiTime: formatShanghaiTime,
         formatShanghaiHHMM: formatShanghaiHHMM,
         formatDataUpdated: formatDataUpdated,
@@ -4596,7 +5507,23 @@
 
       var state = {
         quotes: {},
+        quoteState: {
+          quotes: {},
+          refreshFailed: false,
+          partialRefreshFailed: false,
+          lastSuccessAt: null,
+          lastAttemptAt: null
+        },
+        minuteCache: Lib.createMinuteCache(),
         minutes: {},
+        paperEpoch: 0,
+        quoteRequestSeq: 0,
+        latestAppliedQuoteSeq: 0,
+        inFlightQuoteCount: 0,
+        minuteRequestSeq: 0,
+        latestAppliedMinuteSeq: 0,
+        inFlightMinuteCount: 0,
+        activeTradeDate: '',
         sortKey: 'weight',
         sortDir: 'desc',
         chartMode: Lib.getDefaultChartMode(new Date()),
@@ -4690,19 +5617,46 @@
       }
 
       function getAllSymbols() {
-        var list = [];
-        var holdings = Array.isArray(PAPER.holdings) ? PAPER.holdings : [];
-        for (var i = 0; i < holdings.length; i++) {
-          var code = holdings[i].code;
-          list.push({ code: code, secid: Lib.toTencentCode(code) });
+        return Lib.getTrackedSymbols(PAPER);
+      }
+
+      function handleTradeDateAdvanced() {
+        if (state.chartMode === 'today') {
+          state.activeChartIdx = -1;
+          state.pinnedIdx = -1;
+          state.pinnedKey = null;
+          state.pinnedWasLatest = false;
+          state.pinnedSnapshot = null;
+          state.rangeAnchorIdx = -1;
+          state.rangeFocusIdx = -1;
+          state.rangeLocked = false;
+          state.inspectMode = 'live';
+          state.displayedScrubAsset = null;
+          state.baseYAxis = null;
+          state.baseYAxisExpanded = false;
+          state.chartModel = null;
+          state.chartDirty = false;
+          els.heroMetrics.hidden = false;
+          els.heroInspectMetrics.hidden = true;
+          els.heroBackLive.hidden = true;
+        } else if (state.chartModel && state.chartModel.mode === 'today') {
+          state.chartModel = null;
         }
-        if (PAPER.etf && PAPER.etf.code) {
-          list.push({ code: PAPER.etf.code, secid: Lib.toTencentCode(PAPER.etf.code) });
+      }
+
+      function syncActiveMinutes() {
+        var prevDate = state.activeTradeDate;
+        var res = state.minuteCache.getForQuotes(state.quotes);
+        state.minutes = res.minutes;
+        var nextDate = res.date || '';
+        var tradeDateAdvanced = Boolean(prevDate && nextDate && nextDate > prevDate);
+        if (nextDate && (!prevDate || nextDate > prevDate)) {
+          state.activeTradeDate = nextDate;
         }
-        if (!list.some(function (sym) { return sym.code === Lib.BENCH300_ETF; })) {
-          list.push({ code: Lib.BENCH300_ETF, secid: Lib.toTencentCode(Lib.BENCH300_ETF) });
+        if (tradeDateAdvanced) {
+          handleTradeDateAdvanced();
         }
-        return list;
+        return { date: nextDate, minutes: res.minutes, advanced: tradeDateAdvanced };
       }
 
       function clearGlobal(name) {
@@ -4747,11 +5701,15 @@
 
       function runFetchQuotesOnce(startedAt) {
         var requestStartedAt = startedAt instanceof Date ? startedAt : new Date();
+        var reqEpoch = state.paperEpoch;
+        var reqSeq = ++state.quoteRequestSeq;
+        state.inFlightQuoteCount += 1;
         var symbols = getAllSymbols();
         var secids = symbols.map(function (s) { return s.secid; });
         var url = 'https://qt.gtimg.cn/q=' + secids.join(',');
         return loadScript(url, 'gbk').then(function () {
-          var nextQuotes = {};
+          state.inFlightQuoteCount = Math.max(0, state.inFlightQuoteCount - 1);
+          var incomingQuotes = {};
           for (var i = 0; i < symbols.length; i++) {
             var sym = symbols[i];
             var varName = 'v_' + sym.secid;
@@ -4759,21 +5717,42 @@
             clearGlobal(varName);
             var parsed = Lib.parseQuote(raw);
             if (parsed) {
-              nextQuotes[sym.code] = parsed;
+              incomingQuotes[sym.code] = parsed;
             }
           }
+          if (!Lib.shouldApplyAsyncResponse(
+            { epoch: reqEpoch, seq: reqSeq },
+            { epoch: state.paperEpoch, latestAppliedSeq: state.latestAppliedQuoteSeq }
+          )) {
+            return { portfolio: state.latestPortfolio || computeCurrentPortfolio(), report: null };
+          }
+          state.latestAppliedQuoteSeq = reqSeq;
+          var currentAllowedCodes = getAllSymbols().map(function (s) { return s.code; });
+          var now = new Date();
           var isFirstQuoteLoad = !state.hasLoadedQuotes;
-          state.quotes = nextQuotes;
-          state.lastQuoteRefresh = new Date();
+          state.quoteState = Lib.applyQuotePollResult(
+            state.quoteState,
+            incomingQuotes,
+            currentAllowedCodes,
+            now,
+            true
+          );
+          state.quotes = state.quoteState.quotes;
+          state.minuteCache.pruneCodes(currentAllowedCodes);
+          syncActiveMinutes();
+          state.lastQuoteRefresh = now;
+          if (!state.quoteState.refreshFailed) {
+            state.lastDataUpdatedAt = state.quoteState.lastSuccessAt || now;
+          }
           state.hasLoadedQuotes = true;
           var portfolio = computeCurrentPortfolio();
           var report = scheduler.reportQuoteDate(
             portfolio.latestQuoteDate,
-            state.lastQuoteRefresh,
+            now,
             requestStartedAt
           );
           if (isFirstQuoteLoad && !state.userSwitchedChartMode) {
-            var effectiveMode = Lib.getDefaultChartMode(state.lastQuoteRefresh, {
+            var effectiveMode = Lib.getDefaultChartMode(now, {
               hasLoadedQuotes: true,
               latestQuoteDate: portfolio.latestQuoteDate
             });
@@ -4781,17 +5760,36 @@
               state.chartMode = 'since';
             }
           }
-          render(true);
-          return report;
+          render(!state.quoteState.refreshFailed);
+          return { portfolio: state.latestPortfolio || portfolio, report: report };
         }).catch(function () {
+          state.inFlightQuoteCount = Math.max(0, state.inFlightQuoteCount - 1);
           for (var i = 0; i < symbols.length; i++) {
             clearGlobal('v_' + symbols[i].secid);
           }
-          state.quotes = {};
-          state.lastQuoteRefresh = new Date();
+          if (!Lib.shouldApplyAsyncResponse(
+            { epoch: reqEpoch, seq: reqSeq },
+            { epoch: state.paperEpoch, latestAppliedSeq: state.latestAppliedQuoteSeq }
+          )) {
+            return { portfolio: state.latestPortfolio || computeCurrentPortfolio(), report: null };
+          }
+          state.latestAppliedQuoteSeq = reqSeq;
+          var currentAllowedCodes = getAllSymbols().map(function (s) { return s.code; });
+          var now = new Date();
+          state.quoteState = Lib.applyQuotePollResult(
+            state.quoteState,
+            null,
+            currentAllowedCodes,
+            now,
+            false
+          );
+          state.quotes = state.quoteState.quotes;
+          state.minuteCache.pruneCodes(currentAllowedCodes);
+          syncActiveMinutes();
+          state.lastQuoteRefresh = now;
           state.hasLoadedQuotes = true;
           render(false);
-          return null;
+          return { portfolio: state.latestPortfolio || computeCurrentPortfolio(), report: null };
         });
       }
 
@@ -4813,7 +5811,17 @@
           }
         },
         onReloadApplied: function (nextPaper, refDate) {
+          var prevPaper = PAPER;
+          var symDiff = Lib.diffPaperSymbols(prevPaper, nextPaper);
+          var trackedChanged = Lib.hasTrackedSymbolsChanged(symDiff);
+          var hadInFlightQuotes = state.inFlightQuoteCount > 0;
+          var hadInFlightMinutes = state.inFlightMinuteCount > 0;
           PAPER = nextPaper;
+          if (trackedChanged) {
+            state.paperEpoch += 1;
+            state.latestAppliedQuoteSeq = 0;
+            state.latestAppliedMinuteSeq = 0;
+          }
           state.lastDataUpdatedAt = refDate;
           state.baseYAxis = null;
           state.baseYAxisExpanded = false;
@@ -4821,18 +5829,43 @@
           state.drawdownSummary = null;
           state.latestPortfolio = null;
           state.chartDirty = false;
+
+          var trackedSyms = getAllSymbols();
+          var trackedCodes = trackedSyms.map(function (s) { return s.code; });
+          var trackedSet = Object.create(null);
+          for (var ti = 0; ti < trackedCodes.length; ti++) {
+            trackedSet[trackedCodes[ti]] = true;
+          }
+          var quoteKeys = Object.keys(state.quotes);
+          for (var qi = 0; qi < quoteKeys.length; qi++) {
+            if (!trackedSet[quoteKeys[qi]]) {
+              delete state.quotes[quoteKeys[qi]];
+            }
+          }
+          state.quoteState = {
+            quotes: state.quotes,
+            refreshFailed: state.quoteState.refreshFailed,
+            partialRefreshFailed: state.quoteState.partialRefreshFailed,
+            lastSuccessAt: state.quoteState.lastSuccessAt,
+            lastAttemptAt: state.quoteState.lastAttemptAt
+          };
+          state.minuteCache.pruneCodes(trackedCodes);
+          syncActiveMinutes();
+
           if (state.pinnedStockCode && !getStockMeta(state.pinnedStockCode)) {
             state.pinnedStockCode = null;
+            hideRibbonTooltip();
           }
-          var validCodes = Object.create(null);
-          var syms = getAllSymbols();
-          for (var si = 0; si < syms.length; si++) {
-            validCodes[syms[si].code] = true;
+
+          var activeHoldings = Lib.getActiveHoldings(PAPER);
+          var activeHoldingSet = Object.create(null);
+          for (var hi = 0; hi < activeHoldings.length; hi++) {
+            activeHoldingSet[activeHoldings[hi].code] = true;
           }
           var existingRibbonCodes = Object.keys(state.ribbonNodes);
           for (var ri = 0; ri < existingRibbonCodes.length; ri++) {
             var rCode = existingRibbonCodes[ri];
-            if (!validCodes[rCode]) {
+            if (!activeHoldingSet[rCode]) {
               var oldSeg = state.ribbonNodes[rCode];
               if (oldSeg && oldSeg.parentNode) oldSeg.parentNode.removeChild(oldSeg);
               delete state.ribbonNodes[rCode];
@@ -4852,6 +5885,25 @@
             }
           } else if (state.rangeLocked && Lib.isDailyMode(state.chartMode)) {
             renderChart(portfolio);
+          }
+
+          var backfill = Lib.planReloadBackfill(
+            symDiff,
+            PAPER,
+            state.quotes,
+            state.minutes,
+            state.hasLoadedQuotes,
+            {
+              invalidatedInFlightQuotes: trackedChanged && hadInFlightQuotes,
+              invalidatedInFlightMinutes: trackedChanged && hadInFlightMinutes
+            }
+          );
+          if (backfill.needQuotes) {
+            fetchQuotes().then(function () {
+              return fetchAllMinutes();
+            });
+          } else if (backfill.needMinutes) {
+            fetchAllMinutes();
           }
         }
       });
@@ -4873,17 +5925,23 @@
         return loadScript(url, 'utf-8').then(function () {
           var payload = root[varName];
           clearGlobal(varName);
-          var pts = Lib.parseMinute(payload, sym.secid);
-          if (pts.length > 0) {
-            state.minutes[sym.code] = pts;
+          var parsed = Lib.parseMinutePayload(payload, sym.secid);
+          if (parsed.date && parsed.points.length > 0) {
+            return { code: sym.code, date: parsed.date, points: parsed.points };
           }
+          return null;
         }).catch(function () {
           clearGlobal(varName);
+          return null;
         });
       }
 
       function runFetchAllMinutesOnce() {
+        var reqEpoch = state.paperEpoch;
+        var reqSeq = ++state.minuteRequestSeq;
+        state.inFlightMinuteCount += 1;
         var symbols = getAllSymbols();
+        var batchItems = [];
         var concurrency = 5;
         var index = 0;
 
@@ -4892,7 +5950,10 @@
             return Promise.resolve();
           }
           var sym = symbols[index++];
-          return fetchSingleMinute(sym).then(worker);
+          return fetchSingleMinute(sym).then(function (item) {
+            if (item) batchItems.push(item);
+            return worker();
+          });
         }
 
         var runners = [];
@@ -4900,6 +5961,20 @@
           runners.push(worker());
         }
         return Promise.all(runners).then(function () {
+          state.inFlightMinuteCount = Math.max(0, state.inFlightMinuteCount - 1);
+          var currentAllowedCodes = getAllSymbols().map(function (s) { return s.code; });
+          var commitRes = Lib.commitMinuteBatch(
+            state.minuteCache,
+            batchItems,
+            { epoch: reqEpoch, seq: reqSeq },
+            { epoch: state.paperEpoch, latestAppliedSeq: state.latestAppliedMinuteSeq },
+            currentAllowedCodes
+          );
+          if (!commitRes.applied) {
+            return;
+          }
+          state.latestAppliedMinuteSeq = commitRes.latestAppliedSeq;
+          syncActiveMinutes();
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
           if (state.inspectMode === 'pinned') {
@@ -5023,7 +6098,11 @@
           now: now,
           hasLoadedQuotes: state.hasLoadedQuotes,
           portfolio: portfolio,
-          paper: PAPER
+          paper: PAPER,
+          lastDataUpdatedAt: state.lastDataUpdatedAt || state.lastQuoteRefresh || now,
+          lastSuccessAt: state.quoteState.lastSuccessAt,
+          refreshFailed: state.quoteState.refreshFailed,
+          partialRefreshFailed: state.quoteState.partialRefreshFailed
         });
       }
 
@@ -5056,27 +6135,31 @@
       }
 
       function renderLiveSummary(portfolio, allowOdometer) {
-        var now = new Date();
-        var benchInfo = Lib.computeBenchmarkSummary(PAPER, portfolio, now);
-        var bench300Info = Lib.computeBenchmarkSummary(PAPER, portfolio, now, true);
+        var now = state.lastQuoteRefresh || new Date();
+        var summary = Lib.resolveLiveSummary(PAPER, portfolio, now);
         renderDrawdownSummary(portfolio);
 
-        if (benchInfo.pct !== null) {
+        if (summary.bench.pct !== null) {
           els.metricBench.innerHTML =
-            '<span class="' + Lib.trendClass(benchInfo.pct) + '">' + Lib.formatSignedPct(benchInfo.pct) + '</span>' +
-            (benchInfo.isEstimated ? '<span class="metric-note">估算</span>' : '');
+            '<span class="' + Lib.trendClass(summary.bench.pct) + '">' + Lib.formatSignedPct(summary.bench.pct) + '</span>' +
+            (summary.bench.isEstimated ? '<span class="metric-note">估算</span>' : '');
         } else {
           els.metricBench.innerHTML = '<span class="muted">--</span>';
         }
-        els.summaryBench300.hidden = bench300Info.pct === null;
-        if (bench300Info.pct !== null) {
+        els.summaryBench300.hidden = summary.bench300.pct === null;
+        if (summary.bench300.pct !== null) {
           els.metricBench300.innerHTML =
-            '<span class="' + Lib.trendClass(bench300Info.pct) + '">' + Lib.formatSignedPct(bench300Info.pct) + '</span>' +
-            (bench300Info.isEstimated ? '<span class="metric-note">估算</span>' : '');
+            '<span class="' + Lib.trendClass(summary.bench300.pct) + '">' + Lib.formatSignedPct(summary.bench300.pct) + '</span>' +
+            (summary.bench300.isEstimated ? '<span class="metric-note">估算</span>' : '');
         }
 
-        if (state.hasLoadedQuotes && portfolio.allFailed) {
-          els.errorBanner.classList.add('visible');
+        els.errorBanner.classList.toggle('visible', Boolean(state.hasLoadedQuotes && portfolio.allFailed));
+
+        if (!state.hasLoadedQuotes) {
+          return;
+        }
+
+        if (summary.mode === 'unavailable') {
           if (state.inspectMode === 'live') {
             els.totalAsset.className = 'total-asset';
             els.totalAsset.textContent = '--';
@@ -5088,19 +6171,41 @@
           return;
         }
 
-        els.errorBanner.classList.remove('visible');
-        if (!state.hasLoadedQuotes) {
+        var nextFormatted = Lib.formatMoney(summary.totalAsset);
+        if (summary.mode === 'fallback_nav') {
+          els.metricDay.textContent = '--';
+          els.metricDay.className = 'num muted';
+          if (Number.isFinite(summary.sinceChangeTotal) && Number.isFinite(summary.sinceChangePct)) {
+            els.metricSince.innerHTML =
+              '<span class="' + Lib.trendClass(summary.sinceChangeTotal) + '">' +
+              Lib.formatSignedMoney(summary.sinceChangeTotal) +
+              ' (' + Lib.formatSignedPct(summary.sinceChangePct) + ')</span>' +
+              (summary.note ? '<span class="metric-note">' + Lib.escapeHtml(summary.note) + '</span>' : '');
+            els.metricSince.className = 'num';
+          } else {
+            els.metricSince.textContent = '--';
+            els.metricSince.className = 'num muted';
+          }
+          if (state.inspectMode === 'live') {
+            els.heroMetrics.hidden = false;
+            els.heroInspectMetrics.hidden = true;
+            els.heroBackLive.hidden = true;
+            els.totalAsset.className = 'total-asset';
+            els.totalAsset.textContent = nextFormatted;
+            els.totalAsset.setAttribute('aria-label', '总资产 ' + nextFormatted + ' 元');
+          }
+          state.prevFormattedAsset = nextFormatted;
+          state.prevTotalAsset = summary.totalAsset;
           return;
         }
 
-        var nextFormatted = Lib.formatMoney(portfolio.totalAsset);
-        els.metricDay.textContent = Lib.formatSignedMoney(portfolio.dayChangeTotal) +
-          ' (' + Lib.formatSignedPct(portfolio.dayChangePct) + ')';
-        els.metricDay.className = 'num ' + Lib.trendClass(portfolio.dayChangeTotal);
+        els.metricDay.textContent = Lib.formatSignedMoney(summary.dayChangeTotal) +
+          ' (' + Lib.formatSignedPct(summary.dayChangePct) + ')';
+        els.metricDay.className = 'num ' + Lib.trendClass(summary.dayChangeTotal);
 
-        els.metricSince.textContent = Lib.formatSignedMoney(portfolio.sinceChangeTotal) +
-          ' (' + Lib.formatSignedPct(portfolio.sinceChangePct) + ')';
-        els.metricSince.className = 'num ' + Lib.trendClass(portfolio.sinceChangeTotal);
+        els.metricSince.textContent = Lib.formatSignedMoney(summary.sinceChangeTotal) +
+          ' (' + Lib.formatSignedPct(summary.sinceChangePct) + ')';
+        els.metricSince.className = 'num ' + Lib.trendClass(summary.sinceChangeTotal);
 
         if (state.inspectMode === 'live') {
           els.heroMetrics.hidden = false;
@@ -5116,7 +6221,7 @@
         }
 
         state.prevFormattedAsset = nextFormatted;
-        state.prevTotalAsset = portfolio.totalAsset;
+        state.prevTotalAsset = summary.totalAsset;
       }
 
       function percentMetric(label, pct, isEstimated) {
@@ -5263,7 +6368,8 @@
         els.heroBackLive.hidden = true;
 
         var portfolio = state.latestPortfolio || computeCurrentPortfolio();
-        if (!state.hasLoadedQuotes || portfolio.allFailed) {
+        var liveSummary = Lib.resolveLiveSummary(PAPER, portfolio, state.lastQuoteRefresh || new Date());
+        if (!state.hasLoadedQuotes || liveSummary.mode !== 'live') {
           renderLiveSummary(portfolio, false);
           return;
         }
@@ -6107,11 +7213,10 @@
 
       function getStockMeta(code) {
         if (!code) return null;
-        var holdings = Array.isArray(PAPER.holdings) ? PAPER.holdings : [];
-        for (var i = 0; i < holdings.length; i++) {
-          if (holdings[i].code === code) return holdings[i];
+        var active = Lib.getActiveHoldings(PAPER);
+        for (var i = 0; i < active.length; i++) {
+          if (active[i].code === code) return active[i];
         }
-        if (PAPER.etf && PAPER.etf.code === code) return PAPER.etf;
         return null;
       }
 
@@ -6120,14 +7225,24 @@
         var meta = getStockMeta(code);
         if (!meta) return null;
         var model = state.chartModel;
-        var timeGrid = (model && Array.isArray(model.points) && model.points.length > 0)
-          ? model.points.map(function (p) { return p.time; }).filter(Boolean)
-          : null;
+        if (!model || model.mode !== 'today' || !Array.isArray(model.points) || model.points.length === 0) {
+          return null;
+        }
+        var timeGrid = model.points.map(function (p) { return p.time; }).filter(Boolean);
         var q = state.quotes[code];
-        var prevClose = (q && Number.isFinite(q.prevClose) && q.prevClose > 0)
-          ? q.prevClose
-          : (Number(meta.cost) || 0);
-        var pts = Lib.buildStockIntradaySeries(state.minutes[code], prevClose, timeGrid);
+        if (!q || !Number.isFinite(q.prevClose) || q.prevClose <= 0) return null;
+        var activeDate = Lib.getActiveQuoteDate(state.quotes);
+        if (model.tradeDate && activeDate && model.tradeDate !== activeDate) return null;
+        var qDate = Lib.extractQuoteDate(q.timestamp || q.date || '');
+        if (activeDate && qDate !== activeDate) return null;
+        var rawEntry = state.minutes[code];
+        if (!rawEntry) return null;
+        if (!Array.isArray(rawEntry) && activeDate) {
+          var mDate = Lib.extractQuoteDate(rawEntry.date || '');
+          if (mDate !== activeDate) return null;
+        }
+        var minPts = Array.isArray(rawEntry) ? rawEntry : (Array.isArray(rawEntry.points) ? rawEntry.points : []);
+        var pts = Lib.buildStockIntradaySeries(minPts, q.prevClose, timeGrid);
         if (!pts || pts.length === 0) return null;
         return {
           code: code,
@@ -6395,9 +7510,40 @@
       }
 
       function renderRibbon(portfolio) {
-        var sorted = portfolio.items.slice().sort(function (a, b) {
-          return b.marketValue - a.marketValue || a.code.localeCompare(b.code);
-        });
+        var sorted = Lib.buildRibbonItems(portfolio);
+        var seen = Object.create(null);
+        for (var si = 0; si < sorted.length; si++) {
+          seen[sorted[si].code] = true;
+        }
+        var existingCodes = Object.keys(state.ribbonNodes);
+        for (var ei = 0; ei < existingCodes.length; ei++) {
+          var eCode = existingCodes[ei];
+          if (!seen[eCode]) {
+            var staleSeg = state.ribbonNodes[eCode];
+            if (staleSeg && staleSeg.parentNode) staleSeg.parentNode.removeChild(staleSeg);
+            delete state.ribbonNodes[eCode];
+          }
+        }
+
+        var emptyNode = els.ribbon.querySelector('.ribbon-empty');
+        if (sorted.length === 0) {
+          hideRibbonTooltip();
+          var emptyMsg = !state.hasLoadedQuotes
+            ? '行情加载中'
+            : ((portfolio && portfolio.items && portfolio.items.length === 0)
+              ? '暂无持仓'
+              : '报价不完整，暂无法展示今日构成');
+          if (!emptyNode) {
+            emptyNode = document.createElement('div');
+            emptyNode.className = 'ribbon-empty';
+            els.ribbon.appendChild(emptyNode);
+          }
+          emptyNode.textContent = emptyMsg;
+          return;
+        }
+        if (emptyNode && emptyNode.parentNode) {
+          emptyNode.parentNode.removeChild(emptyNode);
+        }
 
         for (var i = 0; i < sorted.length; i++) {
           var item = sorted[i];
@@ -6438,14 +7584,12 @@
             state.ribbonNodes[item.code] = seg;
           }
 
-          var changeStr = item.hasQuote
-            ? Lib.formatSignedPct(item.dayPct)
-            : (state.hasLoadedQuotes ? '暂无报价' : '加载中');
+          var changeStr = Lib.formatSignedPct(item.dayPct);
           var weightStr = (item.weight * 100).toFixed(2) + '%';
           var label = item.name + '  ' + changeStr + '  占比 ' + weightStr;
 
-          seg.style.flexGrow = String(Math.max(item.marketValue, 1));
-          seg.style.backgroundColor = item.hasQuote ? Lib.ribbonColor(item.dayPct) : '#1C1E22';
+          seg.style.flexGrow = String(item.marketValue);
+          seg.style.backgroundColor = Lib.ribbonColor(item.dayPct);
           seg.title = label;
           seg.dataset.tip = label;
           seg.setAttribute('aria-label', label);
@@ -6536,7 +7680,13 @@
 
       function renderHoldingsHeader(portfolio, now) {
         var refNow = now instanceof Date ? now : new Date();
-        var quotesReady = Boolean(state.hasLoadedQuotes && portfolio && !portfolio.allFailed);
+        var quotesReady = Boolean(
+          state.hasLoadedQuotes &&
+          portfolio &&
+          !portfolio.allFailed &&
+          !portfolio.hasMissingQuotes &&
+          !Lib.hasMixedPortfolioQuoteDates(portfolio)
+        );
         var alloc = (portfolio && portfolio.allocation) || Lib.computeAllocationSummary(portfolio);
         if (els.allocationSummary) {
           els.allocationSummary.textContent = Lib.formatAllocationSummary(alloc, quotesReady);
@@ -6572,7 +7722,7 @@
         for (var p = 0; p < pendingList.length; p++) {
           pendingByCode[pendingList[p].code] = pendingList[p];
         }
-        var ordered = Lib.sortHoldingsItems(portfolio.items, state.sortKey, state.sortDir);
+        var ordered = Lib.buildHoldingsRows(portfolio, state.sortKey, state.sortDir);
 
         var linkedCode = getLinkedStockCode();
         var html = [];
@@ -6596,20 +7746,24 @@
           var sinceCell = item.hasQuote && Number.isFinite(item.sincePct)
             ? '<span class="' + Lib.trendClass(item.sincePct) + '">' + Lib.formatSignedPct(item.sincePct) + '</span>'
             : '<span class="muted">--</span>';
-          var mvText = item.hasQuote ? Lib.formatMoney(item.marketValue) : '--';
-          var mvCell = item.hasQuote ? mvText : '<span class="muted">--</span>';
-          var weightText = item.hasQuote ? ((item.weight * 100).toFixed(2) + '%') : '--';
-          var weightCell = item.hasQuote
+          var mvReady = item.hasQuote && Number.isFinite(item.marketValue);
+          var weightReady = item.hasQuote && Number.isFinite(item.weight);
+          var mvText = mvReady ? Lib.formatMoney(item.marketValue) : '--';
+          var mvCell = mvReady ? mvText : '<span class="muted">--</span>';
+          var weightText = weightReady ? ((item.weight * 100).toFixed(2) + '%') : '--';
+          var weightCell = weightReady
             ? weightText + (item.needsCapReview ? '<span class="stock-sub">下次评价时复核</span>' : '')
             : '<span class="muted">--</span>';
-          var subMvText = item.hasQuote
-            ? (' 市值 ' + mvText + '（' + weightText + '）' + (item.needsCapReview ? ' 下次评价时复核' : ''))
+          var subMvText = mvReady
+            ? (' 市值 ' + mvText + (weightReady ? ('（' + weightText + '）' + (item.needsCapReview ? ' 下次评价时复核' : '')) : '（--）'))
             : '';
           var pendingSubHtml = pendingByCode[item.code]
             ? '<span class="stock-sub">今日除息待入账</span>'
             : '';
+          var minEntry = state.minutes[item.code];
+          var minPts = Array.isArray(minEntry) ? minEntry : (minEntry && Array.isArray(minEntry.points) ? minEntry.points : []);
           var sparkCell = item.hasQuote
-            ? buildSparklineSvg(state.minutes[item.code], item.prevClose, item.dayPct)
+            ? buildSparklineSvg(minPts, item.prevClose, item.dayPct)
             : '<span class="spark-wrap" aria-hidden="true"></span>';
 
           var trClasses = [];
@@ -6674,7 +7828,7 @@
         var portfolio = computeCurrentPortfolio();
         state.latestPortfolio = portfolio;
         var activePending = Lib.resolvePendingEvents(PAPER, refNow);
-        var count = Array.isArray(PAPER.holdings) ? PAPER.holdings.length : 0;
+        var count = portfolio.items.filter(function (it) { return !it.isEtf; }).length;
         els.scrollHoldingsLabel.textContent = '持仓 ' + count + ' 只';
         renderStatus(portfolio);
         renderLiveSummary(portfolio, Boolean(allowOdometer));
@@ -6967,7 +8121,16 @@
         var refNow = now instanceof Date ? now : new Date();
         var dateRolled = Boolean(actions.dateChanged || Lib.formatShanghaiDate(refNow) !== state.lastCalendarDate);
         if (actions.fetchQuotes) {
-          fetchQuotes(refNow).then(function (report) {
+          fetchQuotes(refNow).then(function (result) {
+            var portfolio = result && result.portfolio
+              ? result.portfolio
+              : (state.latestPortfolio || computeCurrentPortfolio());
+            var report = result ? result.report : null;
+            if (actions.isPostClosePull) {
+              var confirmNow = new Date();
+              var ok = Lib.isPostCloseQuoteConfirmed(portfolio, state.quoteState, confirmNow);
+              scheduler.completePostClosePull(ok, confirmNow);
+            }
             var isCatchup = !!(report && report.needsMinuteCatchup);
             if (actions.fetchMinutes || isCatchup) {
               var minuteNow = new Date();
@@ -7032,13 +8195,26 @@
         bindEvents();
         setupHeroObserver();
         render(false);
-        fetchQuotes().then(function (report) {
+        var initNow = new Date();
+        startScheduler();
+        var initParts = Lib.getShanghaiParts(initNow);
+        var isWeekdayClosedInit = initParts.weekday !== 'Sat' && initParts.weekday !== 'Sun' &&
+          Lib.getMarketPhase(initNow) === 'closed';
+        fetchQuotes(initNow).then(function (result) {
+          var portfolio = result && result.portfolio
+            ? result.portfolio
+            : (state.latestPortfolio || computeCurrentPortfolio());
+          var report = result ? result.report : null;
+          if (isWeekdayClosedInit) {
+            var confirmNow = new Date();
+            var ok = Lib.isPostCloseQuoteConfirmed(portfolio, state.quoteState, confirmNow);
+            scheduler.completePostClosePull(ok, confirmNow);
+          }
           if (report && report.needsMinuteCatchup) {
             scheduler.consumeMinuteCatchup(new Date());
           }
           return fetchAllMinutes();
         });
-        startScheduler();
       }
 
       init();
