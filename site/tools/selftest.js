@@ -562,7 +562,7 @@ async function run() {
   approxEqual(intraday.points[0].benchPct, 0.0, 1e-9, 'intraday 0930 bench');
   approxEqual(intraday.points[1].paperPct, 0.014, 1e-9, 'intraday 0931 paper (carry-forward)');
   approxEqual(intraday.points[1].benchPct, 0.005, 1e-9, 'intraday 0931 bench');
-  approxEqual(intraday.points[1].diffPct, 0.009, 1e-9, 'intraday 0931 diff');
+  approxEqual(intraday.points[1].diffPct, 1.014 / 1.005 - 1, 1e-9, 'intraday 0931 geometric diff');
   approxEqual(intraday.points[2].paperPct, 0.022, 1e-9, 'intraday 0932 paper');
   approxEqual(intraday.points[2].benchPct, 0.01, 1e-9, 'intraday 0932 bench');
 
@@ -1110,8 +1110,12 @@ async function run() {
   // Page copy, title, and SVG drawdown highlight markup checks
   assert(html.includes('id="hero-drawdown"'), 'page must include #hero-drawdown row');
   assert(
-    html.includes('title="从此前最高点下跌的最大幅度，按每日收盘净值计算"'),
-    'drawdown row must include exact title attribute'
+    !html.includes('按每日收盘净值计算'),
+    'drawdown row must no longer use misleading static copy 按每日收盘净值计算'
+  );
+  assert(
+    html.includes('按当前区间每日收盘点位计算'),
+    'drawdown row must explain range-based close and intraday estimate semantics'
   );
   assert(
     html.includes('最大回撤') && html.includes('id="mdd-paper"') && html.includes('id="mdd-bench"'),
@@ -1419,7 +1423,7 @@ async function run() {
   assert(Lib.formatPinnedAriaLabel('1w', s300.points[1], pin300).includes('同样的钱买沪深300'));
   const range300 = Lib.computeRangeMetrics(s300.points, 1, 0);
   approxEqual(range300.bench300Return, -0.10, 1e-9, '1w CSI 300 range return');
-  approxEqual(range300.diff300Return, 0.06, 1e-9, '1w CSI 300 range difference');
+  approxEqual(range300.diff300Return, (1 + range300.paperReturn) / (1 + range300.bench300Return) - 1, 1e-9, '1w CSI 300 geometric range excess');
   assert.strictEqual(Lib.hasPaperNavChanged(multiYearPaper, paper300), true);
   const tradingRef300 = new Date('2026-12-22T10:30:00+08:00');
   const tradingPort300 = Lib.computePortfolio(
@@ -1429,7 +1433,16 @@ async function run() {
   const summary300 = Lib.computeBenchmarkSummary(paper300, tradingPort300, tradingRef300, true);
   assert.strictEqual(summary300.isEstimated, true);
   approxEqual(summary300.pct, 1.26 * 0.97 - 1, 1e-9, 'CSI 300 estimate uses 510300');
-  assert.strictEqual(Lib.computeDrawdownSummary(paper300, tradingPort300, tradingRef300, 'since').bench300Estimated, true);
+  const dd300TradingNotDeeper = Lib.computeDrawdownSummary(paper300, tradingPort300, tradingRef300, 'since');
+  assert.strictEqual(dd300TradingNotDeeper.includesEstimate, true);
+  assert.strictEqual(dd300TradingNotDeeper.bench300Estimated, false, 'intraday -3% does not breach closed -18.18% MDD');
+  const tradingPort300Crash = Lib.computePortfolio(
+    PAPER,
+    buildCompleteQuotes(PAPER, '20261222103000', { etfPct: 0.01, etf300Pct: -0.25 })
+  );
+  const dd300TradingDeeper = Lib.computeDrawdownSummary(paper300, tradingPort300Crash, tradingRef300, 'since');
+  assert.strictEqual(dd300TradingDeeper.bench300Estimated, true, 'intraday -25% breaches closed MDD');
+  approxEqual(dd300TradingDeeper.closed.bench300.mdd, 0.90 / 1.10 - 1, 1e-9, 'closed bench300 MDD preserved');
 
   const oldModel300 = Lib.renderChartModel('1w', multiYearPaper, portFull, {}, closedRef);
   assert.strictEqual(oldModel300.hasBench300, false);
@@ -2531,6 +2544,286 @@ async function run() {
     'index.html must rename section to 分红入账 and include #dividends-summary');
   assert(html.includes('id="metric-since-pending"') && html.includes('id="hero-pending-notice"'),
     'index.html must include hero pending ex-dividend notice elements');
+  assert(html.includes('id="hero-capital-pnl"') && html.includes('id="summary-excess"') && html.includes('id="metric-range-label"'),
+    'index.html must include hero capital PnL, range label, and excess metric elements');
+
+  // 31. Regression suite: 2026-12-23 benchmark, raw-ratio precision, 4-way consistency, geometric excess, 6-col table, benchmark fallback, prev-day total, drawdown dual口径
+  // 31a. 2026-12-23 real PAPER.nav regression
+  const navUpToDec23 = PAPER.nav.filter((r) => r.date <= '2026-12-23');
+  assert(navUpToDec23.length >= 2 && navUpToDec23[navUpToDec23.length - 1].date === '2026-12-23',
+    'Expected PAPER.nav to include 2026-12-23');
+  const paperDec23 = { ...PAPER, nav: navUpToDec23, latest_nav: navUpToDec23[navUpToDec23.length - 1] };
+  const closedDec23 = new Date('2026-12-23T18:00:00+08:00');
+  const dec23Port = { ...portFull, allFailed: false, totalAsset: 1027828.53 };
+  const heroSinceDec23 = Lib.computeHeroRangeSummary(paperDec23, dec23Port, closedDec23, 'since');
+
+  approxEqual(heroSinceDec23.paperPct, 1027828.53 / 999257.53 - 1, 1e-12, '2026-12-23 raw paperPct');
+  approxEqual(heroSinceDec23.benchPct, 12221.27 / 12070.82 - 1, 1e-12, '2026-12-23 raw benchPct');
+  approxEqual(heroSinceDec23.bench300Pct, 5928.25 / 6047.49 - 1, 1e-12, '2026-12-23 raw bench300Pct');
+  approxEqual(heroSinceDec23.excessPct, (1 + heroSinceDec23.paperPct) / (1 + heroSinceDec23.benchPct) - 1, 1e-12, '2026-12-23 geometric excess');
+  approxEqual(heroSinceDec23.excess300Pct, (1 + heroSinceDec23.paperPct) / (1 + heroSinceDec23.bench300Pct) - 1, 1e-12, '2026-12-23 geometric excess300');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.paperPct), '+2.86%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.benchPct), '+1.25%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.excessPct), '+1.59%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.bench300Pct), '-1.97%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.excess300Pct), '+4.93%');
+  approxEqual(heroSinceDec23.netCapitalPnl, 27828.53, 1e-6, '2026-12-23 net capital PnL');
+  assert.strictEqual(Lib.formatSignedMoney(heroSinceDec23.netCapitalPnl), '+27,828.53');
+  approxEqual(heroSinceDec23.inceptionFee, 742.47, 1e-6, '2026-12-23 inception fee');
+
+  const chartSinceDec23 = Lib.renderChartModel('since', paperDec23, dec23Port, {}, closedDec23);
+  const dec23EndPt = chartSinceDec23.points[chartSinceDec23.points.length - 1];
+  const dec23Pin = Lib.pinnedValues('since', dec23EndPt, chartSinceDec23.pinCtx);
+  assert.strictEqual(Lib.formatMoney(dec23Pin.paperValue), '1,027,828.53');
+  assert.strictEqual(Lib.formatMoney(dec23Pin.benchValue), '1,011,712.22', 'must eliminate 36.03 rounding drift');
+  assert.strictEqual(Lib.formatMoney(dec23Pin.bench300Value), '979,554.90');
+
+  // 31b. 4-way exact algebraic consistency across 1w / 1m / 1y / since
+  for (const mode of ['1w', '1m', '1y', 'since']) {
+    const hero = Lib.computeHeroRangeSummary(paperDec23, dec23Port, closedDec23, mode);
+    const chart = Lib.renderChartModel(mode, paperDec23, dec23Port, {}, closedDec23);
+    const startPt = chart.points[0];
+    const endPt = chart.points[chart.points.length - 1];
+    const startPin = Lib.pinnedValues(mode, startPt, chart.pinCtx);
+    const endPin = Lib.pinnedValues(mode, endPt, chart.pinCtx);
+    const baseTotal = chart.pinCtx.baseTotal;
+
+    approxEqual(hero.paperPct, endPt.paperPct, 1e-12, `${mode} hero vs chart paperPct`);
+    approxEqual(hero.benchPct, endPt.benchPct, 1e-12, `${mode} hero vs chart benchPct`);
+    approxEqual(hero.bench300Pct, endPt.bench300Pct, 1e-12, `${mode} hero vs chart bench300Pct`);
+    approxEqual(hero.excessPct, endPt.diffPct, 1e-12, `${mode} hero vs chart excessPct`);
+    approxEqual(hero.excess300Pct, endPt.diff300Pct, 1e-12, `${mode} hero vs chart excess300Pct`);
+
+    approxEqual(endPin.paperValue / baseTotal - 1, hero.paperPct, 1e-12, `${mode} pin paperValue ratio`);
+    approxEqual(endPin.benchValue / baseTotal - 1, hero.benchPct, 1e-12, `${mode} pin benchValue ratio`);
+    approxEqual(endPin.paperValue / endPin.benchValue - 1, hero.excessPct, 1e-12, `${mode} pin excess ratio`);
+    approxEqual(endPin.bench300Value / baseTotal - 1, hero.bench300Pct, 1e-12, `${mode} pin bench300Value ratio`);
+    approxEqual(endPin.paperValue / endPin.bench300Value - 1, hero.excess300Pct, 1e-12, `${mode} pin excess300 ratio`);
+
+    assert.strictEqual(startPin.diff, 0, `${mode} range start pin diff must be strictly 0`);
+    assert.strictEqual(startPin.diff300, 0, `${mode} range start pin diff300 must be strictly 0`);
+
+    // Verify last row of chart data table matches hero summary formatted values
+    const rowMatches = [...chart.tableHtml.matchAll(/<tr>([\s\S]*?)<\/tr>/g)];
+    const lastRowCells = [...rowMatches[rowMatches.length - 1][1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+    assert.strictEqual(lastRowCells.length, 6, `${mode} data table must have 6 columns`);
+    assert.strictEqual(lastRowCells[1], Lib.formatSignedPct(hero.paperPct), `${mode} table paperPct`);
+    assert.strictEqual(lastRowCells[2], Lib.formatSignedPct(hero.benchPct), `${mode} table benchPct`);
+    assert.strictEqual(lastRowCells[3], Lib.formatSignedPct(hero.excessPct), `${mode} table excessPct`);
+    assert.strictEqual(lastRowCells[4], Lib.formatSignedPct(hero.bench300Pct), `${mode} table bench300Pct`);
+    assert.strictEqual(lastRowCells[5], Lib.formatSignedPct(hero.excess300Pct), `${mode} table excess300Pct`);
+  }
+
+  // 31c. Fallback when legacy nav rows omit raw columns (total / h00922 / h00300)
+  const legacyNoRawPaper = {
+    ...PAPER,
+    nav: [
+      { date: '2026-12-08', nav: 1.0, bench_nav: 1.0, bench300_nav: null },
+      { date: '2026-12-09', nav: 1.02, bench_nav: 1.01, bench300_nav: 0.99 },
+    ],
+  };
+  const legacyHero = Lib.computeHeroRangeSummary(legacyNoRawPaper, { allFailed: true }, new Date('2026-12-09T18:00:00+08:00'), 'since');
+  approxEqual(legacyHero.paperPct, 0.02, 1e-12, 'legacy fallback paperPct');
+  approxEqual(legacyHero.benchPct, 0.01, 1e-12, 'legacy fallback benchPct');
+  approxEqual(legacyHero.bench300Pct, -0.01, 1e-12, 'legacy fallback bench300Pct when row0 is null');
+  approxEqual(legacyHero.excessPct, 1.02 / 1.01 - 1, 1e-12, 'legacy fallback geometric excess');
+
+  // 31d. Data table column order (6 columns with 300, 4 columns without 300)
+  const extractHeaders = (tableHtml) => [...tableHtml.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1]);
+  assert.deepStrictEqual(
+    extractHeaders(chartSinceDec23.tableHtml),
+    ['日期', '模拟盘', '中证红利', '对红利超额', '沪深300', '对300超额'],
+    'daily data table header order with CSI 300'
+  );
+  assert.deepStrictEqual(
+    extractHeaders(todayModel300.tableHtml),
+    ['时间', '模拟盘', '中证红利 ETF', '对红利超额', '沪深300 ETF', '对300超额'],
+    'intraday data table header order with CSI 300 ETF'
+  );
+  const no300TableHtml = Lib.buildChartDataTableHtml('since', [
+    { label: '2026-12-08', paperPct: 0, benchPct: 0, diffPct: 0, bench300Pct: null, diff300Pct: null },
+  ]);
+  assert.deepStrictEqual(
+    extractHeaders(no300TableHtml),
+    ['日期', '模拟盘', '中证红利', '对红利超额'],
+    'data table hides last 2 columns when CSI 300 is absent'
+  );
+
+  // 31e. Benchmark fallback when 510300 or 515080 estimate is missing/stale on an estimated day
+  for (const pCase of [port300MissingTs, port300StaleDate]) {
+    const tRef = new Date('2027-01-04T10:30:00+08:00');
+    const b300Fallback = Lib.computeBenchmarkSummary(holidayPaper, pCase, tRef, true);
+    assert.strictEqual(b300Fallback.isEstimated, false, '510300 fallback must not be marked estimated');
+    approxEqual(b300Fallback.pct, 0.025, 1e-12, '510300 must fall back to last closed return instead of null');
+    const heroFallback300 = Lib.computeHeroRangeSummary(holidayPaper, pCase, tRef, 'since');
+    assert.strictEqual(heroFallback300.paperEstimated, true, 'paper remains estimated');
+    assert.strictEqual(heroFallback300.benchEstimated, true, '515080 remains estimated');
+    assert(Number.isFinite(heroFallback300.excessPct), 'excessPct computed when paper and 515080 share estimated point');
+    assert.strictEqual(heroFallback300.excessEstimated, true);
+    approxEqual(heroFallback300.bench300Pct, 0.025, 1e-12, 'hero bench300Pct falls back to last closed point');
+    assert.strictEqual(heroFallback300.bench300Estimated, false, 'hero bench300Estimated is false on fallback');
+    assert.strictEqual(heroFallback300.excess300Pct, null, 'excess300Pct must be null to avoid mixing estimated paper with closed 300');
+  }
+  const zeroEtfFallbackPaper = {
+    ...holidayPaper,
+    etf: { ...holidayPaper.etf, shares: 0 },
+  };
+  const port515080Stale = {
+    ...Lib.computePortfolio(
+      zeroEtfFallbackPaper,
+      buildCompleteQuotes(zeroEtfFallbackPaper, '20270104103000', { etfPct: 0.012, etf300Pct: 0.008 })
+    ),
+    etfItem: { code: zeroEtfFallbackPaper.etf.code, shares: 0, isEtf: true, hasQuote: true, dayPct: 0.012, quoteDate: '2026-12-31' },
+  };
+  const tRefFallback = new Date('2027-01-04T10:30:00+08:00');
+  const heroFallbackMain = Lib.computeHeroRangeSummary(zeroEtfFallbackPaper, port515080Stale, tRefFallback, 'since');
+  approxEqual(heroFallbackMain.benchPct, 0.02, 1e-12, 'hero benchPct falls back to last closed point when 515080 is stale');
+  assert.strictEqual(heroFallbackMain.benchEstimated, false);
+  assert.strictEqual(heroFallbackMain.excessPct, null, 'excessPct must be null when 515080 falls back to closed point');
+  assert.strictEqual(heroFallbackMain.excessEstimated, false);
+
+  // 31f. Previous trading day total denominator resolution (adjacent day, Fri->Mon, post-close same-day nav,
+  //      non-holding 510300 future date isolation, mixed/future holding dates, official holidays vs missed trading days, 2028+ ex-div, pending ex-div)
+  const buildAllQuotesForDate = (yyyymmdd, etfPrevCloseOverride) => {
+    const qMap = {};
+    for (const h of PAPER.holdings) {
+      qMap[h.code] = {
+        code: h.code, name: h.name, price: h.cost * 1.01, prevClose: h.cost,
+        change: h.cost * 0.01, changePct: 0.01, timestamp: `${yyyymmdd}103000`,
+      };
+    }
+    const etfPrev = etfPrevCloseOverride != null ? etfPrevCloseOverride : PAPER.etf.cost;
+    qMap[PAPER.etf.code] = {
+      code: PAPER.etf.code, name: PAPER.etf.name, price: etfPrev * 1.01, prevClose: etfPrev,
+      change: etfPrev * 0.01, changePct: 0.01, timestamp: `${yyyymmdd}103000`,
+    };
+    return qMap;
+  };
+
+  // Adjacent weekday (2026-12-23 quotes against nav ending 2026-12-22 -> uses 2026-12-22 official total)
+  const paperUpToDec22 = { ...PAPER, nav: PAPER.nav.filter((r) => r.date <= '2026-12-22') };
+  const dec22Total = paperUpToDec22.nav[paperUpToDec22.nav.length - 1].total;
+  const quotesDec23 = buildAllQuotesForDate('20261223');
+  const nowDec23 = new Date('2026-12-23T10:30:00+08:00');
+  const portDec23Official = Lib.computePortfolio(paperUpToDec22, quotesDec23, nowDec23);
+  approxEqual(portDec23Official.prevTotalAsset, dec22Total, 1e-6, 'adjacent weekday uses prev nav total');
+  const minsDec23 = {};
+  for (const h of PAPER.holdings) minsDec23[h.code] = [{ time: '0930', price: h.cost * 1.01 }];
+  minsDec23[PAPER.etf.code] = [{ time: '0930', price: PAPER.etf.cost * 1.01 }];
+  const intradayDec23 = Lib.buildIntradaySeries(paperUpToDec22, quotesDec23, minsDec23, nowDec23);
+  approxEqual(intradayDec23.prevTotal, dec22Total, 1e-6, 'buildIntradaySeries uses prev nav total');
+  const todayModelDec23 = Lib.renderChartModel('today', paperUpToDec22, portDec23Official, minsDec23, nowDec23);
+  approxEqual(todayModelDec23.pinCtx.prevTotal, dec22Total, 1e-6, 'renderChartModel(today) uses prev nav total');
+
+  // Post-close same-day nav already written (2026-12-23 quotes against nav ending 2026-12-23 -> still takes 2026-12-22 total)
+  const portDec23PostClose = Lib.computePortfolio(paperDec23, quotesDec23, new Date('2026-12-23T17:30:00+08:00'));
+  approxEqual(portDec23PostClose.prevTotalAsset, dec22Total, 1e-6, 'post-close same-day nav must take second-to-last row total');
+
+  // Non-holding 510300 reporting future date 2026-12-28 on 2026-12-23 must NOT pollute prevTotalAsset
+  const quotesDec23WithFuture300 = {
+    ...quotesDec23,
+    '510300': {
+      code: '510300', name: '沪深300ETF', price: 4.1, prevClose: 4.0,
+      change: 0.1, changePct: 0.025, timestamp: '20261228103000',
+    },
+  };
+  const portDec23Future300 = Lib.computePortfolio(paperDec23, quotesDec23WithFuture300, new Date('2026-12-23T17:30:00+08:00'));
+  approxEqual(portDec23Future300.prevTotalAsset, dec22Total, 1e-6, 'future 510300 timestamp must not pollute prevTotalAsset');
+
+  // Mixed holding quote dates -> must fallback to null
+  const quotesMixedDate = {
+    ...quotesDec23,
+    [PAPER.holdings[0].code]: { ...quotesDec23[PAPER.holdings[0].code], timestamp: '20261222150000' },
+  };
+  assert.strictEqual(Lib.resolvePrevTradingDayTotal(paperUpToDec22, quotesMixedDate, { now: nowDec23 }), null, 'mixed holding dates must fallback to null');
+
+  // Future quote date on all holdings relative to now -> must fallback to null
+  assert.strictEqual(
+    Lib.resolvePrevTradingDayTotal(paperUpToDec22, buildAllQuotesForDate('20261224'), { now: nowDec23 }),
+    null,
+    'future holding quoteDate > now must fallback to null'
+  );
+
+  // Friday -> Monday (2026-12-21 quotes against nav ending 2026-12-18 -> uses 2026-12-18 total)
+  const paperUpToDec18 = { ...PAPER, nav: PAPER.nav.filter((r) => r.date <= '2026-12-18') };
+  const dec18Total = paperUpToDec18.nav[paperUpToDec18.nav.length - 1].total;
+  const quotesDec21 = buildAllQuotesForDate('20261221');
+  approxEqual(Lib.resolvePrevTradingDayTotal(paperUpToDec18, quotesDec21), dec18Total, 1e-6, 'Fri->Mon uses Friday nav total');
+
+  // Official CN holiday (2026-12-31 -> 2027-01-04, with 2027-01-01 in CN_MARKET_HOLIDAYS) -> accepted
+  const quotesJan04 = buildAllQuotesForDate('20270104');
+  approxEqual(
+    Lib.resolvePrevTradingDayTotal(holidayPaper, quotesJan04, { now: new Date('2027-01-04T10:30:00+08:00') }),
+    1030000,
+    1e-6,
+    'official holiday gap (2026-12-31 -> 2027-01-04) accepted via CN_MARKET_HOLIDAYS'
+  );
+
+  // Custom paper.holidays -> accepted; non-holiday missed trading day (2026-12-23 -> 2026-12-29) -> rejected even if ETF prevClose matches
+  const dec23EtfPrice = 105391.8 / PAPER.etf.shares;
+  const quotesDec29MatchEtf = buildAllQuotesForDate('20261229', dec23EtfPrice);
+  assert.strictEqual(
+    Lib.resolvePrevTradingDayTotal(paperDec23, quotesDec29MatchEtf, { now: new Date('2026-12-29T10:30:00+08:00') }),
+    null,
+    'non-holiday missed trading days (2026-12-23 -> 2026-12-29) must be rejected even when ETF prevClose matches'
+  );
+  const paperCustomHoliday = {
+    ...paperDec23,
+    holidays: ['2026-12-24', '2026-12-25', '2026-12-28'],
+  };
+  approxEqual(
+    Lib.resolvePrevTradingDayTotal(paperCustomHoliday, quotesDec29MatchEtf, { now: new Date('2026-12-29T10:30:00+08:00') }),
+    1027828.53,
+    1e-6,
+    'custom paper.holidays gap accepted'
+  );
+
+  // 2028+ fallback verifyPrevCloseContinuity with same-day booked ex-dividend event
+  const paper2028 = {
+    ...PAPER,
+    holdings: [{ code: '601919', name: '中远海控', shares: 1000, cost: 10 }],
+    etf: { code: '515080', name: '红利ETF', shares: 10000, cost: 1.5 },
+    events: [{ code: '515080', ex_date: '2028-01-04', cash_per_share: 0.05, extra_shares: 0, net_cash: 500 }],
+    nav: [
+      { date: '2027-12-31', total: 26000, stock_value: 10000, etf_value: 15000, nav: 1.0, bench_nav: 1.0, bench300_nav: 1.0 },
+    ],
+  };
+  const quotes2028ExDiv = {
+    '601919': { code: '601919', price: 10.1, prevClose: 10.0, change: 0.1, changePct: 0.01, timestamp: '20280104103000' },
+    '515080': { code: '515080', price: 1.46, prevClose: 1.45, change: 0.01, changePct: 0.01 / 1.45, timestamp: '20280104103000' },
+  };
+  approxEqual(
+    Lib.resolvePrevTradingDayTotal(paper2028, quotes2028ExDiv, { now: new Date('2028-01-04T10:30:00+08:00') }),
+    26000,
+    1e-6,
+    '2028+ continuity check accounts for same-day booked ex-dividend offset'
+  );
+
+  // Historical quote date older than lastNav.date -> fallback null
+  const quotesStaleOld = buildAllQuotesForDate('20261210');
+  assert.strictEqual(Lib.resolvePrevTradingDayTotal(paperDec23, quotesStaleOld), null, 'quoteDate < lastNav.date must fallback to null');
+
+  // Unbooked pending ex-dividend event on quoteDate -> fallback null
+  const paperPendingDec23 = {
+    ...paperUpToDec22,
+    pending_events: [{ code: '601919', name: '中远海控', ex_date: '2026-12-23', cash_per_share: 0.5, tax_rate: 0.1, net_cash: 1215, extra_shares: 0 }],
+  };
+  assert.strictEqual(Lib.resolvePrevTradingDayTotal(paperPendingDec23, quotesDec23), null, 'unbooked ex-dividend on quoteDate must fallback to null');
+
+  // 31g. Drawdown dual-metric behavior (intraday estimate not breaching vs breaching closed MDD)
+  const portFlat = {
+    allFailed: false,
+    isValuationComplete: true,
+    portfolioQuoteDate: '2026-12-11',
+    totalAsset: 1100000, // est nav = 1.10 -> dd from 1.2 = -8.33%, shallower than closed -15%
+    etfItem: { hasQuote: true, dayPct: 0.02, quoteDate: '2026-12-11' }, // est bench = 1.0098 -> dd from 1.1 = -8.2%, shallower than closed -10%
+  };
+  const ddNotBreached = Lib.computeDrawdownSummary(mddPaper, portFlat, new Date('2026-12-11T10:30:00+08:00'));
+  assert.strictEqual(ddNotBreached.includesEstimate, true);
+  assert.strictEqual(ddNotBreached.paperEstimated, false, 'shallow intraday dip must not flag paperEstimated');
+  assert.strictEqual(ddNotBreached.benchEstimated, false, 'shallow intraday dip must not flag benchEstimated');
+  approxEqual(ddNotBreached.paper.mdd, ddNotBreached.closed.paper.mdd, 1e-12);
+  approxEqual(ddNotBreached.bench.mdd, ddNotBreached.closed.bench.mdd, 1e-12);
 
   // 31. CSS .metrics[hidden] & non-blocking Google Fonts loading
   const styleContent = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n');
