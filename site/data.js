@@ -4,7 +4,7 @@ window.PAPER = {
   "as_of": "2026-12-08",
   "inception_date": "2026-12-08",
   "initial_capital": 1000000.0,
-  "cash": 10649.73,
+  "cash": 11825.73,
   "etf": {
     "code": "515080",
     "name": "中证红利ETF",
@@ -174,7 +174,7 @@ window.PAPER = {
       "cost": 7.0953,
       "buy_date": "2026-12-08",
       "initial_shares": 7000,
-      "dividends_cash": 0.0
+      "dividends_cash": 1176.0
     }
   ],
   "nav": [
@@ -359,6 +359,20 @@ window.PAPER = {
       "h00300": 5928.32,
       "bench300_nav": 0.9803,
       "excess300": 0.044155
+    },
+    {
+      "date": "2026-12-25",
+      "stock_value": 914036.0,
+      "etf_value": 105324.5,
+      "cash": 11825.73,
+      "total": 1031186.23,
+      "nav": 1.032,
+      "h00922": 12203.8,
+      "bench_nav": 1.011,
+      "excess": 0.020708,
+      "h00300": 5888.24,
+      "bench300_nav": 0.9737,
+      "excess300": 0.059862
     }
   ],
   "events": [
@@ -371,22 +385,32 @@ window.PAPER = {
       "tax_rate": 0.0,
       "net_cash": 1346.0,
       "extra_shares": 0
+    },
+    {
+      "code": "600256",
+      "name": "广汇能源",
+      "ex_date": "2026-12-25",
+      "booked_on": "2026-12-25",
+      "cash_per_share": 0.21000000000000002,
+      "tax_rate": 0.2,
+      "net_cash": 1176.0,
+      "extra_shares": 0
     }
   ],
   "pending_events": [],
   "latest_nav": {
-    "date": "2026-12-24",
-    "stock_value": 907249.0,
-    "etf_value": 104920.7,
-    "cash": 10649.73,
-    "total": 1022819.43,
-    "nav": 1.0236,
-    "h00922": 12152.73,
-    "bench_nav": 1.0068,
-    "excess": 0.01668,
-    "h00300": 5928.32,
-    "bench300_nav": 0.9803,
-    "excess300": 0.044155
+    "date": "2026-12-25",
+    "stock_value": 914036.0,
+    "etf_value": 105324.5,
+    "cash": 11825.73,
+    "total": 1031186.23,
+    "nav": 1.032,
+    "h00922": 12203.8,
+    "bench_nav": 1.011,
+    "excess": 0.020708,
+    "h00300": 5888.24,
+    "bench300_nav": 0.9737,
+    "excess300": 0.059862
   },
-  "content_hash": "f9d1ce11d12f597761c313ef2b08ef38c00847ba0fa03ce84435aba1d7c9618a"
+  "content_hash": "3b6521b9bc083231c8db7f9aba4684914c606bf1ea87e44c2cbe8a91a37855b6"
 };
