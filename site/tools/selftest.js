@@ -463,9 +463,28 @@ async function run() {
 
   // 10. nav with 0 rows and 1 row (no errors, sparse notice, >= 8px dots, trading estimate, 3 gridlines)
   const zeroNavPaper = { ...PAPER, nav: [], latest_nav: null };
-  const portFull = Lib.computePortfolio(PAPER, {
-    '515080': { code: '515080', price: 1.58166, prevClose: 1.566, changePct: 0.01, timestamp: '20261209103000' },
-  });
+  const fullTestQuotes = {};
+  for (const h of PAPER.holdings) {
+    fullTestQuotes[h.code] = {
+      name: h.name,
+      code: h.code,
+      price: h.cost * 1.01,
+      prevClose: h.cost,
+      change: h.cost * 0.01,
+      changePct: 0.01,
+      timestamp: '20261209103000',
+    };
+  }
+  fullTestQuotes['515080'] = {
+    name: PAPER.etf.name,
+    code: '515080',
+    price: 1.58166,
+    prevClose: 1.566,
+    change: 0.01566,
+    changePct: 0.01,
+    timestamp: '20261209103000',
+  };
+  const portFull = Lib.computePortfolio(PAPER, fullTestQuotes);
   const since0 = Lib.buildSinceSeries(zeroNavPaper, portFull, new Date('2026-12-09T18:00:00+08:00'));
   assert.strictEqual(since0.points.length, 0);
   const bench0 = Lib.computeBenchmarkSummary(zeroNavPaper, portFull, new Date('2026-12-09T10:30:00+08:00'));
@@ -1250,6 +1269,282 @@ async function run() {
   const detailsIdx = html.indexOf('id="chart-data-details"');
   const holdingsTableIdx = html.indexOf('class="holdings-table"');
   assert(detailsIdx > 0 && holdingsTableIdx > detailsIdx, '查看数据表 must appear above 持仓清单');
+
+  // 24. Quote cache merging & missing-quote safe degradation
+  const tQ1 = new Date('2026-12-09T10:00:00+08:00');
+  const tQ2 = new Date('2026-12-09T10:01:00+08:00');
+  const tQ3 = new Date('2026-12-09T10:02:00+08:00');
+  const allowedTestCodes = ['600001', '000002', '515080'];
+  const qState1 = Lib.applyQuotePollResult(
+    { quotes: {}, refreshFailed: false, partialRefreshFailed: false, lastSuccessAt: null },
+    {
+      '600001': { code: '600001', price: 10.5, prevClose: 10.0, changePct: 0.05, timestamp: '20261209100000' },
+      '000002': { code: '000002', price: 20.4, prevClose: 20.0, changePct: 0.02, timestamp: '20261209100000' },
+      '515080': { code: '515080', price: 2.02, prevClose: 2.0, changePct: 0.01, timestamp: '20261209100000' },
+    },
+    allowedTestCodes,
+    tQ1,
+    true
+  );
+  assert.strictEqual(qState1.refreshFailed, false);
+  assert.strictEqual(qState1.partialRefreshFailed, false);
+  assert.strictEqual(qState1.lastSuccessAt.getTime(), tQ1.getTime());
+  assert.strictEqual(Object.keys(qState1.quotes).length, 3);
+
+  // Full poll failure retains cached quotes & lastSuccessAt
+  const qStateFail = Lib.applyQuotePollResult(qState1, null, allowedTestCodes, tQ2, false);
+  assert.strictEqual(qStateFail.refreshFailed, true);
+  assert.strictEqual(qStateFail.lastSuccessAt.getTime(), tQ1.getTime());
+  approxEqual(qStateFail.quotes['600001'].price, 10.5, 1e-9, 'cached 600001 retained on poll failure');
+  approxEqual(qStateFail.quotes['000002'].price, 20.4, 1e-9, 'cached 000002 retained on poll failure');
+  const failStatusText = Lib.formatStatusText({
+    hasLoadedQuotes: true,
+    portfolio: { allFailed: false, quotedCount: 3, totalCount: 3, missingCount: 0, latestTimestamp: '20261209100000' },
+    phase: 'trading',
+    lastDataUpdatedAt: tQ1,
+    lastSuccessAt: qStateFail.lastSuccessAt,
+    refreshFailed: qStateFail.refreshFailed,
+    partialRefreshFailed: qStateFail.partialRefreshFailed,
+    now: tQ2,
+  });
+  assert(
+    failStatusText.includes('刷新失败') && failStatusText.includes('上次成功 10:00'),
+    `Status text must indicate refresh failure and last success time, got: ${failStatusText}`
+  );
+
+  // Partial poll return updates returned symbol, retains missing symbol from cache, marks partialRefreshFailed
+  const qStatePartial = Lib.applyQuotePollResult(
+    qState1,
+    { '600001': { code: '600001', price: 10.8, prevClose: 10.0, changePct: 0.08, timestamp: '20261209100200' } },
+    allowedTestCodes,
+    tQ3,
+    true
+  );
+  assert.strictEqual(qStatePartial.refreshFailed, false);
+  assert.strictEqual(qStatePartial.partialRefreshFailed, true);
+  assert.strictEqual(qStatePartial.lastSuccessAt.getTime(), tQ1.getTime());
+  approxEqual(qStatePartial.quotes['600001'].price, 10.8, 1e-9, 'returned symbol updated');
+  approxEqual(qStatePartial.quotes['000002'].price, 20.4, 1e-9, 'missing symbol kept from cache');
+
+  // Missing quote for an active holding must NOT substitute cost, must block estimate & drawdown pollution, and fallback to latest_nav
+  const partialMissingQuotes = { ...fullTestQuotes };
+  delete partialMissingQuotes[PAPER.holdings[0].code];
+  const portMissingOne = Lib.computePortfolio(PAPER, partialMissingQuotes);
+  assert.strictEqual(portMissingOne.hasMissingQuotes, true);
+  assert.strictEqual(portMissingOne.missingCount, 1);
+  assert.strictEqual(portMissingOne.allFailed, false);
+  assert.strictEqual(portMissingOne.items[0].hasQuote, false);
+  assert.strictEqual(portMissingOne.items[0].price, null);
+  assert.strictEqual(portMissingOne.items[0].prevClose, null);
+  assert.strictEqual(portMissingOne.items[0].marketValue, null);
+  assert.strictEqual(portMissingOne.items[0].prevMarketValue, null);
+  assert.strictEqual(portMissingOne.totalAsset, null);
+  assert.strictEqual(portMissingOne.prevTotalAsset, null);
+  assert.strictEqual(portMissingOne.dayChangeTotal, null);
+  assert.strictEqual(portMissingOne.dayChangePct, null);
+  assert.strictEqual(portMissingOne.sinceChangeTotal, null);
+  assert.strictEqual(portMissingOne.sinceChangePct, null);
+  assert(portMissingOne.items.every((it) => it.weight === null), 'all weights must be null when any holding lacks quote');
+  assert.strictEqual(Lib.canEstimatePortfolio(portMissingOne), false);
+
+  const sinceMissing = Lib.buildSinceSeries(mddPaper, portMissingOne, new Date('2026-12-11T10:30:00+08:00'));
+  assert.strictEqual(sinceMissing.points.length, mddPaper.nav.length, 'missing quote must not append 今日估算');
+  assert(sinceMissing.points.every((p) => !p.isEstimated), 'no estimated point when quotes incomplete');
+  const dailyMissing = Lib.buildDailySeries(mddPaper, portMissingOne, new Date('2026-12-11T10:30:00+08:00'), '1w');
+  assert(dailyMissing.points.every((p) => !p.isEstimated), 'daily series must not append estimate when quotes incomplete');
+  const ddMissing = Lib.computeDrawdownSummary(mddPaper, portMissingOne, new Date('2026-12-11T10:30:00+08:00'), 'since');
+  assert.strictEqual(ddMissing.paperEstimated, false, 'drawdown must not be polluted by cost fallback');
+  approxEqual(ddMissing.paper.mdd, -0.15, 1e-9, 'drawdown matches official nav only');
+
+  const fallbackSummary = Lib.resolveLiveSummary(mddPaper, portMissingOne, new Date('2026-12-11T10:30:00+08:00'));
+  assert.strictEqual(fallbackSummary.mode, 'fallback_nav');
+  approxEqual(fallbackSummary.totalAsset, 1020000, 1e-6, 'fallback totalAsset must use latest_nav.total');
+  assert.strictEqual(fallbackSummary.dayChangeTotal, null);
+  assert.strictEqual(fallbackSummary.bench.isEstimated, false);
+  assert(
+    fallbackSummary.note.includes('截至 2026-12-10') && fallbackSummary.note.includes('缺 1 只报价'),
+    `fallback note must mention latest_nav date and missing count, got: ${fallbackSummary.note}`
+  );
+
+  // 25. Intraday cross-day isolation & completeness gate
+  assert.strictEqual(Lib.extractQuoteDate('20261209113012'), '2026-12-09');
+  assert.strictEqual(Lib.extractQuoteDate('20261209'), '2026-12-09');
+  assert.strictEqual(Lib.extractQuoteDate('2026-12-09'), '2026-12-09');
+  assert.strictEqual(Lib.extractQuoteDate('bad'), '');
+
+  const parsedMinPayload = Lib.parseMinutePayload({
+    data: {
+      sh601919: {
+        data: {
+          date: '20261209',
+          data: ['0930 18.30 100 1830'],
+        },
+      },
+    },
+  }, 'sh601919');
+  assert.strictEqual(parsedMinPayload.date, '2026-12-09');
+  assert.strictEqual(parsedMinPayload.points.length, 1);
+
+  const minCache = Lib.createMinuteCache();
+  assert.strictEqual(minCache.set('600001', '2026-12-09', [{ time: '0930', price: 10.2 }]), true);
+  assert.strictEqual(minCache.set('000002', '2026-12-09', [{ time: '0930', price: 20.2 }]), true);
+  assert.strictEqual(minCache.size(), 2);
+  // Advancing to next trading day must prune previous day's entries and reject stale day writes
+  assert.strictEqual(minCache.set('600001', '2026-12-10', [{ time: '0930', price: 10.6 }]), true);
+  assert.strictEqual(minCache.getActiveDate(), '2026-12-10');
+  assert.strictEqual(minCache.size(), 1, 'old trading day minutes must be pruned');
+  assert.strictEqual(minCache.get('000002', '2026-12-10').length, 0, 'yesterday minute must not leak into today');
+  assert.strictEqual(minCache.set('000002', '2026-12-09', [{ time: '0930', price: 20.2 }]), false, 'stale day write rejected');
+
+  // Cross-day mixed minutes must be rejected by buildIntradaySeries
+  const crossDayQuotes = {
+    '600001': { code: '600001', price: 10.6, prevClose: 10.5, changePct: 0.0095, timestamp: '20261210093500' },
+    '000002': { code: '000002', price: 20.5, prevClose: 20.4, changePct: 0.0049, timestamp: '20261210093500' },
+    '515080': { code: '515080', price: 2.03, prevClose: 2.02, changePct: 0.0049, timestamp: '20261210093500' },
+  };
+  const mixedDayMinutes = {
+    '600001': { date: '2026-12-10', points: [{ time: '0930', price: 10.6 }] },
+    '000002': { date: '2026-12-09', points: [{ time: '0930', price: 20.2 }] }, // stale day!
+    '515080': { date: '2026-12-10', points: [{ time: '0930', price: 2.03 }] },
+  };
+  const crossDayRes = Lib.buildIntradaySeries(miniPaper, crossDayQuotes, mixedDayMinutes, '2026-12-10');
+  assert.strictEqual(crossDayRes.hasPaper, false, 'mixed-day minutes must return hasPaper: false');
+  assert.strictEqual(crossDayRes.points.length, 0, 'mixed-day minutes must return empty points');
+
+  // Only 510300 or zero-share ETF having minutes must NOT fabricate 0.00% paper curve
+  const only300Res = Lib.buildIntradaySeries(
+    miniPaper,
+    { '510300': etf300Quote },
+    { '510300': etf300Minutes }
+  );
+  assert.strictEqual(only300Res.hasPaper, false, 'only 510300 minutes must not fabricate paper intraday');
+  assert.strictEqual(only300Res.points.length, 0);
+
+  const zeroEtfMiniPaper = {
+    ...miniPaper,
+    etf: { ...miniPaper.etf, shares: 0 },
+  };
+  const onlyZeroEtfRes = Lib.buildIntradaySeries(
+    zeroEtfMiniPaper,
+    { '515080': miniQuotes['515080'] },
+    { '515080': miniMinutes['515080'] }
+  );
+  assert.strictEqual(onlyZeroEtfRes.hasPaper, false, 'only zero-share ETF minutes must not fabricate paper intraday');
+  assert.strictEqual(onlyZeroEtfRes.points.length, 0);
+
+  // Missing prevClose on an active holding must fail completeness gate (no cost/first-point fallback)
+  const missingPrevCloseRes = Lib.buildIntradaySeries(
+    miniPaper,
+    { '600001': miniQuotes['600001'], '515080': miniQuotes['515080'] }, // 000002 missing quote/prevClose
+    miniMinutes
+  );
+  assert.strictEqual(missingPrevCloseRes.hasPaper, false, 'missing prevClose on active holding must return hasPaper: false');
+  assert.strictEqual(missingPrevCloseRes.points.length, 0);
+
+  // 26. Post-close pull confirmation & bounded exponential backoff retry
+  const retrySched = Lib.createRefreshScheduler({
+    postCloseMaxRetries: 3,
+    postCloseRetryBaseMs: 30000,
+  });
+  retrySched.markInitialLoad(new Date('2026-12-11T14:55:00+08:00'));
+
+  const pc0 = retrySched.tick(new Date('2026-12-11T15:00:10+08:00'));
+  assert.strictEqual(pc0.isPostClosePull, true, 'first post-close tick triggers pull');
+  // While in-flight, must not trigger duplicate concurrent pull
+  const pcInFlight = retrySched.tick(new Date('2026-12-11T15:00:40+08:00'));
+  assert.strictEqual(pcInFlight.isPostClosePull, false, 'in-flight post-close pull must not duplicate');
+  assert.strictEqual(pcInFlight.fetchQuotes, false);
+
+  // Failure #1 -> 30s backoff
+  const f1 = retrySched.completePostClosePull(false, new Date('2026-12-11T15:00:15+08:00'));
+  assert.strictEqual(f1.confirmed, false);
+  assert.strictEqual(f1.exhausted, false);
+  assert.strictEqual(retrySched.tick(new Date('2026-12-11T15:00:40+08:00')).isPostClosePull, false, 'before 30s backoff must wait');
+  assert.strictEqual(retrySched.tick(new Date('2026-12-11T15:00:45+08:00')).isPostClosePull, true, 'at 30s backoff retry #1 triggers');
+
+  // Failure #2 -> 60s backoff
+  retrySched.completePostClosePull(false, new Date('2026-12-11T15:00:50+08:00'));
+  assert.strictEqual(retrySched.tick(new Date('2026-12-11T15:01:49+08:00')).isPostClosePull, false, 'before 60s backoff must wait');
+  assert.strictEqual(retrySched.tick(new Date('2026-12-11T15:01:50+08:00')).isPostClosePull, true, 'at 60s backoff retry #2 triggers');
+
+  // Failure #3 -> 120s backoff
+  retrySched.completePostClosePull(false, new Date('2026-12-11T15:01:55+08:00'));
+  assert.strictEqual(retrySched.tick(new Date('2026-12-11T15:03:54+08:00')).isPostClosePull, false, 'before 120s backoff must wait');
+  assert.strictEqual(retrySched.tick(new Date('2026-12-11T15:03:55+08:00')).isPostClosePull, true, 'at 120s backoff retry #3 triggers');
+
+  // Failure #4 -> exhausted for today
+  const f4 = retrySched.completePostClosePull(false, new Date('2026-12-11T15:04:00+08:00'));
+  assert.strictEqual(f4.exhausted, true, 'exceeding max retries must exhaust for today');
+  assert.strictEqual(retrySched.tick(new Date('2026-12-11T16:00:00+08:00')).isPostClosePull, false, 'exhausted scheduler stops retrying today');
+
+  // Next trading day (Monday 2026-12-14) recovers normally
+  const nextDayPc = retrySched.tick(new Date('2026-12-14T15:00:10+08:00'));
+  assert.strictEqual(nextDayPc.isPostClosePull, true, 'next trading day must recover post-close pull');
+  const confirmed = retrySched.completePostClosePull(true, new Date('2026-12-14T15:00:15+08:00'));
+  assert.strictEqual(confirmed.confirmed, true);
+  assert.strictEqual(retrySched.tick(new Date('2026-12-14T15:10:00+08:00')).isPostClosePull, false, 'confirmed post-close pull must not repeat');
+
+  // isPostCloseQuoteConfirmed validates quote date & completeness
+  assert.strictEqual(
+    Lib.isPostCloseQuoteConfirmed(portFull, { refreshFailed: false, partialRefreshFailed: false }, new Date('2026-12-09T15:05:00+08:00')),
+    true,
+    'complete same-day quotes confirm post-close'
+  );
+  assert.strictEqual(
+    Lib.isPostCloseQuoteConfirmed(portFull, { refreshFailed: false, partialRefreshFailed: false }, new Date('2026-12-10T15:05:00+08:00')),
+    false,
+    'stale previous-day quotes (e.g. holiday) must not confirm post-close'
+  );
+  assert.strictEqual(
+    Lib.isPostCloseQuoteConfirmed(portMissingOne, { refreshFailed: false, partialRefreshFailed: false }, new Date('2026-12-09T15:05:00+08:00')),
+    false,
+    'missing-quote portfolio must not confirm post-close'
+  );
+
+  // 27. Full hot reload detection & zero-share ETF separation
+  const baseReloadPaper = JSON.parse(JSON.stringify(PAPER));
+  assert.strictEqual(Lib.hasPaperChanged(baseReloadPaper, JSON.parse(JSON.stringify(baseReloadPaper))), false);
+
+  const etfSharesChanged = JSON.parse(JSON.stringify(baseReloadPaper));
+  etfSharesChanged.etf.shares = 0;
+  assert.strictEqual(Lib.hasPaperChanged(baseReloadPaper, etfSharesChanged), true, 'changing PAPER.etf.shares must trigger hot reload');
+
+  const etfCostChanged = JSON.parse(JSON.stringify(baseReloadPaper));
+  etfCostChanged.etf.cost = etfCostChanged.etf.cost + 0.01;
+  assert.strictEqual(Lib.hasPaperChanged(baseReloadPaper, etfCostChanged), true, 'changing PAPER.etf.cost must trigger hot reload');
+
+  const etfDivChanged = JSON.parse(JSON.stringify(baseReloadPaper));
+  etfDivChanged.etf.dividends_cash = (etfDivChanged.etf.dividends_cash || 0) + 100;
+  assert.strictEqual(Lib.hasPaperChanged(baseReloadPaper, etfDivChanged), true, 'changing PAPER.etf.dividends_cash must trigger hot reload');
+
+  const topSummaryChanged = JSON.parse(JSON.stringify(baseReloadPaper));
+  topSummaryChanged.initial_capital = 1000001;
+  assert.strictEqual(Lib.hasPaperChanged(baseReloadPaper, topSummaryChanged), true, 'changing top-level summary field must trigger hot reload');
+
+  // Symbol diff when ETF exits to 0 shares and a new stock is added while an old stock exits
+  const rebalancedPaper = JSON.parse(JSON.stringify(baseReloadPaper));
+  rebalancedPaper.etf.shares = 0;
+  const exitedCode = rebalancedPaper.holdings[0].code;
+  rebalancedPaper.holdings.shift();
+  rebalancedPaper.holdings.push({ code: '600519', name: '贵州茅台', shares: 100, cost: 1500, initial_shares: 100, dividends_cash: 0 });
+  const symDiff = Lib.diffPaperSymbols(baseReloadPaper, rebalancedPaper);
+  assert(symDiff.removedTracked.includes(exitedCode), 'exited stock must be in removedTracked');
+  assert(!symDiff.removedTracked.includes('515080'), 'zero-share 515080 must stay tracked for benchmark');
+  assert(symDiff.removedHoldings.includes('515080'), 'zero-share 515080 must be in removedHoldings');
+  assert(symDiff.addedTracked.includes('600519'), 'new stock must be in addedTracked');
+
+  // Zero-share ETF: tracked for benchmark, excluded from portfolio.items, table rows, and ribbon segments
+  const zeroEtfTracked = Lib.getTrackedSymbols(etfSharesChanged).map((s) => s.code);
+  assert(zeroEtfTracked.includes('515080') && zeroEtfTracked.includes('510300'), 'tracked list must keep 515080 and 510300 when etf.shares === 0');
+  const zeroEtfPort = Lib.computePortfolio(etfSharesChanged, fullTestQuotes);
+  assert.strictEqual(zeroEtfPort.etfItem, null, 'etfItem must be null when etf.shares === 0');
+  assert(!zeroEtfPort.items.some((it) => it.code === '515080'), 'portfolio.items must exclude zero-share ETF');
+  assert(zeroEtfPort.benchRedQuote && zeroEtfPort.benchRedQuote.code === '515080', 'benchRedQuote must remain available');
+  assert(!Lib.buildHoldingsRows(zeroEtfPort, 'weight', 'desc').some((it) => it.code === '515080'), 'holdings table rows must exclude zero-share ETF');
+  assert(!Lib.buildRibbonItems(zeroEtfPort).some((it) => it.code === '515080'), 'ribbon items must exclude zero-share ETF');
+  const zeroEtfBenchEst = Lib.computeBenchmarkSummary(oneNavPaper, zeroEtfPort, tradingTime, false);
+  assert.strictEqual(zeroEtfBenchEst.isEstimated, true, 'zero-share ETF must still estimate red benchmark intraday via 515080');
+  approxEqual(zeroEtfBenchEst.pct, 0.01, 1e-9, 'zero-share ETF red benchmark estimate matches 515080 changePct');
 
   console.log('selftest passed: all assertions succeeded.');
 }
