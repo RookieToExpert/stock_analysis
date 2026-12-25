@@ -1993,9 +1993,18 @@
           '现金 ' + formatMoney(allocation.cashValue) + ' 元（' + allocation.cashPctText + '）';
       }
 
-      function firstEvalWeekdayOfMonth(year, month) {
-        var startDay = month === 5 ? 2 : 1;
-        for (var d = startDay; d <= 10; d++) {
+      var KNOWN_FIRST_EVAL_TRADING_DAY = {
+        '2026-05': 6,
+        '2026-09': 1
+      };
+
+      function firstEvalTradingDayOfMonth(year, month) {
+        var key = String(year) + '-' + String(month).padStart(2, '0');
+        if (Object.prototype.hasOwnProperty.call(KNOWN_FIRST_EVAL_TRADING_DAY, key)) {
+          return KNOWN_FIRST_EVAL_TRADING_DAY[key];
+        }
+        var startDay = month === 5 ? 6 : 1;
+        for (var d = startDay; d <= 15; d++) {
           var dow = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
           if (dow >= 1 && dow <= 5) {
             return d;
@@ -2013,19 +2022,25 @@
 
         var asOfYear = null;
         var asOfMonth = null;
+        var asOfDay = null;
         if (typeof asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(asOf.trim())) {
           var trimmed = asOf.trim();
           asOfYear = Number(trimmed.slice(0, 4));
           asOfMonth = Number(trimmed.slice(5, 7));
+          asOfDay = Number(trimmed.slice(8, 10));
         }
 
         function isCurrentEvalDone(targetMonth) {
-          if (asOfYear !== null && asOfMonth !== null) {
-            if (asOfYear > year || (asOfYear === year && asOfMonth >= targetMonth)) {
+          var firstDay = firstEvalTradingDayOfMonth(year, targetMonth);
+          if (asOfYear !== null && asOfMonth !== null && asOfDay !== null) {
+            if (asOfYear > year || (asOfYear === year && asOfMonth > targetMonth)) {
+              return true;
+            }
+            if (asOfYear === year && asOfMonth === targetMonth && asOfDay >= firstDay) {
               return true;
             }
           }
-          return day > firstEvalWeekdayOfMonth(year, targetMonth);
+          return day > firstDay;
         }
 
         var nextYear = year;
@@ -2128,9 +2143,24 @@
         };
       }
 
+      function roundRatioToBps(numeratorCents, denominatorCents) {
+        if (!(denominatorCents > 0) || !Number.isFinite(numeratorCents)) return 0;
+        var sign = numeratorCents < 0 ? -1 : 1;
+        var absNum = Math.abs(Math.round(numeratorCents));
+        var den = Math.round(denominatorCents);
+        var scaled = absNum * 10000;
+        var q = Math.floor(scaled / den);
+        var rem = scaled - q * den;
+        if (rem * 2 >= den) {
+          q += 1;
+        }
+        return sign * q;
+      }
+
       function computeDividendsSummary(events, initialCapital, now) {
         var list = Array.isArray(events) ? events : [];
         var cap = Number(initialCapital) > 0 ? Number(initialCapital) : 1000000;
+        var capCents = Math.round(cap * 100);
         var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var year = getShanghaiParts(refDate).year;
         var yearPrefix = String(year) + '-';
@@ -2142,15 +2172,18 @@
           if (!Number.isFinite(cash)) continue;
           var cents = Math.round(cash * 100);
           totalCents += cents;
-          var dateStr = String((ev && (ev.ex_date || ev.booked_on)) || '').trim();
+          var dateStr = String((ev && (ev.booked_on || ev.ex_date)) || '').trim();
           if (dateStr.indexOf(yearPrefix) === 0) {
             yearCents += cents;
           }
         }
         var totalNetCash = totalCents / 100;
         var yearNetCash = yearCents / 100;
-        var ratioToInitial = cap > 0 ? (totalCents / (cap * 100)) : 0;
-        var ratioPctText = (ratioToInitial * 100).toFixed(2) + '%';
+        var ratioToInitial = capCents > 0 ? (totalCents / capCents) : 0;
+        var ratioBps = roundRatioToBps(totalCents, capCents);
+        var absBps = Math.abs(ratioBps);
+        var ratioPctText = (ratioBps < 0 ? '-' : '') +
+          Math.floor(absBps / 100) + '.' + String(absBps % 100).padStart(2, '0') + '%';
         var summaryText = '累计已入账净分红 ' + formatMoney(totalNetCash) + ' 元 / ' +
           year + ' 年已入账净分红 ' + formatMoney(yearNetCash) + ' 元 / ' +
           '累计净分红占初始本金 ' + ratioPctText;
@@ -2160,6 +2193,7 @@
           totalNetCash: totalNetCash,
           yearNetCash: yearNetCash,
           ratioToInitial: ratioToInitial,
+          ratioBps: ratioBps,
           ratioPctText: ratioPctText,
           summaryText: summaryText
         };
@@ -2175,11 +2209,11 @@
         var heldNames = Object.create(null);
         var holdings = Array.isArray(paper.holdings) ? paper.holdings : [];
         for (var i = 0; i < holdings.length; i++) {
-          if (holdings[i] && holdings[i].code) {
+          if (holdings[i] && holdings[i].code && Number(holdings[i].shares) > 0) {
             heldNames[String(holdings[i].code).trim()] = holdings[i].name || String(holdings[i].code).trim();
           }
         }
-        if (paper.etf && paper.etf.code) {
+        if (paper.etf && paper.etf.code && Number(paper.etf.shares) > 0) {
           heldNames[String(paper.etf.code).trim()] = '红利 ETF';
         }
 
@@ -2319,11 +2353,16 @@
         var totalAsset = totalStockAndEtf + cash;
         var prevTotalAsset = prevStockAndEtf + cash;
 
+        var totalMillis = Math.round(totalAsset * 1000);
+        var nearCapBps = Math.round(STOCK_NEAR_CAP_WEIGHT * 10000);
+        var capBps = Math.round(STOCK_CAP_WEIGHT * 10000);
         for (var k = 0; k < items.length; k++) {
           var w = totalAsset > 0 ? items[k].marketValue / totalAsset : 0;
           items[k].weight = w;
-          items[k].needsCapReview = Boolean(!items[k].isEtf && items[k].hasQuote && w >= STOCK_NEAR_CAP_WEIGHT);
-          items[k].isOverCap = Boolean(!items[k].isEtf && items[k].hasQuote && w >= STOCK_CAP_WEIGHT);
+          var mvMillis = Math.round(items[k].marketValue * 1000);
+          var isStockQuoted = Boolean(!items[k].isEtf && items[k].hasQuote && totalMillis > 0);
+          items[k].needsCapReview = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * nearCapBps);
+          items[k].isOverCap = Boolean(isStockQuoted && mvMillis * 10000 >= totalMillis * capBps);
         }
 
         var allocation = computeAllocationSummary(items, cash, totalAsset);
@@ -3735,6 +3774,7 @@
         var lastDataMs = null;
         var lastImmediateMs = null;
         var postClosePulledDate = null;
+        var lastCalendarDate = null;
 
         function isWeekdayClosed(date) {
           var p = getShanghaiParts(date);
@@ -3749,8 +3789,9 @@
           lastQuoteMs = ms;
           lastMinuteMs = ms;
           lastDataMs = ms;
+          lastCalendarDate = formatShanghaiDate(d);
           if (isWeekdayClosed(d)) {
-            postClosePulledDate = formatShanghaiDate(d);
+            postClosePulledDate = lastCalendarDate;
           }
         }
 
@@ -3760,6 +3801,8 @@
           var phase = getMarketPhase(d);
           var trading = phase === 'trading';
           var todayStr = formatShanghaiDate(d);
+          var dateChanged = Boolean(lastCalendarDate && lastCalendarDate !== todayStr);
+          lastCalendarDate = todayStr;
           var doQuotes = false;
           var doMinutes = false;
           var isPostClosePull = false;
@@ -3793,13 +3836,15 @@
             fetchQuotes: doQuotes,
             fetchMinutes: doMinutes,
             reloadData: doReloadData,
-            isPostClosePull: isPostClosePull
+            isPostClosePull: isPostClosePull,
+            dateChanged: dateChanged
           };
         }
 
         function onImmediateRefresh(now) {
           var d = now instanceof Date ? now : new Date(now || Date.now());
           var ms = d.getTime();
+          var todayStr = formatShanghaiDate(d);
           if (lastImmediateMs !== null && ms - lastImmediateMs < focusDebounceMs) {
             return {
               phase: getMarketPhase(d),
@@ -3807,16 +3852,19 @@
               fetchQuotes: false,
               fetchMinutes: false,
               reloadData: false,
+              dateChanged: false,
               throttled: true
             };
           }
+          var dateChanged = Boolean(lastCalendarDate && lastCalendarDate !== todayStr);
+          lastCalendarDate = todayStr;
           lastImmediateMs = ms;
           lastQuoteMs = ms;
           lastMinuteMs = ms;
           lastDataMs = ms;
           inTrading = isTradingTime(d);
           if (isWeekdayClosed(d)) {
-            postClosePulledDate = formatShanghaiDate(d);
+            postClosePulledDate = todayStr;
           }
           return {
             phase: getMarketPhase(d),
@@ -3824,6 +3872,7 @@
             fetchQuotes: true,
             fetchMinutes: true,
             reloadData: true,
+            dateChanged: dateChanged,
             throttled: false
           };
         }
@@ -3959,6 +4008,7 @@
         odoTimerId: null,
         lastQuoteRefresh: null,
         lastDataUpdatedAt: new Date(),
+        lastCalendarDate: Lib.formatShanghaiDate(new Date()),
         lastMarketPhase: null,
         hasLoadedQuotes: false,
         latestPortfolio: null,
@@ -4149,11 +4199,10 @@
               delete state.ribbonNodes[rCode];
             }
           }
-          renderDividends();
           renderFooter();
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
-          render(false);
+          render(false, refDate);
           if (state.inspectMode === 'pinned' && Lib.isDailyMode(state.chartMode)) {
             renderChart(portfolio);
             var model = state.chartModel;
@@ -4169,10 +4218,15 @@
       });
 
       function reloadDataJs(now) {
-        return dataReloadController.reload(now || new Date()).then(function (res) {
+        var refNow = now instanceof Date ? now : new Date();
+        return dataReloadController.reload(refNow).then(function (res) {
           if (res && res.ok && !res.changed) {
-            state.lastDataUpdatedAt = now instanceof Date ? now : new Date();
-            renderStatus(state.latestPortfolio || computeCurrentPortfolio());
+            state.lastDataUpdatedAt = refNow;
+            if (Lib.formatShanghaiDate(refNow) !== state.lastCalendarDate) {
+              render(false, refNow);
+            } else {
+              renderStatus(state.latestPortfolio || computeCurrentPortfolio());
+            }
           }
           return res;
         });
@@ -5853,15 +5907,15 @@
         }
       }
 
-      function renderHoldingsHeader(portfolio) {
-        var now = state.lastQuoteRefresh || new Date();
+      function renderHoldingsHeader(portfolio, now) {
+        var refNow = now instanceof Date ? now : new Date();
         var quotesReady = Boolean(state.hasLoadedQuotes && portfolio && !portfolio.allFailed);
         var alloc = (portfolio && portfolio.allocation) || Lib.computeAllocationSummary(portfolio);
         if (els.allocationSummary) {
           els.allocationSummary.textContent = Lib.formatAllocationSummary(alloc, quotesReady);
         }
         if (els.evalWindow) {
-          els.evalWindow.textContent = Lib.computeNextEvalWindow(now, PAPER.as_of).text;
+          els.evalWindow.textContent = Lib.computeNextEvalWindow(refNow, PAPER.as_of).text;
         }
       }
 
@@ -5881,11 +5935,12 @@
         }
       }
 
-      function renderTable(portfolio, activePending) {
+      function renderTable(portfolio, activePending, now) {
         updateSortHeaders();
+        var refNow = now instanceof Date ? now : new Date();
         var pendingList = Array.isArray(activePending)
           ? activePending
-          : Lib.resolvePendingEvents(PAPER, state.lastQuoteRefresh || new Date());
+          : Lib.resolvePendingEvents(PAPER, refNow);
         var pendingByCode = Object.create(null);
         for (var p = 0; p < pendingList.length; p++) {
           pendingByCode[pendingList[p].code] = pendingList[p];
@@ -5958,13 +6013,13 @@
         els.tbody.innerHTML = html.join('');
       }
 
-      function renderDividends(activePending) {
-        var now = state.lastQuoteRefresh || new Date();
+      function renderDividends(activePending, now) {
+        var refNow = now instanceof Date ? now : new Date();
         var pendingList = Array.isArray(activePending)
           ? activePending
-          : Lib.resolvePendingEvents(PAPER, now);
+          : Lib.resolvePendingEvents(PAPER, refNow);
         if (els.dividendsSummary) {
-          var divSummary = Lib.computeDividendsSummary(PAPER.events, PAPER.initial_capital, now);
+          var divSummary = Lib.computeDividendsSummary(PAPER.events, PAPER.initial_capital, refNow);
           els.dividendsSummary.textContent = divSummary.summaryText;
         }
         var res = Lib.renderDividendsSection(PAPER.events, { pendingEvents: pendingList });
@@ -5986,10 +6041,12 @@
         els.footerText.textContent = base;
       }
 
-      function render(allowOdometer) {
+      function render(allowOdometer, now) {
+        var refNow = now instanceof Date ? now : new Date();
+        state.lastCalendarDate = Lib.formatShanghaiDate(refNow);
         var portfolio = computeCurrentPortfolio();
         state.latestPortfolio = portfolio;
-        var activePending = Lib.resolvePendingEvents(PAPER, state.lastQuoteRefresh || new Date());
+        var activePending = Lib.resolvePendingEvents(PAPER, refNow);
         var count = Array.isArray(PAPER.holdings) ? PAPER.holdings.length : 0;
         els.scrollHoldingsLabel.textContent = '持仓 ' + count + ' 只';
         renderStatus(portfolio);
@@ -6007,9 +6064,9 @@
           state.chartDirty = true;
         }
         renderRibbon(portfolio);
-        renderHoldingsHeader(portfolio);
-        renderTable(portfolio, activePending);
-        renderDividends(activePending);
+        renderHoldingsHeader(portfolio, refNow);
+        renderTable(portfolio, activePending, refNow);
+        renderDividends(activePending, refNow);
         updateLinkedStockVisuals();
       }
 
@@ -6280,6 +6337,8 @@
 
       function executeRefreshActions(actions, now) {
         if (!actions) return;
+        var refNow = now instanceof Date ? now : new Date();
+        var dateRolled = Boolean(actions.dateChanged || Lib.formatShanghaiDate(refNow) !== state.lastCalendarDate);
         if (actions.fetchQuotes && actions.fetchMinutes) {
           fetchQuotes().then(function () {
             return fetchAllMinutes();
@@ -6288,11 +6347,13 @@
           fetchQuotes();
         } else if (actions.fetchMinutes) {
           fetchAllMinutes();
+        } else if (dateRolled) {
+          render(false, refNow);
         } else if (actions.phase && actions.phase !== state.lastMarketPhase) {
           renderStatus(state.latestPortfolio || computeCurrentPortfolio());
         }
         if (actions.reloadData) {
-          reloadDataJs(now);
+          reloadDataJs(refNow);
         }
       }
 
