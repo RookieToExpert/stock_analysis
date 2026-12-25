@@ -387,5 +387,6 @@ window.PAPER = {
     "h00300": 5928.32,
     "bench300_nav": 0.9803,
     "excess300": 0.044155
-  }
+  },
+  "content_hash": "f9d1ce11d12f597761c313ef2b08ef38c00847ba0fa03ce84435aba1d7c9618a"
 };
