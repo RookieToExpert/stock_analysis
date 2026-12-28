@@ -1735,6 +1735,29 @@ async function run() {
   assert.strictEqual(missingPrevCloseRes.hasPaper, false, 'missing prevClose on active holding must return hasPaper: false');
   assert.strictEqual(missingPrevCloseRes.points.length, 0);
 
+  // Partial missing minute entry (all active holdings have valid same-day quotes, 1 stock suspended/missing minutes)
+  // must degrade gracefully instead of wiping out the entire intraday chart and both benchmarks
+  const partialMissingMinRes = Lib.buildIntradaySeries(
+    miniPaper,
+    crossDayQuotes,
+    {
+      '600001': { date: '2026-12-10', points: [{ time: '0930', price: 10.6 }, { time: '0931', price: 10.7 }] },
+      // 000002 omitted (e.g. suspended or fetch failed) while its same-day quote is valid
+      '515080': { date: '2026-12-10', points: [{ time: '0930', price: 2.03 }, { time: '0931', price: 2.04 }] },
+    },
+    '2026-12-10'
+  );
+  assert.strictEqual(partialMissingMinRes.hasPaper, true, '1 missing stock minute with valid quotes must keep intraday chart');
+  assert.strictEqual(partialMissingMinRes.hasBench, true, 'benchmark curve must stay visible');
+  assert.strictEqual(partialMissingMinRes.points.length, 2);
+  assert.strictEqual(partialMissingMinRes.missingMinuteCount, 1);
+  assert(partialMissingMinRes.notice.includes('缺 1 只分时'), 'partial missing minute must emit notice');
+
+  // All active holdings missing minutes (0 holdings with minutes) must still return hasPaper: false
+  const zeroHoldingMinRes = Lib.buildIntradaySeries(miniPaper, crossDayQuotes, {}, '2026-12-10');
+  assert.strictEqual(zeroHoldingMinRes.hasPaper, false, '0 active holdings with minutes must return hasPaper: false');
+  assert.strictEqual(zeroHoldingMinRes.points.length, 0);
+
   // 26. Post-close pull confirmation & bounded exponential backoff retry
   const retrySched = Lib.createRefreshScheduler({
     postCloseMaxRetries: 3,
@@ -4069,10 +4092,8 @@ function createDomHarness(html, initialPaper, initialNowIso) {
     if (t) t.active = false;
   }
   function flushTimers() {
-    while (true) {
-      const idx = pendingTimers.findIndex((x) => x.active);
-      if (idx < 0) break;
-      const t = pendingTimers.splice(idx, 1)[0];
+    const batch = pendingTimers.splice(0);
+    for (const t of batch) {
       if (t.active) t.fn();
     }
   }
@@ -4488,6 +4509,71 @@ async function testInteractiveDomController(html, basePaper) {
   await h.settle();
   assert.strictEqual(heroMetrics.hidden, false, 'range endpoint sliding out of window must clear selection to live');
   assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after out-of-window range clear');
+
+  // K. Minute cache-buster (_t=), stale-date retry, and lunch-break tab switch backfill
+  const lunchPaper = {
+    ...testPaper,
+    holdings: [
+      { code: '601919', name: '中远海控', shares: 3000, cost: 15.0, initial_shares: 3000, dividends_cash: 0 },
+      { code: '600566', name: '济川药业', shares: 1000, cost: 30.0, initial_shares: 1000, dividends_cash: 0 },
+    ],
+  };
+  const minuteUrlsSeen = [];
+  let retryCount601919 = 0;
+  let fail600566 = true;
+  const hl = createDomHarness(html, lunchPaper, '2026-12-28T12:08:00+08:00');
+  hl.setScriptHandler((src, sb) => {
+    if (src.includes('qt.gtimg.cn')) {
+      sb.v_sh601919 = '1~中远海控~601919~18.72~18.33~18.42~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228120541~0~0';
+      sb.v_sh600566 = '1~济川药业~600566~31.63~32.00~31.80~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228120550~0~0';
+      sb.v_sh515080 = '1~中证红利ETF~515080~1.561~1.565~1.564~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228120545~0~0';
+      sb.v_sh510300 = '1~沪深300ETF~510300~3.973~3.978~3.975~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228120535~0~0';
+      return true;
+    }
+    if (src.includes('minute/query')) {
+      minuteUrlsSeen.push(src);
+      const mVar = /_var=([^&]+)/.exec(src)[1];
+      const mCode = /code=([^&]+)/.exec(src)[1];
+      if (mCode === 'sh601919') {
+        retryCount601919 += 1;
+        // First response returns stale Friday date (20261225); retry returns fresh 20261228
+        const dt = retryCount601919 === 1 ? '20261225' : '20261228';
+        sb[mVar] = { data: { [mCode]: { data: { date: dt, data: ['0930 18.42', '1130 18.72'] } } } };
+        return true;
+      }
+      if (mCode === 'sh600566') {
+        if (fail600566) return false;
+        sb[mVar] = { data: { [mCode]: { data: { date: '20261228', data: ['0930 31.80', '1130 31.63'] } } } };
+        return true;
+      }
+      const pts = mCode === 'sh510300' ? ['0930 3.975', '1130 3.973'] : ['0930 1.564', '1130 1.561'];
+      sb[mVar] = { data: { [mCode]: { data: { date: '20261228', data: pts } } } };
+      return true;
+    }
+    return false;
+  });
+  await hl.boot();
+  for (let step = 0; step < 6; step++) {
+    await hl.settle();
+    hl.flushTimers();
+  }
+  await hl.settle();
+  assert(minuteUrlsSeen.length > 0 && minuteUrlsSeen.every((u) => /[?&]_t=\d+_\d+/.test(u)),
+    'minute/query URLs must include _t= cache-buster');
+  assert(retryCount601919 >= 2, 'stale Friday minute response must trigger retry');
+
+  // Switch to today tab during lunch while 600566 is still missing -> chart still renders with notice, and triggers backfill
+  fail600566 = false;
+  hl.byId.get('tab-today').dispatch('click');
+  const svgPartialLunch = hl.byId.get('chart-svg-host').innerHTML;
+  assert(!svgPartialLunch.includes('暂无今日分时数据'), 'lunch today view must not blank out when 1 holding minute is missing');
+  assert(hl.byId.get('chart-notice').textContent.includes('缺 1 只分时'), 'lunch today view must display missing-minute notice');
+  for (let step = 0; step < 4; step++) {
+    await hl.settle();
+    hl.flushTimers();
+  }
+  await hl.settle();
+  assert.strictEqual(hl.byId.get('chart-notice').textContent, '', 'backfill on clicking today tab must clear missing-minute notice');
 }
 
 run().catch((err) => {

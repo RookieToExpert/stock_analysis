@@ -3949,19 +3949,25 @@
           return q;
         }
 
-        function getValidPoints(code) {
+        function getValidPointsStatus(code) {
+          var hasEntry = Object.prototype.hasOwnProperty.call(minutes, code) &&
+            minutes[code] !== undefined && minutes[code] !== null;
+          if (!hasEntry) {
+            return { status: 'missing', points: [] };
+          }
           var entry = minutes[code];
           var rawPts = null;
           if (Array.isArray(entry)) {
-            if (explicitTradeDate) return [];
+            if (explicitTradeDate) return { status: 'invalid', points: [] };
             rawPts = entry;
           } else if (entry && Array.isArray(entry.points)) {
             var mDate = extractQuoteDate(entry.date || '');
-            if (!mDate) return [];
-            if (targetDate && mDate !== targetDate) return [];
+            if (!mDate) return { status: 'invalid', points: [] };
+            if (targetDate && mDate !== targetDate) return { status: 'invalid', points: [] };
             rawPts = entry.points;
+          } else {
+            return { status: 'invalid', points: [] };
           }
-          if (!rawPts) return [];
           var valid = [];
           for (var p = 0; p < rawPts.length; p++) {
             var pt = rawPts[p];
@@ -3969,30 +3975,46 @@
               valid.push(pt);
             }
           }
-          return valid;
+          return { status: valid.length > 0 ? 'ok' : 'missing', points: valid };
+        }
+
+        function getValidPoints(code) {
+          var res = getValidPointsStatus(code);
+          return res.status === 'ok' ? res.points : [];
         }
 
         var timeSet = Object.create(null);
         var priceMaps = Object.create(null);
         var prevCloseMap = Object.create(null);
         var lastPriceMap = Object.create(null);
+        var holdingsWithMinutes = 0;
+        var missingMinuteCount = 0;
 
         for (var a = 0; a < activeHoldings.length; a++) {
           var asset = activeHoldings[a];
           var code = asset.code;
           var q = getValidQuote(code);
-          var pts = getValidPoints(code);
-          if (!q || pts.length === 0) {
+          var ptsRes = getValidPointsStatus(code);
+          if (!q || ptsRes.status === 'invalid') {
             return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
           }
           var pMap = Object.create(null);
-          for (var p = 0; p < pts.length; p++) {
-            pMap[pts[p].time] = pts[p].price;
-            timeSet[pts[p].time] = true;
+          if (ptsRes.status === 'ok') {
+            holdingsWithMinutes += 1;
+            for (var p = 0; p < ptsRes.points.length; p++) {
+              pMap[ptsRes.points[p].time] = ptsRes.points[p].price;
+              timeSet[ptsRes.points[p].time] = true;
+            }
+            lastPriceMap[code] = q.prevClose;
+          } else {
+            missingMinuteCount += 1;
+            lastPriceMap[code] = (Number.isFinite(q.price) && q.price > 0) ? q.price : q.prevClose;
           }
           priceMaps[code] = pMap;
           prevCloseMap[code] = q.prevClose;
-          lastPriceMap[code] = q.prevClose;
+        }
+        if (holdingsWithMinutes === 0) {
+          return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
         }
 
         function loadBenchProxy(code) {
@@ -4090,7 +4112,9 @@
           hasBench: hasBench,
           hasBench300: hasBench300,
           prevTotal: prevTotal,
-          tradeDate: targetDate
+          tradeDate: targetDate,
+          missingMinuteCount: missingMinuteCount,
+          notice: missingMinuteCount > 0 ? ('缺 ' + missingMinuteCount + ' 只分时，暂按当日报价补齐') : ''
         };
       }
 
@@ -4721,7 +4745,7 @@
           : buildDailySeries(paper, portfolio, now, mode);
 
         var points = seriesData.points || [];
-        var notice = isDaily ? (seriesData.notice || '') : '';
+        var notice = seriesData.notice || '';
         var isSparseDaily = isDaily && (Boolean(seriesData.isSparse) || points.length <= 2);
         var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var quoteCtxForChart = null;
@@ -6384,22 +6408,61 @@
         });
       }
 
-      function fetchSingleMinute(sym) {
+      function fetchSingleMinute(sym, expectedDate) {
         var varName = 'min_' + sym.secid;
-        var url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?_var=' +
-          encodeURIComponent(varName) + '&code=' + encodeURIComponent(sym.secid);
-        return loadScript(url, 'utf-8').then(function () {
-          var payload = root[varName];
-          clearGlobal(varName);
-          var parsed = Lib.parseMinutePayload(payload, sym.secid);
-          if (parsed.date && parsed.points.length > 0) {
-            return { code: sym.code, date: parsed.date, points: parsed.points };
+        var retryDelays = [400, 1000];
+        var expected = expectedDate ? Lib.extractQuoteDate(expectedDate) : '';
+
+        function attempt(idx) {
+          var url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?_var=' +
+            encodeURIComponent(varName) + '&code=' + encodeURIComponent(sym.secid) +
+            '&_t=' + Date.now() + '_' + idx;
+          return loadScript(url, 'utf-8').then(function () {
+            var payload = root[varName];
+            clearGlobal(varName);
+            var parsed = Lib.parseMinutePayload(payload, sym.secid);
+            if (parsed.date && parsed.points.length > 0) {
+              if (expected && parsed.date < expected && idx < retryDelays.length) {
+                return new Promise(function (resolve) {
+                  setTimeout(function () { resolve(attempt(idx + 1)); }, retryDelays[idx]);
+                });
+              }
+              return { code: sym.code, date: parsed.date, points: parsed.points };
+            }
+            if (idx < retryDelays.length) {
+              return new Promise(function (resolve) {
+                setTimeout(function () { resolve(attempt(idx + 1)); }, retryDelays[idx]);
+              });
+            }
+            return null;
+          }).catch(function () {
+            clearGlobal(varName);
+            if (idx < retryDelays.length) {
+              return new Promise(function (resolve) {
+                setTimeout(function () { resolve(attempt(idx + 1)); }, retryDelays[idx]);
+              });
+            }
+            return null;
+          });
+        }
+
+        return attempt(0);
+      }
+
+      function hasMissingActiveMinutes() {
+        var activeHoldings = Lib.getActiveHoldings(PAPER);
+        var activeDate = Lib.getActiveQuoteDate(state.quotes);
+        for (var i = 0; i < activeHoldings.length; i++) {
+          var code = activeHoldings[i].code;
+          var entry = state.minutes[code];
+          if (!entry) return true;
+          var pts = Array.isArray(entry) ? entry : (Array.isArray(entry.points) ? entry.points : []);
+          if (pts.length === 0) return true;
+          if (!Array.isArray(entry) && activeDate && Lib.extractQuoteDate(entry.date || '') !== activeDate) {
+            return true;
           }
-          return null;
-        }).catch(function () {
-          clearGlobal(varName);
-          return null;
-        });
+        }
+        return false;
       }
 
       function runFetchAllMinutesOnce() {
@@ -6407,6 +6470,7 @@
         var reqSeq = ++state.minuteRequestSeq;
         state.inFlightMinuteCount += 1;
         var symbols = getAllSymbols();
+        var expectedDate = Lib.getActiveQuoteDate(state.quotes);
         var batchItems = [];
         var concurrency = 5;
         var index = 0;
@@ -6416,7 +6480,7 @@
             return Promise.resolve();
           }
           var sym = symbols[index++];
-          return fetchSingleMinute(sym).then(function (item) {
+          return fetchSingleMinute(sym, expectedDate).then(function (item) {
             if (item) batchItems.push(item);
             return worker();
           });
@@ -8085,6 +8149,9 @@
         renderLiveSummary(portfolio, false);
         renderChart(portfolio);
         updateLinkedStockVisuals();
+        if (mode === 'today' && state.hasLoadedQuotes && hasMissingActiveMinutes()) {
+          fetchAllMinutes();
+        }
       }
 
       function showRibbonTooltip(seg, text) {
