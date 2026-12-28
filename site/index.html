@@ -2855,7 +2855,27 @@
         return true;
       }
 
-      function isPostCloseQuoteConfirmed(portfolio, quoteState, now) {
+      function isValidClosingQuoteForDate(q, dateStr) {
+        return Boolean(
+          q &&
+          Number.isFinite(q.price) && q.price > 0 &&
+          Number.isFinite(q.prevClose) && q.prevClose > 0 &&
+          isClosingQuoteForDate(q, dateStr)
+        );
+      }
+
+      function hasBench300InPaper(paper) {
+        var rows = getNavRows(paper);
+        for (var i = 0; i < rows.length; i++) {
+          var r = rows[i];
+          if (r && (positiveNumber(r.bench300_nav) !== null || positiveNumber(r.h00300) !== null)) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function isPostCloseQuoteConfirmed(portfolio, quoteState, now, paperOpt) {
         if (!quoteState || quoteState.refreshFailed || quoteState.partialRefreshFailed) {
           return false;
         }
@@ -2865,13 +2885,24 @@
         var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var todayStr = formatShanghaiDate(refDate);
         var items = Array.isArray(portfolio.items) ? portfolio.items : [];
-        if (items.length === 0) {
-          return isClosingQuoteForDate(portfolio.benchRedQuote, todayStr);
-        }
         for (var i = 0; i < items.length; i++) {
           if (!items[i] || !items[i].hasQuote || !isClosingQuoteForDate(items[i], todayStr)) {
             return false;
           }
+        }
+        var redQuote = (portfolio.etfItem && portfolio.etfItem.hasQuote)
+          ? portfolio.etfItem
+          : portfolio.benchRedQuote;
+        if (!isValidClosingQuoteForDate(redQuote, todayStr)) {
+          return false;
+        }
+        var requireBench300 = Boolean(
+          portfolio.hasBench300Nav ||
+          portfolio.bench300Quote ||
+          (paperOpt && hasBench300InPaper(paperOpt))
+        );
+        if (requireBench300 && !isValidClosingQuoteForDate(portfolio.bench300Quote, todayStr)) {
+          return false;
         }
         return true;
       }
@@ -3552,12 +3583,14 @@
           sinceChangePct = initialCapital > 0 ? sinceChangeTotal / initialCapital : 0;
         }
         var allocation = computeAllocationSummary(items, cash, totalAsset);
+        var hasBench300Nav = hasBench300InPaper(paper);
 
         return {
           items: items,
           etfItem: etfItem,
           benchRedQuote: benchRedQuote,
           bench300Quote: bench300Quote,
+          hasBench300Nav: hasBench300Nav,
           cash: cash,
           allocation: allocation,
           totalAsset: totalAsset,
@@ -3752,15 +3785,74 @@
         };
       }
 
-      function resolveLiveSummary(paper, portfolio, now) {
+      function resolvePortfolioQuoteDate(portfolio) {
+        if (!portfolio) return null;
+        if (portfolio.portfolioQuoteDate) {
+          return portfolio.portfolioQuoteDate;
+        }
+        var items = Array.isArray(portfolio.items) ? portfolio.items : [];
+        if (items.length > 0) {
+          var seen = null;
+          for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            if (!it || !it.hasQuote) return null;
+            var qd = it.quoteDate || extractQuoteDate(it.timestamp || it.date || '');
+            if (!qd) return null;
+            if (seen === null) seen = qd;
+            else if (seen !== qd) return null;
+          }
+          return seen;
+        }
+        if (portfolio.latestQuoteDate) {
+          return portfolio.latestQuoteDate;
+        }
+        return portfolio.latestTimestamp ? extractQuoteDate(portfolio.latestTimestamp) : null;
+      }
+
+      function canUseLivePortfolio(paper, portfolio, now) {
+        if (!canEstimatePortfolio(portfolio)) {
+          return false;
+        }
         var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var todayStr = formatShanghaiDate(refDate);
-        var tradingNow = isTradingTime(refDate);
+        var clockPhase = getClockMarketPhase(refDate);
+        var pQuoteDate = resolvePortfolioQuoteDate(portfolio);
+        var navRows = getNavRows(paper);
+        var lastNav = navRows.length > 0 ? navRows[navRows.length - 1] : null;
+        var lastNavDate = lastNav && typeof lastNav.date === 'string' ? lastNav.date : null;
+        var hasOfficialLastTotal = Boolean(lastNav && Number.isFinite(Number(lastNav.total)));
+
+        if (clockPhase === 'trading' || clockPhase === 'lunch') {
+          if (!canEstimatePortfolio(portfolio, todayStr)) {
+            return false;
+          }
+          if (pQuoteDate && pQuoteDate !== todayStr) {
+            return false;
+          }
+        }
+
+        if (clockPhase === 'pre_open' && pQuoteDate === todayStr && hasOfficialLastTotal) {
+          return false;
+        }
+        if (pQuoteDate && pQuoteDate > todayStr && hasOfficialLastTotal) {
+          return false;
+        }
+        if (hasOfficialLastTotal && lastNavDate && pQuoteDate) {
+          if (pQuoteDate < lastNavDate) {
+            return false;
+          }
+          if (pQuoteDate <= lastNavDate && pQuoteDate < todayStr) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      function resolveLiveSummary(paper, portfolio, now) {
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var benchInfo = computeBenchmarkSummary(paper, portfolio, refDate, false);
         var bench300Info = computeBenchmarkSummary(paper, portfolio, refDate, true);
-        var canUseLive = tradingNow
-          ? canEstimatePortfolio(portfolio, todayStr)
-          : canEstimatePortfolio(portfolio);
+        var canUseLive = canUseLivePortfolio(paper, portfolio, refDate);
         if (canUseLive) {
           return {
             mode: 'live',
@@ -3804,6 +3896,11 @@
           var lastBench = benchmarkNav(lastNav.bench_nav);
           var lastBench300 = benchmarkNav(lastNav.bench300_nav);
           var mixedDates = hasMixedPortfolioQuoteDates(portfolio);
+          var pQuoteDate = resolvePortfolioQuoteDate(portfolio);
+          var quoteCtx = (portfolio && (portfolio.quotedCount > 0 || portfolio.latestQuoteDate || pQuoteDate))
+            ? { hasLoadedQuotes: true, latestQuoteDate: portfolio.latestQuoteDate || pQuoteDate }
+            : null;
+          var tradingNow = isTradingTime(refDate, quoteCtx);
           var note = '截至 ' + lastNav.date + (
             missingCount > 0
               ? ('，缺 ' + missingCount + ' 只报价')
@@ -3840,9 +3937,10 @@
       }
 
       function computeHeroRangeSummary(paper, portfolio, now, mode) {
+        var refDate = now instanceof Date ? now : new Date(now || Date.now());
         var dailyMode = isDailyMode(mode) ? mode : 'since';
         var label = getRangeLabel(dailyMode);
-        var series = buildDailySeries(paper, portfolio, now, dailyMode);
+        var series = buildDailySeries(paper, portfolio, refDate, dailyMode);
         var points = series.points || [];
         var lastPt = points.length > 0 ? points[points.length - 1] : null;
         var lastClosedPt = findLastClosedPoint(points);
@@ -3850,8 +3948,9 @@
         var navRows = getNavRows(paper);
         var inceptionTotal = navRows.length > 0 ? positiveNumber(navRows[0].total) : null;
         var inceptionFee = inceptionTotal !== null ? Math.max(0, initialCapital - inceptionTotal) : null;
-        var currentTotal = canEstimatePortfolio(portfolio)
-          ? portfolio.totalAsset
+        var liveSummary = resolveLiveSummary(paper, portfolio, refDate);
+        var currentTotal = (liveSummary.mode === 'live' || liveSummary.mode === 'fallback_nav')
+          ? liveSummary.totalAsset
           : (lastPt && Number.isFinite(lastPt.totalAsset) ? lastPt.totalAsset : null);
         var netCapitalPnl = currentTotal !== null ? (currentTotal - initialCapital) : null;
 
@@ -4195,8 +4294,13 @@
         var lastNav = navRows[navRows.length - 1];
         var pQuoteDate = portfolio && portfolio.isValuationComplete ? portfolio.portfolioQuoteDate : null;
         var isSameDayPreOpen = pQuoteDate === todayStr && clockPhase === 'pre_open';
+        var hasActivePending = resolvePendingEvents(paper, refDate).length > 0 || Boolean(
+          pQuoteDate &&
+          pQuoteDate !== todayStr &&
+          resolvePendingEvents(paper, new Date(pQuoteDate + 'T12:00:00+08:00')).length > 0
+        );
 
-        if (canEstimatePortfolio(portfolio, pQuoteDate) && baseTotal > 0 &&
+        if (!hasActivePending && canEstimatePortfolio(portfolio, pQuoteDate) && baseTotal > 0 &&
           pQuoteDate && !isSameDayPreOpen && pQuoteDate > lastNav.date && pQuoteDate <= todayStr &&
           isAdjacentTradingDate(lastNav.date, pQuoteDate, {
             paper: paper,
@@ -5893,6 +5997,8 @@
         applyQuotePollResult: applyQuotePollResult,
         hasMixedPortfolioQuoteDates: hasMixedPortfolioQuoteDates,
         canEstimatePortfolio: canEstimatePortfolio,
+        resolvePortfolioQuoteDate: resolvePortfolioQuoteDate,
+        canUseLivePortfolio: canUseLivePortfolio,
         isPostCloseQuoteConfirmed: isPostCloseQuoteConfirmed,
         resolveLiveSummary: resolveLiveSummary,
         formatStatusText: formatStatusText,
@@ -6615,27 +6721,27 @@
         }, ODO_ANIM_MS + 30);
       }
 
-      function renderStatus(portfolio) {
-        var now = new Date();
+      function renderStatus(portfolio, now) {
+        var refNow = now instanceof Date ? now : new Date();
         var quoteCtx = state.hasLoadedQuotes
           ? { hasLoadedQuotes: true, latestQuoteDate: portfolio ? portfolio.latestQuoteDate : null }
           : null;
-        state.lastMarketPhase = Lib.getMarketPhase(now, quoteCtx);
+        state.lastMarketPhase = Lib.getMarketPhase(refNow, quoteCtx);
         els.status.textContent = Lib.formatStatusText({
-          now: now,
+          now: refNow,
           hasLoadedQuotes: state.hasLoadedQuotes,
           portfolio: portfolio,
           paper: PAPER,
-          lastDataUpdatedAt: state.lastDataUpdatedAt || state.lastQuoteRefresh || now,
+          lastDataUpdatedAt: state.lastDataUpdatedAt || state.lastQuoteRefresh || refNow,
           lastSuccessAt: state.quoteState.lastSuccessAt,
           refreshFailed: state.quoteState.refreshFailed,
           partialRefreshFailed: state.quoteState.partialRefreshFailed
         });
       }
 
-      function renderDrawdownSummary(portfolio) {
-        var now = new Date();
-        var summary = Lib.computeDrawdownSummary(PAPER, portfolio, now, state.chartMode);
+      function renderDrawdownSummary(portfolio, now) {
+        var refNow = now instanceof Date ? now : new Date();
+        var summary = Lib.computeDrawdownSummary(PAPER, portfolio, refNow, state.chartMode);
         state.drawdownSummary = summary;
 
         if (els.heroDrawdown) {
@@ -6675,11 +6781,11 @@
         }
       }
 
-      function renderLiveSummary(portfolio, allowOdometer) {
-        var now = state.lastQuoteRefresh || new Date();
-        var summary = Lib.resolveLiveSummary(PAPER, portfolio, now);
-        var rangeInfo = Lib.computeHeroRangeSummary(PAPER, portfolio, now, state.chartMode);
-        renderDrawdownSummary(portfolio);
+      function renderLiveSummary(portfolio, allowOdometer, now) {
+        var refNow = now instanceof Date ? now : new Date();
+        var summary = Lib.resolveLiveSummary(PAPER, portfolio, refNow);
+        var rangeInfo = Lib.computeHeroRangeSummary(PAPER, portfolio, refNow, state.chartMode);
+        renderDrawdownSummary(portfolio, refNow);
 
         if (els.metricRangeLabel) {
           els.metricRangeLabel.textContent = rangeInfo.label;
@@ -6975,9 +7081,10 @@
         els.heroBackLive.hidden = true;
 
         var portfolio = state.latestPortfolio || computeCurrentPortfolio();
-        var liveSummary = Lib.resolveLiveSummary(PAPER, portfolio, state.lastQuoteRefresh || new Date());
+        var refNow = new Date();
+        var liveSummary = Lib.resolveLiveSummary(PAPER, portfolio, refNow);
         if (!state.hasLoadedQuotes || liveSummary.mode !== 'live') {
-          renderLiveSummary(portfolio, false);
+          renderLiveSummary(portfolio, false, refNow);
           return;
         }
 
@@ -6988,11 +7095,11 @@
           els.totalAsset.className = 'total-asset';
           els.totalAsset.textContent = targetStr;
           els.totalAsset.setAttribute('aria-label', '总资产 ' + targetStr + ' 元');
-          renderLiveSummary(portfolio, false);
+          renderLiveSummary(portfolio, false, refNow);
           return;
         }
 
-        renderLiveSummary(portfolio, false);
+        renderLiveSummary(portfolio, false, refNow);
         if (Number.isFinite(prevScrubAsset) && Math.abs(prevScrubAsset - targetAsset) >= 0.01) {
           els.totalAsset.className = 'total-asset';
           var startTime = null;
@@ -8504,8 +8611,8 @@
         var activePending = Lib.resolvePendingEvents(PAPER, refNow);
         var count = portfolio.items.filter(function (it) { return !it.isEtf; }).length;
         els.scrollHoldingsLabel.textContent = '持仓 ' + count + ' 只';
-        renderStatus(portfolio);
-        renderLiveSummary(portfolio, Boolean(allowOdometer));
+        renderStatus(portfolio, refNow);
+        renderLiveSummary(portfolio, Boolean(allowOdometer), refNow);
         renderPendingBanner(activePending);
         var pinnedDailyEst = Boolean(
           state.inspectMode === 'pinned' &&
@@ -8812,7 +8919,7 @@
             var report = result ? result.report : null;
             if (actions.isPostClosePull) {
               var confirmNow = new Date();
-              var ok = Lib.isPostCloseQuoteConfirmed(portfolio, state.quoteState, confirmNow);
+              var ok = Lib.isPostCloseQuoteConfirmed(portfolio, state.quoteState, confirmNow, PAPER);
               scheduler.completePostClosePull(ok, confirmNow);
             }
             var isCatchup = !!(report && report.needsMinuteCatchup);
@@ -8830,8 +8937,8 @@
           render(false, refNow);
         } else if (actions.phase && actions.phase !== state.lastMarketPhase) {
           var portfolio = state.latestPortfolio || computeCurrentPortfolio();
-          renderStatus(portfolio);
-          renderLiveSummary(portfolio, false);
+          renderStatus(portfolio, refNow);
+          renderLiveSummary(portfolio, false, refNow);
           if (!state.rangeLocked && state.inspectMode === 'live') {
             renderChart(portfolio);
           } else {
@@ -8891,7 +8998,7 @@
           var report = result ? result.report : null;
           if (isWeekdayClosedInit) {
             var confirmNow = new Date();
-            var ok = Lib.isPostCloseQuoteConfirmed(portfolio, state.quoteState, confirmNow);
+            var ok = Lib.isPostCloseQuoteConfirmed(portfolio, state.quoteState, confirmNow, PAPER);
             scheduler.completePostClosePull(ok, confirmNow);
           }
           if (report && report.needsMinuteCatchup) {
