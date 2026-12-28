@@ -562,7 +562,7 @@ async function run() {
   approxEqual(intraday.points[0].benchPct, 0.0, 1e-9, 'intraday 0930 bench');
   approxEqual(intraday.points[1].paperPct, 0.014, 1e-9, 'intraday 0931 paper (carry-forward)');
   approxEqual(intraday.points[1].benchPct, 0.005, 1e-9, 'intraday 0931 bench');
-  approxEqual(intraday.points[1].diffPct, 0.009, 1e-9, 'intraday 0931 diff');
+  approxEqual(intraday.points[1].diffPct, 1.014 / 1.005 - 1, 1e-9, 'intraday 0931 geometric diff');
   approxEqual(intraday.points[2].paperPct, 0.022, 1e-9, 'intraday 0932 paper');
   approxEqual(intraday.points[2].benchPct, 0.01, 1e-9, 'intraday 0932 bench');
 
@@ -1134,8 +1134,12 @@ async function run() {
   // Page copy, title, and SVG drawdown highlight markup checks
   assert(html.includes('id="hero-drawdown"'), 'page must include #hero-drawdown row');
   assert(
-    html.includes('title="从此前最高点下跌的最大幅度，按每日收盘净值计算"'),
-    'drawdown row must include exact title attribute'
+    !html.includes('按每日收盘净值计算'),
+    'drawdown row must no longer use misleading static copy 按每日收盘净值计算'
+  );
+  assert(
+    html.includes('按当前区间每日收盘点位计算'),
+    'drawdown row must explain range-based close and intraday estimate semantics'
   );
   assert(
     html.includes('最大回撤') && html.includes('id="mdd-paper"') && html.includes('id="mdd-bench"'),
@@ -1399,18 +1403,21 @@ async function run() {
   approxEqual(range1w.paperReturn, 1.20 / 1.25 - 1, 1e-9, '1w range measurement paperReturn');
   approxEqual(range1w.benchReturn, 1.26 / 1.20 - 1, 1e-9, '1w range measurement benchReturn');
 
-  // 22b. 1m view (cutoff 2026-11-21 -> slices 2026-12-14..2026-12-21) & 1y view (cutoff 2025-12-21)
+  // 22b. 1m view (cutoff 2026-11-21 -> anchors on 2026-11-20 close) & 1y view (cutoff 2025-12-21 -> anchors on 2025-12-15 close)
   const s1m = Lib.buildDailySeries(multiYearPaper, portFull, closedRef, '1m');
   assert.strictEqual(s1m.isInsufficient, false);
-  assert.strictEqual(s1m.points[0].date, '2026-12-14');
+  assert.strictEqual(s1m.points[0].date, '2026-11-20');
+  assert.strictEqual(s1m.rangeStartDate, '2026-11-20');
   approxEqual(s1m.points[0].paperPct, 0, 1e-9, '1m start paperPct');
   approxEqual(s1m.points[0].benchPct, 0, 1e-9, '1m start benchPct');
+  approxEqual(s1m.points[s1m.points.length - 1].paperPct, 1.375 / 1.20 - 1, 1e-9, '1m end paperPct rebased');
 
   const s1y = Lib.buildDailySeries(multiYearPaper, portFull, closedRef, '1y');
   assert.strictEqual(s1y.isInsufficient, false);
-  assert.strictEqual(s1y.points[0].date, '2026-06-01');
+  assert.strictEqual(s1y.points[0].date, '2025-12-15');
+  assert.strictEqual(s1y.rangeStartDate, '2025-12-15');
   approxEqual(s1y.points[0].paperPct, 0, 1e-9, '1y start paperPct');
-  approxEqual(s1y.points[s1y.points.length - 1].paperPct, 1.375 / 0.88 - 1, 1e-9, '1y end paperPct rebased');
+  approxEqual(s1y.points[s1y.points.length - 1].paperPct, 1.375 / 1.10 - 1, 1e-9, '1y end paperPct rebased');
 
   const levels300 = [1.0, 1.10, 0.90, 1.15, 1.20, 1.08, 1.26];
   const paper300 = {
@@ -1418,7 +1425,7 @@ async function run() {
     nav: multiYearPaper.nav.map((row, i) => ({ ...row, bench300_nav: levels300[i] })),
   };
   for (const [mode, baseRed, base300] of [
-    ['1w', 1.20, 1.20], ['1m', 1.20, 1.20], ['1y', 1.00, 0.90], ['since', 1.00, 1.00],
+    ['1w', 1.20, 1.20], ['1m', 1.10, 1.15], ['1y', 1.05, 1.10], ['since', 1.00, 1.00],
   ]) {
     const chart = Lib.renderChartModel(mode, paper300, portFull, {}, closedRef);
     const end = chart.points[chart.points.length - 1];
@@ -1442,7 +1449,7 @@ async function run() {
   assert(Lib.formatPinnedAriaLabel('1w', s300.points[1], pin300).includes('同样的钱买沪深300'));
   const range300 = Lib.computeRangeMetrics(s300.points, 1, 0);
   approxEqual(range300.bench300Return, -0.10, 1e-9, '1w CSI 300 range return');
-  approxEqual(range300.diff300Return, 0.06, 1e-9, '1w CSI 300 range difference');
+  approxEqual(range300.diff300Return, (1 + range300.paperReturn) / (1 + range300.bench300Return) - 1, 1e-9, '1w CSI 300 geometric range excess');
   assert.strictEqual(Lib.hasPaperNavChanged(multiYearPaper, paper300), true);
   const tradingRef300 = new Date('2026-12-22T10:30:00+08:00');
   const tradingPort300 = Lib.computePortfolio(
@@ -1452,7 +1459,16 @@ async function run() {
   const summary300 = Lib.computeBenchmarkSummary(paper300, tradingPort300, tradingRef300, true);
   assert.strictEqual(summary300.isEstimated, true);
   approxEqual(summary300.pct, 1.26 * 0.97 - 1, 1e-9, 'CSI 300 estimate uses 510300');
-  assert.strictEqual(Lib.computeDrawdownSummary(paper300, tradingPort300, tradingRef300, 'since').bench300Estimated, true);
+  const dd300TradingNotDeeper = Lib.computeDrawdownSummary(paper300, tradingPort300, tradingRef300, 'since');
+  assert.strictEqual(dd300TradingNotDeeper.includesEstimate, true);
+  assert.strictEqual(dd300TradingNotDeeper.bench300Estimated, false, 'intraday -3% does not breach closed -18.18% MDD');
+  const tradingPort300Crash = Lib.computePortfolio(
+    PAPER,
+    buildCompleteQuotes(PAPER, '20261222103000', { etfPct: 0.01, etf300Pct: -0.25 })
+  );
+  const dd300TradingDeeper = Lib.computeDrawdownSummary(paper300, tradingPort300Crash, tradingRef300, 'since');
+  assert.strictEqual(dd300TradingDeeper.bench300Estimated, true, 'intraday -25% breaches closed MDD');
+  approxEqual(dd300TradingDeeper.closed.bench300.mdd, 0.90 / 1.10 - 1, 1e-9, 'closed bench300 MDD preserved');
 
   const oldModel300 = Lib.renderChartModel('1w', multiYearPaper, portFull, {}, closedRef);
   assert.strictEqual(oldModel300.hasBench300, false);
@@ -3181,6 +3197,392 @@ async function run() {
     'index.html must rename section to 分红入账 and include #dividends-summary');
   assert(html.includes('id="metric-since-pending"') && html.includes('id="hero-pending-notice"'),
     'index.html must include hero pending ex-dividend notice elements');
+  assert(html.includes('id="hero-capital-pnl"') && html.includes('id="summary-excess"') && html.includes('id="metric-range-label"'),
+    'index.html must include hero capital PnL, range label, and excess metric elements');
+
+  // 31. Regression suite: 2026-12-23 benchmark, raw-ratio precision, 4-way consistency, geometric excess, 6-col table, benchmark fallback, prev-day total, drawdown dual口径
+  // 31a. 2026-12-23 real PAPER.nav regression
+  const navUpToDec23 = PAPER.nav.filter((r) => r.date <= '2026-12-23');
+  assert(navUpToDec23.length >= 2 && navUpToDec23[navUpToDec23.length - 1].date === '2026-12-23',
+    'Expected PAPER.nav to include 2026-12-23');
+  const paperDec23 = { ...PAPER, nav: navUpToDec23, latest_nav: navUpToDec23[navUpToDec23.length - 1] };
+  const closedDec23 = new Date('2026-12-23T18:00:00+08:00');
+  const dec23Port = { ...portFull, allFailed: false, totalAsset: 1027828.53 };
+  const heroSinceDec23 = Lib.computeHeroRangeSummary(paperDec23, dec23Port, closedDec23, 'since');
+
+  approxEqual(heroSinceDec23.paperPct, 1027828.53 / 999257.53 - 1, 1e-12, '2026-12-23 raw paperPct');
+  approxEqual(heroSinceDec23.benchPct, 12221.27 / 12070.82 - 1, 1e-12, '2026-12-23 raw benchPct');
+  approxEqual(heroSinceDec23.bench300Pct, 5928.25 / 6047.49 - 1, 1e-12, '2026-12-23 raw bench300Pct');
+  approxEqual(heroSinceDec23.excessPct, (1 + heroSinceDec23.paperPct) / (1 + heroSinceDec23.benchPct) - 1, 1e-12, '2026-12-23 geometric excess');
+  approxEqual(heroSinceDec23.excess300Pct, (1 + heroSinceDec23.paperPct) / (1 + heroSinceDec23.bench300Pct) - 1, 1e-12, '2026-12-23 geometric excess300');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.paperPct), '+2.86%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.benchPct), '+1.25%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.excessPct), '+1.59%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.bench300Pct), '-1.97%');
+  assert.strictEqual(Lib.formatSignedPct(heroSinceDec23.excess300Pct), '+4.93%');
+  approxEqual(heroSinceDec23.netCapitalPnl, 27828.53, 1e-6, '2026-12-23 net capital PnL');
+  assert.strictEqual(Lib.formatSignedMoney(heroSinceDec23.netCapitalPnl), '+27,828.53');
+  approxEqual(heroSinceDec23.inceptionFee, 742.47, 1e-6, '2026-12-23 inception fee');
+
+  const chartSinceDec23 = Lib.renderChartModel('since', paperDec23, dec23Port, {}, closedDec23);
+  const dec23EndPt = chartSinceDec23.points[chartSinceDec23.points.length - 1];
+  const dec23Pin = Lib.pinnedValues('since', dec23EndPt, chartSinceDec23.pinCtx);
+  assert.strictEqual(Lib.formatMoney(dec23Pin.paperValue), '1,027,828.53');
+  assert.strictEqual(Lib.formatMoney(dec23Pin.benchValue), '1,011,712.22', 'must eliminate 36.03 rounding drift');
+  assert.strictEqual(Lib.formatMoney(dec23Pin.bench300Value), '979,554.90');
+
+  // 31b. 4-way exact algebraic consistency across 1w / 1m / 1y / since
+  for (const mode of ['1w', '1m', '1y', 'since']) {
+    const hero = Lib.computeHeroRangeSummary(paperDec23, dec23Port, closedDec23, mode);
+    const chart = Lib.renderChartModel(mode, paperDec23, dec23Port, {}, closedDec23);
+    const startPt = chart.points[0];
+    const endPt = chart.points[chart.points.length - 1];
+    const startPin = Lib.pinnedValues(mode, startPt, chart.pinCtx);
+    const endPin = Lib.pinnedValues(mode, endPt, chart.pinCtx);
+    const baseTotal = chart.pinCtx.baseTotal;
+
+    approxEqual(hero.paperPct, endPt.paperPct, 1e-12, `${mode} hero vs chart paperPct`);
+    approxEqual(hero.benchPct, endPt.benchPct, 1e-12, `${mode} hero vs chart benchPct`);
+    approxEqual(hero.bench300Pct, endPt.bench300Pct, 1e-12, `${mode} hero vs chart bench300Pct`);
+    approxEqual(hero.excessPct, endPt.diffPct, 1e-12, `${mode} hero vs chart excessPct`);
+    approxEqual(hero.excess300Pct, endPt.diff300Pct, 1e-12, `${mode} hero vs chart excess300Pct`);
+
+    approxEqual(endPin.paperValue / baseTotal - 1, hero.paperPct, 1e-12, `${mode} pin paperValue ratio`);
+    approxEqual(endPin.benchValue / baseTotal - 1, hero.benchPct, 1e-12, `${mode} pin benchValue ratio`);
+    approxEqual(endPin.paperValue / endPin.benchValue - 1, hero.excessPct, 1e-12, `${mode} pin excess ratio`);
+    approxEqual(endPin.bench300Value / baseTotal - 1, hero.bench300Pct, 1e-12, `${mode} pin bench300Value ratio`);
+    approxEqual(endPin.paperValue / endPin.bench300Value - 1, hero.excess300Pct, 1e-12, `${mode} pin excess300 ratio`);
+
+    assert.strictEqual(startPin.diff, 0, `${mode} range start pin diff must be strictly 0`);
+    assert.strictEqual(startPin.diff300, 0, `${mode} range start pin diff300 must be strictly 0`);
+
+    // Verify last row of chart data table matches hero summary formatted values
+    const rowMatches = [...chart.tableHtml.matchAll(/<tr>([\s\S]*?)<\/tr>/g)];
+    const lastRowCells = [...rowMatches[rowMatches.length - 1][1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+    assert.strictEqual(lastRowCells.length, 6, `${mode} data table must have 6 columns`);
+    assert.strictEqual(lastRowCells[1], Lib.formatSignedPct(hero.paperPct), `${mode} table paperPct`);
+    assert.strictEqual(lastRowCells[2], Lib.formatSignedPct(hero.benchPct), `${mode} table benchPct`);
+    assert.strictEqual(lastRowCells[3], Lib.formatSignedPct(hero.excessPct), `${mode} table excessPct`);
+    assert.strictEqual(lastRowCells[4], Lib.formatSignedPct(hero.bench300Pct), `${mode} table bench300Pct`);
+    assert.strictEqual(lastRowCells[5], Lib.formatSignedPct(hero.excess300Pct), `${mode} table excess300Pct`);
+  }
+
+  // 31c. Fallback when legacy nav rows omit raw columns (total / h00922 / h00300)
+  const legacyNoRawPaper = {
+    ...PAPER,
+    nav: [
+      { date: '2026-12-08', nav: 1.0, bench_nav: 1.0, bench300_nav: null },
+      { date: '2026-12-09', nav: 1.02, bench_nav: 1.01, bench300_nav: 0.99 },
+    ],
+  };
+  const legacyHero = Lib.computeHeroRangeSummary(legacyNoRawPaper, { allFailed: true }, new Date('2026-12-09T18:00:00+08:00'), 'since');
+  approxEqual(legacyHero.paperPct, 0.02, 1e-12, 'legacy fallback paperPct');
+  approxEqual(legacyHero.benchPct, 0.01, 1e-12, 'legacy fallback benchPct');
+  approxEqual(legacyHero.bench300Pct, -0.01, 1e-12, 'legacy fallback bench300Pct when row0 is null');
+  approxEqual(legacyHero.excessPct, 1.02 / 1.01 - 1, 1e-12, 'legacy fallback geometric excess');
+
+  // 31d. Data table column order (6 columns with 300, 4 columns without 300)
+  const extractHeaders = (tableHtml) => [...tableHtml.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1]);
+  assert.deepStrictEqual(
+    extractHeaders(chartSinceDec23.tableHtml),
+    ['日期', '模拟盘', '中证红利', '对红利超额', '沪深300', '对300超额'],
+    'daily data table header order with CSI 300'
+  );
+  assert.deepStrictEqual(
+    extractHeaders(todayModel300.tableHtml),
+    ['时间', '模拟盘', '中证红利 ETF', '对红利超额', '沪深300 ETF', '对300超额'],
+    'intraday data table header order with CSI 300 ETF'
+  );
+  const no300TableHtml = Lib.buildChartDataTableHtml('since', [
+    { label: '2026-12-08', paperPct: 0, benchPct: 0, diffPct: 0, bench300Pct: null, diff300Pct: null },
+  ]);
+  assert.deepStrictEqual(
+    extractHeaders(no300TableHtml),
+    ['日期', '模拟盘', '中证红利', '对红利超额'],
+    'data table hides last 2 columns when CSI 300 is absent'
+  );
+
+  // 31e. Benchmark fallback when 510300 or 515080 estimate is missing/stale on an estimated day
+  for (const pCase of [port300MissingTs, port300StaleDate]) {
+    const tRef = new Date('2027-01-04T10:30:00+08:00');
+    const b300Fallback = Lib.computeBenchmarkSummary(holidayPaper, pCase, tRef, true);
+    assert.strictEqual(b300Fallback.isEstimated, false, '510300 fallback must not be marked estimated');
+    approxEqual(b300Fallback.pct, 0.025, 1e-12, '510300 must fall back to last closed return instead of null');
+    const heroFallback300 = Lib.computeHeroRangeSummary(holidayPaper, pCase, tRef, 'since');
+    assert.strictEqual(heroFallback300.paperEstimated, true, 'paper remains estimated');
+    assert.strictEqual(heroFallback300.benchEstimated, true, '515080 remains estimated');
+    assert(Number.isFinite(heroFallback300.excessPct), 'excessPct computed when paper and 515080 share estimated point');
+    assert.strictEqual(heroFallback300.excessEstimated, true);
+    approxEqual(heroFallback300.bench300Pct, 0.025, 1e-12, 'hero bench300Pct falls back to last closed point');
+    assert.strictEqual(heroFallback300.bench300Estimated, false, 'hero bench300Estimated is false on fallback');
+    assert.strictEqual(heroFallback300.excess300Pct, null, 'excess300Pct must be null to avoid mixing estimated paper with closed 300');
+  }
+  const zeroEtfFallbackPaper = {
+    ...holidayPaper,
+    etf: { ...holidayPaper.etf, shares: 0 },
+  };
+  const port515080Stale = {
+    ...Lib.computePortfolio(
+      zeroEtfFallbackPaper,
+      buildCompleteQuotes(zeroEtfFallbackPaper, '20270104103000', { etfPct: 0.012, etf300Pct: 0.008 })
+    ),
+    etfItem: { code: zeroEtfFallbackPaper.etf.code, shares: 0, isEtf: true, hasQuote: true, dayPct: 0.012, quoteDate: '2026-12-31' },
+  };
+  const tRefFallback = new Date('2027-01-04T10:30:00+08:00');
+  const heroFallbackMain = Lib.computeHeroRangeSummary(zeroEtfFallbackPaper, port515080Stale, tRefFallback, 'since');
+  approxEqual(heroFallbackMain.benchPct, 0.02, 1e-12, 'hero benchPct falls back to last closed point when 515080 is stale');
+  assert.strictEqual(heroFallbackMain.benchEstimated, false);
+  assert.strictEqual(heroFallbackMain.excessPct, null, 'excessPct must be null when 515080 falls back to closed point');
+  assert.strictEqual(heroFallbackMain.excessEstimated, false);
+
+  // 31f. Previous trading day total denominator resolution (adjacent day, Fri->Mon, post-close same-day nav,
+  //      non-holding 510300 future date isolation, mixed/future holding dates, official holidays vs missed trading days, 2028+ ex-div, pending ex-div)
+  const buildAllQuotesForDate = (yyyymmdd, etfPrevCloseOverride) => {
+    const qMap = {};
+    for (const h of PAPER.holdings) {
+      qMap[h.code] = {
+        code: h.code, name: h.name, price: h.cost * 1.01, prevClose: h.cost,
+        change: h.cost * 0.01, changePct: 0.01, timestamp: `${yyyymmdd}103000`,
+      };
+    }
+    const etfPrev = etfPrevCloseOverride != null ? etfPrevCloseOverride : PAPER.etf.cost;
+    qMap[PAPER.etf.code] = {
+      code: PAPER.etf.code, name: PAPER.etf.name, price: etfPrev * 1.01, prevClose: etfPrev,
+      change: etfPrev * 0.01, changePct: 0.01, timestamp: `${yyyymmdd}103000`,
+    };
+    return qMap;
+  };
+
+  // Adjacent weekday (2026-12-23 quotes against nav ending 2026-12-22 -> uses 2026-12-22 official total)
+  const paperUpToDec22 = { ...PAPER, nav: PAPER.nav.filter((r) => r.date <= '2026-12-22') };
+  const dec22Total = paperUpToDec22.nav[paperUpToDec22.nav.length - 1].total;
+  const quotesDec23 = buildAllQuotesForDate('20261223');
+  const nowDec23 = new Date('2026-12-23T10:30:00+08:00');
+  const portDec23Official = Lib.computePortfolio(paperUpToDec22, quotesDec23, nowDec23);
+  approxEqual(portDec23Official.prevTotalAsset, dec22Total, 1e-6, 'adjacent weekday uses prev nav total');
+  const minsDec23 = {};
+  for (const h of PAPER.holdings) minsDec23[h.code] = [{ time: '0930', price: h.cost * 1.01 }];
+  minsDec23[PAPER.etf.code] = [{ time: '0930', price: PAPER.etf.cost * 1.01 }];
+  const intradayDec23 = Lib.buildIntradaySeries(paperUpToDec22, quotesDec23, minsDec23, nowDec23);
+  approxEqual(intradayDec23.prevTotal, dec22Total, 1e-6, 'buildIntradaySeries uses prev nav total');
+  const todayModelDec23 = Lib.renderChartModel('today', paperUpToDec22, portDec23Official, minsDec23, nowDec23);
+  approxEqual(todayModelDec23.pinCtx.prevTotal, dec22Total, 1e-6, 'renderChartModel(today) uses prev nav total');
+
+  // Post-close same-day nav already written (2026-12-23 quotes against nav ending 2026-12-23 -> still takes 2026-12-22 total)
+  const portDec23PostClose = Lib.computePortfolio(paperDec23, quotesDec23, new Date('2026-12-23T17:30:00+08:00'));
+  approxEqual(portDec23PostClose.prevTotalAsset, dec22Total, 1e-6, 'post-close same-day nav must take second-to-last row total');
+
+  // Non-holding 510300 reporting future date 2026-12-28 on 2026-12-23 must NOT pollute prevTotalAsset
+  const quotesDec23WithFuture300 = {
+    ...quotesDec23,
+    '510300': {
+      code: '510300', name: '沪深300ETF', price: 4.1, prevClose: 4.0,
+      change: 0.1, changePct: 0.025, timestamp: '20261228103000',
+    },
+  };
+  const portDec23Future300 = Lib.computePortfolio(paperDec23, quotesDec23WithFuture300, new Date('2026-12-23T17:30:00+08:00'));
+  approxEqual(portDec23Future300.prevTotalAsset, dec22Total, 1e-6, 'future 510300 timestamp must not pollute prevTotalAsset');
+
+  // Mixed holding quote dates -> must fallback to null
+  const quotesMixedDate = {
+    ...quotesDec23,
+    [PAPER.holdings[0].code]: { ...quotesDec23[PAPER.holdings[0].code], timestamp: '20261222150000' },
+  };
+  assert.strictEqual(Lib.resolvePrevTradingDayTotal(paperUpToDec22, quotesMixedDate, { now: nowDec23 }), null, 'mixed holding dates must fallback to null');
+
+  // Future quote date on all holdings relative to now -> must fallback to null
+  assert.strictEqual(
+    Lib.resolvePrevTradingDayTotal(paperUpToDec22, buildAllQuotesForDate('20261224'), { now: nowDec23 }),
+    null,
+    'future holding quoteDate > now must fallback to null'
+  );
+
+  // Friday -> Monday (2026-12-21 quotes against nav ending 2026-12-18 -> uses 2026-12-18 total)
+  const paperUpToDec18 = { ...PAPER, nav: PAPER.nav.filter((r) => r.date <= '2026-12-18') };
+  const dec18Total = paperUpToDec18.nav[paperUpToDec18.nav.length - 1].total;
+  const quotesDec21 = buildAllQuotesForDate('20261221');
+  approxEqual(Lib.resolvePrevTradingDayTotal(paperUpToDec18, quotesDec21), dec18Total, 1e-6, 'Fri->Mon uses Friday nav total');
+
+  // Official CN holiday (2026-12-31 -> 2027-01-04, with 2027-01-01 in CN_MARKET_HOLIDAYS) -> accepted
+  const quotesJan04 = buildAllQuotesForDate('20270104');
+  approxEqual(
+    Lib.resolvePrevTradingDayTotal(holidayPaper, quotesJan04, { now: new Date('2027-01-04T10:30:00+08:00') }),
+    1030000,
+    1e-6,
+    'official holiday gap (2026-12-31 -> 2027-01-04) accepted via CN_MARKET_HOLIDAYS'
+  );
+
+  // Custom paper.holidays -> accepted; non-holiday missed trading day (2026-12-23 -> 2026-12-29) -> rejected even if ETF prevClose matches
+  const dec23EtfPrice = 105391.8 / PAPER.etf.shares;
+  const quotesDec29MatchEtf = buildAllQuotesForDate('20261229', dec23EtfPrice);
+  assert.strictEqual(
+    Lib.resolvePrevTradingDayTotal(paperDec23, quotesDec29MatchEtf, { now: new Date('2026-12-29T10:30:00+08:00') }),
+    null,
+    'non-holiday missed trading days (2026-12-23 -> 2026-12-29) must be rejected even when ETF prevClose matches'
+  );
+  const paperCustomHoliday = {
+    ...paperDec23,
+    holidays: ['2026-12-24', '2026-12-25', '2026-12-28'],
+  };
+  approxEqual(
+    Lib.resolvePrevTradingDayTotal(paperCustomHoliday, quotesDec29MatchEtf, { now: new Date('2026-12-29T10:30:00+08:00') }),
+    1027828.53,
+    1e-6,
+    'custom paper.holidays gap accepted'
+  );
+
+  // 2028+ fallback verifyPrevCloseContinuity with same-day booked ex-dividend event
+  const paper2028 = {
+    ...PAPER,
+    holdings: [{ code: '601919', name: '中远海控', shares: 1000, cost: 10 }],
+    etf: { code: '515080', name: '红利ETF', shares: 10000, cost: 1.5 },
+    events: [{ code: '515080', ex_date: '2028-01-04', cash_per_share: 0.05, extra_shares: 0, net_cash: 500 }],
+    nav: [
+      { date: '2027-12-31', total: 26000, stock_value: 10000, etf_value: 15000, nav: 1.0, bench_nav: 1.0, bench300_nav: 1.0 },
+    ],
+  };
+  const quotes2028ExDiv = {
+    '601919': { code: '601919', price: 10.1, prevClose: 10.0, change: 0.1, changePct: 0.01, timestamp: '20280104103000' },
+    '515080': { code: '515080', price: 1.46, prevClose: 1.45, change: 0.01, changePct: 0.01 / 1.45, timestamp: '20280104103000' },
+  };
+  approxEqual(
+    Lib.resolvePrevTradingDayTotal(paper2028, quotes2028ExDiv, { now: new Date('2028-01-04T10:30:00+08:00') }),
+    26000,
+    1e-6,
+    '2028+ continuity check accounts for same-day booked ex-dividend offset'
+  );
+
+  // Historical quote date older than lastNav.date -> fallback null
+  const quotesStaleOld = buildAllQuotesForDate('20261210');
+  assert.strictEqual(Lib.resolvePrevTradingDayTotal(paperDec23, quotesStaleOld), null, 'quoteDate < lastNav.date must fallback to null');
+
+  // Unbooked pending ex-dividend event on quoteDate -> fallback null
+  const paperPendingDec23 = {
+    ...paperUpToDec22,
+    pending_events: [{ code: '601919', name: '中远海控', ex_date: '2026-12-23', cash_per_share: 0.5, tax_rate: 0.1, net_cash: 1215, extra_shares: 0 }],
+  };
+  assert.strictEqual(Lib.resolvePrevTradingDayTotal(paperPendingDec23, quotesDec23), null, 'unbooked ex-dividend on quoteDate must fallback to null');
+
+  // 31g. Drawdown dual-metric behavior (intraday estimate not breaching vs breaching closed MDD)
+  const portFlat = {
+    allFailed: false,
+    isValuationComplete: true,
+    portfolioQuoteDate: '2026-12-11',
+    totalAsset: 1100000, // est nav = 1.10 -> dd from 1.2 = -8.33%, shallower than closed -15%
+    etfItem: { hasQuote: true, dayPct: 0.02, quoteDate: '2026-12-11' }, // est bench = 1.0098 -> dd from 1.1 = -8.2%, shallower than closed -10%
+  };
+  const ddNotBreached = Lib.computeDrawdownSummary(mddPaper, portFlat, new Date('2026-12-11T10:30:00+08:00'));
+  assert.strictEqual(ddNotBreached.includesEstimate, true);
+  assert.strictEqual(ddNotBreached.paperEstimated, false, 'shallow intraday dip must not flag paperEstimated');
+  assert.strictEqual(ddNotBreached.benchEstimated, false, 'shallow intraday dip must not flag benchEstimated');
+  approxEqual(ddNotBreached.paper.mdd, ddNotBreached.closed.paper.mdd, 1e-12);
+  approxEqual(ddNotBreached.bench.mdd, ddNotBreached.closed.bench.mdd, 1e-12);
+
+  // 31. CSS .metrics[hidden] & non-blocking Google Fonts loading
+  const styleContent = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n');
+  assert(
+    /\.metrics\[hidden\][\s\S]*?\{[^}]*display\s*:\s*none\b/i.test(styleContent),
+    '<style> must declare display: none for .metrics[hidden]'
+  );
+  const headHtml = html.slice(html.indexOf('<head>'), html.indexOf('</head>'));
+  assert(
+    /<link[^>]*href="https:\/\/fonts\.googleapis\.com\/css2\?family=Geist:wght@300;400;500&display=swap"[^>]*media="print"[^>]*onload="this\.media='all'"/i.test(headHtml),
+    '<head> must load Google Fonts non-blockingly via media="print" + onload'
+  );
+  assert(
+    /<noscript>\s*<link[^>]*href="https:\/\/fonts\.googleapis\.com\/css2\?family=Geist:wght@300;400;500&display=swap"[^>]*rel="stylesheet"[^>]*>\s*<\/noscript>/i.test(headHtml),
+    '<head> must include <noscript> stylesheet fallback for Google Fonts'
+  );
+  assert(
+    styleContent.includes('font-variant-numeric: tabular-nums') && styleContent.includes('sans-serif'),
+    '<style> must retain tabular-nums and sans-serif fallback'
+  );
+
+  // 32. Long holiday (7+ calendar days) natural range slicing for 1w (both intraday estimate & formal close)
+  const longHolidayPaper = {
+    ...PAPER,
+    inception_date: '2026-08-03',
+    nav: [
+      { date: '2026-08-03', total: 1000000, nav: 1.00, bench_nav: 1.00, bench300_nav: 1.00, excess: 0 },
+      { date: '2026-09-29', total: 1050000, nav: 1.05, bench_nav: 1.03, bench300_nav: 1.02, excess: 0.02 },
+      { date: '2026-09-30', total: 1060000, nav: 1.06, bench_nav: 1.04, bench300_nav: 1.03, excess: 0.02 },
+    ],
+  };
+  // 32a. First trading day after 8-day National Day holiday (2026-10-08 intraday estimate, matching CN_MARKET_HOLIDAYS)
+  const postHolidayPort = {
+    allFailed: false,
+    isValuationComplete: true,
+    portfolioQuoteDate: '2026-10-08',
+    latestQuoteDate: '2026-10-08',
+    totalAsset: 1081200, // +2% vs 2026-09-30 (1.06 -> 1.0812)
+    etfItem: { hasQuote: true, dayPct: 0.01, quoteDate: '2026-10-08', timestamp: '20261008103000' },
+    bench300Quote: { changePct: 0.015, quoteDate: '2026-10-08', timestamp: '20261008103000' },
+  };
+  const sHolidayEst = Lib.buildDailySeries(longHolidayPaper, postHolidayPort, new Date('2026-10-08T10:30:00+08:00'), '1w');
+  assert.strictEqual(sHolidayEst.isInsufficient, false, 'post-holiday 1w must not be marked insufficient');
+  assert.strictEqual(sHolidayEst.points.length, 2, 'post-holiday intraday 1w must have >= 2 points (pre-holiday close + today est)');
+  assert.strictEqual(sHolidayEst.points[0].date, '2026-09-30');
+  assert.strictEqual(sHolidayEst.points[0].isEstimated, false);
+  approxEqual(sHolidayEst.points[0].paperPct, 0, 1e-9, 'pre-holiday baseline rebased to 0');
+  assert.strictEqual(sHolidayEst.points[1].date, '2026-10-08');
+  assert.strictEqual(sHolidayEst.points[1].isEstimated, true);
+  approxEqual(sHolidayEst.points[1].paperPct, 0.02, 1e-6, 'post-holiday intraday estimate shows real +2% return');
+  approxEqual(sHolidayEst.points[1].benchPct, 0.01, 1e-6, 'post-holiday bench estimate shows +1%');
+  approxEqual(sHolidayEst.points[1].bench300Pct, 0.015, 1e-6, 'post-holiday bench300 estimate shows +1.5%');
+
+  // 32b. First trading day after 12-day Spring Festival holiday (formal close)
+  const springPaper = {
+    ...longHolidayPaper,
+    nav: [
+      ...longHolidayPaper.nav,
+      { date: '2027-02-05', total: 1100000, nav: 1.10, bench_nav: 1.08, bench300_nav: 1.05, excess: 0.02 },
+      { date: '2027-02-17', total: 1133000, nav: 1.133, bench_nav: 1.0908, bench300_nav: 1.071, excess: 0.0422 },
+    ],
+  };
+  const sSpringClose = Lib.buildDailySeries(springPaper, postHolidayPort, new Date('2027-02-17T18:00:00+08:00'), '1w');
+  assert.strictEqual(sSpringClose.isInsufficient, false);
+  assert.strictEqual(sSpringClose.points.length, 2, '12-day holiday close 1w must have 2 points');
+  assert.strictEqual(sSpringClose.points[0].date, '2027-02-05');
+  assert.strictEqual(sSpringClose.points[1].date, '2027-02-17');
+  approxEqual(sSpringClose.points[0].paperPct, 0, 1e-9);
+  approxEqual(sSpringClose.points[1].paperPct, 0.03, 1e-9, 'post-Spring Festival formal close shows real +3% return');
+
+  // 33. SVG display="none" layers & CSI 300 crosshair dots markup + pointKey / findPointIndexByKey
+  const chartWith300 = Lib.renderChartModel('1w', paper300, portFull, {}, closedRef);
+  for (const cls of [
+    'chart-pin-layer',
+    'chart-crosshair',
+    'chart-range-layer',
+    'chart-mdd-band-layer',
+    'chart-mdd-dots-layer',
+  ]) {
+    assert(
+      new RegExp(`<g[^>]*class="${cls}"[^>]*display="none"`).test(chartWith300.svgHtml),
+      `SVG parent <g class="${cls}"> must hide via display="none"`
+    );
+  }
+  assert(!chartWith300.svgHtml.includes('visibility="hidden"'), 'Chart SVG must not use visibility="hidden"');
+  assert(
+    chartWith300.svgHtml.includes('class="chart-dot-bench300"') &&
+    chartWith300.svgHtml.includes('class="chart-dot-start-bench300"'),
+    'Crosshair SVG must render .chart-dot-bench300 and .chart-dot-start-bench300 when CSI 300 data exists'
+  );
+
+  assert.strictEqual(Lib.pointKey('today', { time: '1000', label: '10:00' }), '1000');
+  assert.strictEqual(Lib.pointKey('1w', { date: '2026-12-22', isEstimated: true }), '2026-12-22',
+    'Daily pointKey must omit :est suffix for smooth est -> formal close transition');
+  assert.strictEqual(Lib.pointKey('1w', { date: '2026-12-22', isEstimated: false }), '2026-12-22');
+  assert.strictEqual(
+    Lib.findPointIndexByKey('1w', [{ date: '2026-12-21' }, { date: '2026-12-22', isEstimated: false }], '2026-12-22'),
+    1
+  );
+  assert.strictEqual(
+    Lib.findPointIndexByKey('1w', [{ date: '2026-12-21' }, { date: '2026-12-22' }], '2026-12-10'),
+    -1
+  );
+
+  // 34. End-to-end interactive UI controller tests in Node vm with lightweight DOM stub
+  await testInteractiveDomController(html, PAPER);
 
   // 38. Round-6 regression: in-flight quotesRunner/minutesRunner during onReloadApplied holdings change + mobile .metric wrap
   {
@@ -3384,6 +3786,708 @@ async function run() {
   }
 
   console.log('selftest passed: all assertions succeeded.');
+}
+
+function createDomHarness(html, initialPaper, initialNowIso) {
+  let currentNowMs = new Date(initialNowIso).getTime();
+  class MockDate extends Date {
+    constructor(...args) {
+      if (args.length === 0) super(currentNowMs);
+      else super(...args);
+    }
+    static now() {
+      return currentNowMs;
+    }
+  }
+
+  function makeClassList(el) {
+    const set = new Set();
+    return {
+      add(...names) { names.forEach((n) => n && set.add(n)); el._syncClass(set); },
+      remove(...names) { names.forEach((n) => set.delete(n)); el._syncClass(set); },
+      toggle(name, force) {
+        if (force === undefined) {
+          if (set.has(name)) set.delete(name); else set.add(name);
+        } else if (force) set.add(name);
+        else set.delete(name);
+        el._syncClass(set);
+      },
+      contains(name) { return set.has(name); },
+      _setFromString(str) {
+        set.clear();
+        String(str || '').trim().split(/\s+/).filter(Boolean).forEach((n) => set.add(n));
+      },
+    };
+  }
+
+  function matchesSelector(node, sel) {
+    if (!node || !sel) return false;
+    if (sel.startsWith('.')) {
+      const cls = sel.slice(1);
+      return node.classList.contains(cls);
+    }
+    if (sel.startsWith('#')) {
+      return node.id === sel.slice(1);
+    }
+    if (sel === 'tr[data-code]') {
+      return node.tagName === 'TR' && Boolean(node.dataset.code);
+    }
+    return node.tagName === sel.toUpperCase();
+  }
+
+  const byId = new Map();
+  let doc;
+
+  function createEl(tag, opts = {}) {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      id: opts.id || '',
+      attributes: Object.create(null),
+      dataset: Object.create(null),
+      style: Object.create(null),
+      hidden: Boolean(opts.hidden),
+      textContent: '',
+      _innerHTML: '',
+      children: [],
+      parentNode: null,
+      listeners: Object.create(null),
+      clientWidth: opts.clientWidth != null ? opts.clientWidth : 1000,
+      clientHeight: opts.clientHeight != null ? opts.clientHeight : 400,
+      offsetWidth: 100,
+      offsetLeft: 0,
+      _syncClass(set) {
+        this.attributes.class = [...set].join(' ');
+      },
+      get className() { return this.attributes.class || ''; },
+      set className(v) {
+        this.attributes.class = String(v || '');
+        this.classList._setFromString(v);
+      },
+      get innerHTML() { return this._innerHTML; },
+      set innerHTML(v) {
+        this._innerHTML = String(v || '');
+        this.children = [];
+        parseFragmentInto(this, this._innerHTML);
+      },
+      setAttribute(k, v) {
+        this.attributes[k] = String(v);
+        if (k === 'id') { this.id = String(v); byId.set(this.id, this); }
+        if (k === 'class') this.classList._setFromString(v);
+        if (k.startsWith('data-')) {
+          const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          this.dataset[camel] = String(v);
+        }
+      },
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+      },
+      removeAttribute(k) {
+        delete this.attributes[k];
+      },
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        if (child.id) byId.set(child.id, child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = this;
+        const refIdx = ref ? this.children.indexOf(ref) : -1;
+        if (refIdx >= 0) this.children.splice(refIdx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      contains(target) {
+        if (!target) return false;
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      querySelector(sel) {
+        for (const ch of this.children) {
+          if (matchesSelector(ch, sel)) return ch;
+          const found = ch.querySelector(sel);
+          if (found) return found;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        (function walk(node) {
+          for (const ch of node.children) {
+            if (matchesSelector(ch, sel)) out.push(ch);
+            walk(ch);
+          }
+        })(this);
+        return out;
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+      },
+      dispatch(type, eventObj = {}) {
+        const ev = {
+          type,
+          target: eventObj.target || this,
+          defaultPrevented: false,
+          propagationStopped: false,
+          preventDefault() { this.defaultPrevented = true; },
+          stopPropagation() { this.propagationStopped = true; },
+          ...eventObj,
+        };
+        const list = (this.listeners[type] || []).slice();
+        for (const fn of list) fn.call(this, ev);
+        if (!ev.propagationStopped && this.parentNode && type === 'click') {
+          this.parentNode.dispatch(type, ev);
+        }
+        return ev;
+      },
+      focus() { doc.activeElement = this; },
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight, right: this.clientWidth, bottom: this.clientHeight };
+      },
+      scrollIntoView() {},
+    };
+    el.classList = makeClassList(el);
+    if (opts.className) el.className = opts.className;
+    if (opts.dataset) Object.assign(el.dataset, opts.dataset);
+    if (el.id) byId.set(el.id, el);
+    return el;
+  }
+
+  function parseFragmentInto(rootEl, markup) {
+    const stack = [rootEl];
+    const tagRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*?)(\/?)>/g;
+    let m;
+    while ((m = tagRe.exec(markup)) !== null) {
+      const isClose = m[1] === '/';
+      const tag = m[2];
+      const attrStr = m[3] || '';
+      const selfClose = m[4] === '/';
+      if (isClose) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+      const node = createEl(tag);
+      const attrRe = /([a-zA-Z0-9:-]+)="([^"]*)"/g;
+      let am;
+      while ((am = attrRe.exec(attrStr)) !== null) {
+        node.setAttribute(am[1], am[2]);
+      }
+      stack[stack.length - 1].appendChild(node);
+      if (!selfClose && tag !== 'line' && tag !== 'circle' && tag !== 'rect' && tag !== 'path' && tag !== 'stop') {
+        stack.push(node);
+      }
+    }
+  }
+
+  const rootBody = createEl('body');
+  const chartTabs = ['today', '1w', '1m', '1y', 'since'].map((mode) =>
+    createEl('button', { id: `tab-${mode}`, className: 'chart-tab', dataset: { mode } })
+  );
+  const sortBtns = ['dayPct', 'sincePct', 'marketValue', 'weight'].map((sort) =>
+    createEl('button', { className: 'sort-btn', dataset: { sort } })
+  );
+  for (const [id, tag, opts] of [
+    ['hero', 'section', {}],
+    ['status', 'div', {}],
+    ['error-banner', 'div', {}],
+    ['total-asset', 'div', {}],
+    ['hero-back-live', 'button', { hidden: true }],
+    ['hero-flash-line', 'span', {}],
+    ['hero-metrics', 'div', { className: 'metrics', hidden: false }],
+    ['hero-inspect-metrics', 'div', { className: 'metrics', hidden: true }],
+    ['hero-drawdown', 'div', { className: 'metrics drawdown-metrics' }],
+    ['mdd-paper', 'span', {}],
+    ['mdd-bench', 'span', {}],
+    ['mdd-bench300', 'span', { hidden: true }],
+    ['metric-mdd-paper', 'span', {}],
+    ['metric-mdd-bench', 'span', {}],
+    ['metric-mdd-bench300', 'span', {}],
+    ['metric-day', 'span', {}],
+    ['metric-since', 'span', {}],
+    ['metric-since-pending', 'span', { hidden: true }],
+    ['hero-pending-notice', 'p', { hidden: true }],
+    ['metric-bench', 'span', {}],
+    ['summary-bench300', 'span', { hidden: true }],
+    ['metric-bench300', 'span', {}],
+    ['legend-bench-name', 'span', {}],
+    ['legend-bench300', 'span', { hidden: true }],
+    ['legend-bench300-name', 'span', {}],
+    ['chart-notice', 'p', {}],
+    ['chart-stage', 'div', { clientWidth: 1000, clientHeight: 400 }],
+    ['chart-svg-host', 'div', {}],
+    ['chart-live', 'div', {}],
+    ['chart-data-wrap', 'div', {}],
+    ['scroll-holdings', 'button', {}],
+    ['scroll-holdings-label', 'span', {}],
+    ['below-fold', 'div', {}],
+    ['ribbon', 'div', {}],
+    ['ribbon-tooltip', 'div', {}],
+    ['allocation-summary', 'div', {}],
+    ['eval-window', 'div', {}],
+    ['holdings-body', 'tbody', {}],
+    ['dividends-summary', 'div', {}],
+    ['dividends-content', 'div', {}],
+    ['footer-text', 'p', {}],
+    ['mini-chart-dock', 'div', {}],
+  ]) {
+    const el = createEl(tag, { id, ...opts });
+    if (id !== 'chart-svg-host') rootBody.appendChild(el);
+  }
+  byId.get('chart-stage').appendChild(byId.get('chart-svg-host'));
+  const ribbonWrap = createEl('div', { className: 'ribbon-wrap' });
+  rootBody.appendChild(ribbonWrap);
+  for (const id of ['th-day', 'th-since', 'th-mv', 'th-weight']) {
+    const th = createEl('th', { id });
+    th.appendChild(createEl('span', { className: 'sort-indicator' }));
+    rootBody.appendChild(th);
+  }
+  const outsideEl = createEl('div', { id: 'outside-blank' });
+  rootBody.appendChild(outsideEl);
+
+  const pendingTimers = [];
+  let nextTimerId = 1;
+  function mockSetTimeout(fn, ms) {
+    const id = nextTimerId++;
+    pendingTimers.push({ id, fn, ms: ms || 0, active: true });
+    return id;
+  }
+  function mockClearTimeout(id) {
+    const t = pendingTimers.find((x) => x.id === id);
+    if (t) t.active = false;
+  }
+  function flushTimers() {
+    while (true) {
+      const idx = pendingTimers.findIndex((x) => x.active);
+      if (idx < 0) break;
+      const t = pendingTimers.splice(idx, 1)[0];
+      if (t.active) t.fn();
+    }
+  }
+
+  let scriptHandler = () => false;
+  const head = {
+    appendChild(script) {
+      const runLoad = () => {
+        const ok = scriptHandler(script.src, sandbox);
+        if (ok !== false && typeof script.onload === 'function') script.onload();
+        else if (typeof script.onerror === 'function') script.onerror();
+      };
+      if (String(script.src || '').startsWith('data.js')) {
+        Promise.resolve().then(runLoad);
+      } else {
+        setImmediate(runLoad);
+      }
+    },
+  };
+
+  const docListeners = Object.create(null);
+  doc = {
+    body: rootBody,
+    head,
+    activeElement: rootBody,
+    visibilityState: 'visible',
+    getElementById(id) { return byId.get(id) || null; },
+    querySelector(sel) {
+      if (sel === '.ribbon-wrap') return ribbonWrap;
+      return rootBody.querySelector(sel);
+    },
+    querySelectorAll(sel) {
+      if (sel === '.chart-tab') return chartTabs;
+      if (sel === '.sort-btn') return sortBtns;
+      return rootBody.querySelectorAll(sel);
+    },
+    createElement(tag) { return createEl(tag); },
+    addEventListener(type, fn) {
+      if (!docListeners[type]) docListeners[type] = [];
+      docListeners[type].push(fn);
+    },
+    dispatch(type, eventObj = {}) {
+      const ev = {
+        type,
+        target: eventObj.target || rootBody,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() {},
+        ...eventObj,
+      };
+      for (const fn of (docListeners[type] || []).slice()) fn(ev);
+      return ev;
+    },
+  };
+
+  const winListeners = Object.create(null);
+  const sandbox = {
+    Intl,
+    Date: MockDate,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Boolean,
+    RegExp,
+    Error,
+    Promise,
+    parseFloat,
+    isNaN,
+    console,
+    document: doc,
+    PAPER: JSON.parse(JSON.stringify(initialPaper)),
+    innerHeight: 800,
+    setTimeout: mockSetTimeout,
+    clearTimeout: mockClearTimeout,
+    setInterval: () => 999999,
+    clearInterval: () => {},
+    requestAnimationFrame: (fn) => { fn(1000); return 1; },
+    cancelAnimationFrame: () => {},
+    matchMedia: () => ({ matches: true }), // reduced-motion for deterministic sync state
+    addEventListener(type, fn) {
+      if (!winListeners[type]) winListeners[type] = [];
+      winListeners[type].push(fn);
+    },
+    dispatchWindow(type, ev = {}) {
+      for (const fn of (winListeners[type] || []).slice()) fn(ev);
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  // Expose click bubbling from elements inside rootBody to document
+  rootBody.addEventListener('click', (ev) => {
+    if (!ev.propagationStopped) doc.dispatch('click', ev);
+  });
+
+  const matches = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
+  const scriptCode = matches.map((m) => m[1]).join('\n;\n');
+
+  return {
+    sandbox,
+    doc,
+    byId,
+    chartTabs,
+    outsideEl,
+    setNow(iso) { currentNowMs = new Date(iso).getTime(); },
+    setScriptHandler(fn) { scriptHandler = fn; },
+    flushTimers,
+    async boot() {
+      vm.runInNewContext(scriptCode, sandbox, { filename: 'site/index.html' });
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+    },
+    async settle() {
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+    },
+  };
+}
+
+function assertAllOverlayLayersHidden(svg, contextLabel) {
+  for (const sel of [
+    '.chart-pin-layer',
+    '.chart-crosshair',
+    '.chart-range-layer',
+    '.chart-mdd-band-layer',
+    '.chart-mdd-dots-layer',
+  ]) {
+    const node = svg.querySelector(sel);
+    assert(node, `${contextLabel}: expected ${sel} in SVG`);
+    assert.strictEqual(node.getAttribute('display'), 'none', `${contextLabel}: ${sel} must have display="none"`);
+  }
+  for (const dotSel of [
+    '.chart-pin-dot-paper',
+    '.chart-pin-dot-bench',
+    '.chart-pin-dot-bench300',
+    '.chart-dot-paper',
+    '.chart-dot-bench',
+    '.chart-dot-bench300',
+    '.chart-dot-start-paper',
+    '.chart-dot-start-bench',
+    '.chart-dot-start-bench300',
+  ]) {
+    const dot = svg.querySelector(dotSel);
+    if (dot) {
+      assert.strictEqual(dot.getAttribute('display'), 'none', `${contextLabel}: ${dotSel} must have display="none"`);
+    }
+  }
+}
+
+async function testInteractiveDomController(html, basePaper) {
+  const testPaper = {
+    ...basePaper,
+    inception_date: '2026-12-08',
+    cash: 10000,
+    initial_capital: 100000,
+    etf: { code: '515080', name: '中证红利ETF', shares: 10000, cost: 1.5, initial_shares: 10000, dividends_cash: 0 },
+    holdings: [
+      { code: '601919', name: '中远海控', shares: 5000, cost: 15.0, initial_shares: 5000, dividends_cash: 0 },
+    ],
+    nav: [
+      { date: '2026-12-14', total: 100000, nav: 1.00, bench_nav: 1.00, bench300_nav: 1.00, excess: 0 },
+      { date: '2026-12-16', total: 103000, nav: 1.03, bench_nav: 1.01, bench300_nav: null, excess: 0.02 },
+      { date: '2026-12-18', total: 101000, nav: 1.01, bench_nav: 1.02, bench300_nav: 1.01, excess: -0.01 },
+      { date: '2026-12-21', total: 105000, nav: 1.05, bench_nav: 1.03, bench300_nav: 1.04, excess: 0.02 },
+    ],
+  };
+
+  let quotePrice = 16.0; // stock=80000, etf=15000, cash=10000 => total=105000
+  let minutePoints = ['0930 15.00', '0945 15.50', '1000 16.00'];
+  let minute300Points = ['0930 4.00', '0945 4.04', '1000 4.08'];
+  let reloadPaperPayload = null;
+
+  const h = createDomHarness(html, testPaper, '2026-12-22T10:30:00+08:00');
+  h.setScriptHandler((src, sb) => {
+    if (src.includes('qt.gtimg.cn')) {
+      sb.v_sh601919 = `1~中远海控~601919~${quotePrice.toFixed(2)}~15.00~15.00~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0`;
+      sb.v_sh515080 = '1~中证红利ETF~515080~1.530~1.500~1.500~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0';
+      sb.v_sh510300 = '1~沪深300ETF~510300~4.080~4.000~4.000~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0';
+      return true;
+    }
+    if (src.includes('minute/query')) {
+      const mVar = /_var=([^&]+)/.exec(src)[1];
+      const mCode = /code=([^&]+)/.exec(src)[1];
+      const pts = mCode === 'sh510300' ? minute300Points : (mCode === 'sh515080' ? minutePoints.map((x) => x.replace(/1[56]\.\d+/, '1.53')) : minutePoints);
+      sb[mVar] = { data: { [mCode]: { data: { date: '20261222', data: pts } } } };
+      return true;
+    }
+    if (src.startsWith('data.js?t=')) {
+      if (reloadPaperPayload) {
+        sb.PAPER = JSON.parse(JSON.stringify(reloadPaperPayload));
+        return true;
+      }
+      return false;
+    }
+    return false;
+  });
+
+  await h.boot();
+
+  const svgHost = h.byId.get('chart-svg-host');
+  const heroMetrics = h.byId.get('hero-metrics');
+  const heroInspect = h.byId.get('hero-inspect-metrics');
+  const heroBackLive = h.byId.get('hero-back-live');
+  const totalAsset = h.byId.get('total-asset');
+
+  // A. Initial live state: heroMetrics visible, heroInspect & heroBackLive hidden, all SVG overlays hidden
+  assert.strictEqual(heroMetrics.hidden, false, 'live: #hero-metrics visible');
+  assert.strictEqual(heroInspect.hidden, true, 'live: #hero-inspect-metrics hidden');
+  assert.strictEqual(heroBackLive.hidden, true, 'live: #hero-back-live hidden');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'initial live');
+
+  // B. ArrowLeft / ArrowRight when focus is OUTSIDE #chart-stage must NOT scrub or preventDefault
+  h.doc.activeElement = h.outsideEl;
+  const evUnfocusedRight = h.doc.dispatch('keydown', { key: 'ArrowRight' });
+  assert.strictEqual(evUnfocusedRight.defaultPrevented, false, 'ArrowRight outside chart must not preventDefault');
+  assert.strictEqual(heroInspect.hidden, true, 'ArrowRight outside chart must not enter scrub');
+  const evUnfocusedShiftLeft = h.doc.dispatch('keydown', { key: 'ArrowLeft', shiftKey: true });
+  assert.strictEqual(evUnfocusedShiftLeft.defaultPrevented, false, 'Shift+ArrowLeft outside chart must not preventDefault');
+  assert.strictEqual(heroInspect.hidden, true, 'Shift+ArrowLeft outside chart must not enter range');
+
+  // C. Focus SVG -> ArrowRight enters keyboard scrub -> #hero-back-live visible, bench300 dot visible
+  let svg = svgHost.querySelector('svg');
+  svg.focus();
+  const evFocusedRight = h.doc.dispatch('keydown', { key: 'ArrowRight' });
+  assert.strictEqual(evFocusedRight.defaultPrevented, true, 'ArrowRight on focused chart must preventDefault');
+  assert.strictEqual(heroMetrics.hidden, true, 'keyboard scrub hides #hero-metrics');
+  assert.strictEqual(heroInspect.hidden, false, 'keyboard scrub shows #hero-inspect-metrics');
+  assert.strictEqual(heroBackLive.hidden, false, 'keyboard scrub shows #hero-back-live');
+  assert.strictEqual(svg.querySelector('.chart-crosshair').getAttribute('display'), null, 'scrub shows crosshair');
+  assert.strictEqual(svg.querySelector('.chart-dot-bench300').getAttribute('display'), null, 'scrub shows bench300 dot');
+
+  // Click #hero-back-live -> exits scrub cleanly
+  heroBackLive.dispatch('click');
+  assert.strictEqual(heroMetrics.hidden, false, 'click #hero-back-live restores #hero-metrics');
+  assert.strictEqual(heroInspect.hidden, true, 'click #hero-back-live hides #hero-inspect-metrics');
+  assert.strictEqual(heroBackLive.hidden, true, 'click #hero-back-live hides #hero-back-live');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after #hero-back-live click');
+
+  // Keyboard scrub via End -> click outside #chart-stage exits scrub
+  svg = svgHost.querySelector('svg');
+  svg.focus();
+  h.doc.dispatch('keydown', { key: 'End' });
+  assert.strictEqual(heroBackLive.hidden, false, 'End key scrub shows #hero-back-live');
+  h.doc.dispatch('click', { target: h.outsideEl });
+  assert.strictEqual(heroMetrics.hidden, false, 'click outside #chart-stage exits keyboard scrub');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after outside click from scrub');
+
+  // Keyboard scrub via Home -> Escape exits scrub
+  svg = svgHost.querySelector('svg');
+  svg.focus();
+  h.doc.dispatch('keydown', { key: 'Home' });
+  assert.strictEqual(heroBackLive.hidden, false, 'Home key scrub shows #hero-back-live');
+  h.doc.dispatch('keydown', { key: 'Escape' });
+  assert.strictEqual(heroMetrics.hidden, false, 'Escape exits keyboard scrub');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after Escape from scrub');
+
+  // D. Touch horizontal swipe scrub: #hero-back-live stays hidden and touchend restores live
+  svg = svgHost.querySelector('svg');
+  svg.dispatch('touchstart', { touches: [{ clientX: 50, clientY: 100 }] });
+  svg.dispatch('touchmove', { touches: [{ clientX: 120, clientY: 102 }] });
+  assert.strictEqual(heroInspect.hidden, false, 'touch horizontal scrub shows inspect metrics');
+  assert.strictEqual(heroBackLive.hidden, true, 'touch horizontal scrub keeps #hero-back-live hidden');
+  svg.dispatch('touchend', { touches: [] });
+  assert.strictEqual(heroMetrics.hidden, false, 'touchend restores live metrics');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after touch scrub end');
+
+  // E. Range mode with CSI 300: start & end bench300 dots visible, single-point hides start dot, clear hides all
+  svg = svgHost.querySelector('svg');
+  svg.focus();
+  h.doc.dispatch('keydown', { key: 'Home' });
+  h.doc.dispatch('keydown', { key: 'ArrowRight', shiftKey: true });
+  assert.strictEqual(svg.querySelector('.chart-range-layer').getAttribute('display'), null, 'range layer visible');
+  assert.strictEqual(svg.querySelector('.chart-dot-bench300').getAttribute('display'), null, 'range end bench300 dot visible');
+  assert.strictEqual(svg.querySelector('.chart-dot-start-bench300').getAttribute('display'), null, 'range start bench300 dot visible');
+  // Collapse range to single point -> start dots hidden
+  h.doc.dispatch('keydown', { key: 'ArrowLeft', shiftKey: true });
+  assert.strictEqual(svg.querySelector('.chart-dot-start-bench300').getAttribute('display'), 'none',
+    'single-point range must hide .chart-dot-start-bench300');
+  // Clear via #hero-clear-range button
+  const clearRangeBtn = h.doc.getElementById('hero-clear-range');
+  assert(clearRangeBtn, 'range mode must render #hero-clear-range');
+  clearRangeBtn.dispatch('click');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after clearing range');
+
+  // F. Today mode: pin last minute point (1000), append new minute (1001) -> pin stays anchored at 1000 (no drift!)
+  svg = svgHost.querySelector('svg');
+  svg.focus();
+  h.doc.dispatch('keydown', { key: 'End' }); // 10:00
+  h.doc.dispatch('keydown', { key: 'Enter' }); // pin 10:00
+  assert(heroInspect.innerHTML.includes('10:00'), 'pinned on 10:00');
+  minutePoints = ['0930 15.00', '0945 15.50', '1000 16.00', '1001 16.50'];
+  minute300Points = ['0930 4.00', '0945 4.04', '1000 4.08', '1001 4.12'];
+  h.setNow('2026-12-22T10:32:00+08:00');
+  h.sandbox.dispatchWindow('focus');
+  await h.settle();
+  assert(heroInspect.innerHTML.includes('10:00') && !heroInspect.innerHTML.includes('10:01'),
+    'today pin on last minute must stay anchored on 10:00 when 10:01 arrives');
+
+  // Unpin via #hero-back-live -> hides all pin/crosshair layers & dots cleanly
+  heroBackLive.dispatch('click');
+  assert.strictEqual(heroMetrics.hidden, false, 'unpin via #hero-back-live restores live metrics');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after unpinning via #hero-back-live');
+
+  // Re-pin then switch chart mode to 1w -> clears selection & hides all SVG layers
+  svg = svgHost.querySelector('svg');
+  svg.focus();
+  h.doc.dispatch('keydown', { key: 'End' });
+  h.doc.dispatch('keydown', { key: 'Enter' });
+  h.chartTabs.find((t) => t.dataset.mode === '1w').dispatch('click');
+  assert.strictEqual(heroMetrics.hidden, false, 'switching mode clears pin to live');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after switching to 1w');
+
+  // G. Daily 1w mode: missing CSI 300 on 2026-12-16 hides .chart-dot-bench300 while keeping .chart-dot-paper visible
+  svg = svgHost.querySelector('svg');
+  svg.focus();
+  h.doc.dispatch('keydown', { key: 'Home' }); // 2026-12-14 (has bench300)
+  assert.strictEqual(svg.querySelector('.chart-dot-bench300').getAttribute('display'), null,
+    '1w point with bench300 shows .chart-dot-bench300');
+  h.doc.dispatch('keydown', { key: 'ArrowRight' }); // 2026-12-16 (bench300_nav === null)
+  assert.strictEqual(svg.querySelector('.chart-dot-paper').getAttribute('display'), null,
+    '1w point missing bench300 still shows .chart-dot-paper');
+  assert.strictEqual(svg.querySelector('.chart-dot-bench300').getAttribute('display'), 'none',
+    '1w point missing bench300 must hide .chart-dot-bench300');
+
+  // Pin today's estimated point (2026-12-22), refresh quote & resize -> recalculates pinnedSnapshot.vals
+  h.doc.dispatch('keydown', { key: 'End' }); // 今日估算 (2026-12-22)
+  h.doc.dispatch('keydown', { key: 'Enter' }); // pin 2026-12-22 est
+  const assetBeforeQuote = totalAsset.textContent;
+  assert.strictEqual(assetBeforeQuote, '105,300.00', 'initial est pin total asset (5000*16 + 10000*1.53 + 10000)');
+
+  // Quote refresh changes stock price 16.00 -> 17.00 (+5000 => 110,300.00)
+  quotePrice = 17.0;
+  h.setNow('2026-12-22T10:35:00+08:00');
+  h.sandbox.dispatchWindow('focus');
+  await h.settle();
+  assert.strictEqual(totalAsset.textContent, '110,300.00',
+    'daily estimated pin must recalculate pinnedSnapshot.vals and hero on quote refresh');
+
+  // Window resize recalculates and preserves pin
+  h.sandbox.dispatchWindow('resize');
+  h.flushTimers();
+  assert.strictEqual(totalAsset.textContent, '110,300.00', 'daily estimated pin preserved & updated on resize');
+  assert.strictEqual(svgHost.querySelector('svg').querySelector('.chart-pin-layer').getAttribute('display'), null,
+    'pin layer stays visible after resize');
+
+  // H. data.js reload converts 2026-12-22 from estimated to formal close -> smooth transition on same date key
+  reloadPaperPayload = {
+    ...testPaper,
+    nav: [
+      ...testPaper.nav,
+      { date: '2026-12-22', total: 112000, nav: 1.12, bench_nav: 1.05, bench300_nav: 1.06, excess: 0.07 },
+    ],
+  };
+  h.setNow('2026-12-22T16:30:00+08:00');
+  h.sandbox.dispatchWindow('focus');
+  await h.settle();
+  assert.strictEqual(heroInspect.hidden, false, 'formal close on same date keeps pin active');
+  assert.strictEqual(totalAsset.textContent, '112,000.00',
+    'est -> formal close transition must update pinned value to formal 112,000.00');
+
+  // I. Pinned date slides out of 1w window on data.js reload -> explicitly clears selection to live (no old-index fallback)
+  reloadPaperPayload = {
+    ...testPaper,
+    nav: [
+      ...testPaper.nav,
+      { date: '2026-12-22', total: 112000, nav: 1.12, bench_nav: 1.05, bench300_nav: 1.06, excess: 0.07 },
+      { date: '2026-12-25', total: 113000, nav: 1.13, bench_nav: 1.06, bench300_nav: 1.07, excess: 0.07 },
+      { date: '2027-01-05', total: 115000, nav: 1.15, bench_nav: 1.07, bench300_nav: 1.08, excess: 0.08 },
+    ],
+  };
+  h.setNow('2027-01-05T18:00:00+08:00');
+  h.sandbox.dispatchWindow('focus');
+  await h.settle();
+  assert.strictEqual(heroMetrics.hidden, false, 'pinned date sliding out of 1w window must clear selection back to live');
+  assert.strictEqual(heroInspect.hidden, true, 'inspect metrics hidden after out-of-window unpin');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after out-of-window unpin');
+
+  // J. Range selection: remaps by date key when in-window, clears to live when start slides out of window
+  svg = svgHost.querySelector('svg');
+  svg.focus();
+  h.doc.dispatch('keydown', { key: 'Home' }); // 2026-12-25
+  h.doc.dispatch('keydown', { key: 'ArrowRight', shiftKey: true }); // 2026-12-25 .. 2027-01-05
+  assert(heroInspect.innerHTML.includes('2026-12-25') && heroInspect.innerHTML.includes('2027-01-05'),
+    'range locked on 2026-12-25 .. 2027-01-05');
+  // Add 2027-01-06: 1w cutoff 2026-12-30 -> anchors on 2026-12-25, so both 2026-12-25 and 2027-01-05 still exist!
+  reloadPaperPayload = {
+    ...reloadPaperPayload,
+    nav: [
+      ...reloadPaperPayload.nav,
+      { date: '2027-01-06', total: 116000, nav: 1.16, bench_nav: 1.08, bench300_nav: 1.09, excess: 0.08 },
+    ],
+  };
+  h.setNow('2027-01-06T18:00:00+08:00');
+  h.sandbox.dispatchWindow('focus');
+  await h.settle();
+  assert.strictEqual(heroInspect.hidden, false, 'range stays active when both endpoints remain in window');
+  assert(heroInspect.innerHTML.includes('2026-12-25') && heroInspect.innerHTML.includes('2027-01-05'),
+    'range endpoints must stay anchored by date key (not drift to 2027-01-06)');
+
+  // Now advance to 2027-01-15: 1w cutoff 2027-01-08 -> anchors on 2027-01-06, so 2026-12-25 & 2027-01-05 slide out!
+  reloadPaperPayload = {
+    ...reloadPaperPayload,
+    nav: [
+      ...reloadPaperPayload.nav,
+      { date: '2027-01-15', total: 118000, nav: 1.18, bench_nav: 1.09, bench300_nav: 1.10, excess: 0.09 },
+    ],
+  };
+  h.setNow('2027-01-15T18:00:00+08:00');
+  h.sandbox.dispatchWindow('focus');
+  await h.settle();
+  assert.strictEqual(heroMetrics.hidden, false, 'range endpoint sliding out of window must clear selection to live');
+  assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after out-of-window range clear');
 }
 
 run().catch((err) => {

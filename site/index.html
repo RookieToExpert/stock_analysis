@@ -7,7 +7,8 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050505'/%3E%3Cpath d='M12 46 26 31l9 8 17-19' fill='none' stroke='%23F2594B' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M43 18h10v10' fill='none' stroke='%23F2594B' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&display=swap" rel="stylesheet"></noscript>
   <style>
     :root {
       --bg: #050505;
@@ -40,7 +41,7 @@
       padding: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: "Geist", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      font-family: "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
       font-size: 15px;
       line-height: 1.5;
       font-variant-numeric: tabular-nums;
@@ -129,6 +130,21 @@
     }
 
     .hero-back-live[hidden] {
+      display: none;
+    }
+
+    .hero-capital-pnl {
+      display: inline-flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+      font-size: 13px;
+      color: var(--muted-text);
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .hero-capital-pnl[hidden] {
       display: none;
     }
 
@@ -390,6 +406,7 @@
       background: var(--series-bench300);
     }
 
+    .metrics[hidden],
     .metric[hidden],
     .legend-item[hidden] {
       display: none;
@@ -979,6 +996,10 @@
         font-size: 44px;
       }
 
+      .hero-capital-pnl {
+        white-space: normal;
+      }
+
       .metrics {
         gap: 4px 16px;
         min-height: 44px;
@@ -1118,6 +1139,7 @@
               <div id="total-asset" class="total-asset">--</div>
               <div id="hero-flash-line" class="hero-flash-line" aria-hidden="true"></div>
             </div>
+            <span id="hero-capital-pnl" class="hero-capital-pnl num" hidden></span>
             <button type="button" id="hero-back-live" class="hero-clear-btn hero-back-live" hidden>回到实时</button>
           </div>
           <div id="hero-metrics" class="metrics">
@@ -1125,8 +1147,8 @@
               <span class="metric-label">今日</span>
               <span id="metric-day" class="num muted">--</span>
             </span>
-            <span class="metric" title="含已到账分红，相对 100 万建仓本金">
-              <span class="metric-label">建仓以来</span>
+            <span id="summary-range" class="metric" title="按区间起点收盘总资产归零，含已到账分红">
+              <span id="metric-range-label" class="metric-label">建仓以来</span>
               <span id="metric-since" class="num muted">--</span>
               <span id="metric-since-pending" class="metric-note" hidden>含待入账除息</span>
             </span>
@@ -1138,9 +1160,13 @@
               <span class="metric-label">沪深300</span>
               <span id="metric-bench300" class="num muted">--</span>
             </span>
+            <span id="summary-excess" class="metric" title="相对中证红利全收益的几何超额" hidden>
+              <span class="metric-label">对红利超额</span>
+              <span id="metric-excess" class="num muted">--</span>
+            </span>
           </div>
           <div id="hero-inspect-metrics" class="metrics" hidden></div>
-          <div id="hero-drawdown" class="metrics drawdown-metrics" title="从此前最高点下跌的最大幅度，按每日收盘净值计算">
+          <div id="hero-drawdown" class="metrics drawdown-metrics" title="从此前最高点下跌的最大幅度，按当前区间每日收盘点位计算；交易时段若盘中估算创出更深回撤会单独标注">
             <span class="metric-label">最大回撤</span>
             <span id="mdd-paper" class="metric mdd-item" data-series="paper" tabindex="0">
               <span class="metric-label">模拟盘</span>
@@ -1649,15 +1675,34 @@
         return { y: y, m: m, d: d, ms: dt.getTime() };
       }
 
-      function verifyPrevCloseContinuity(lastNav, portfolio) {
+      function sumBookedExDivCash(paper, code, quoteDate, currentShares) {
+        if (!paper || !code || !quoteDate || !Array.isArray(paper.events)) return 0;
+        var target = String(code).trim();
+        var cashPerShare = 0;
+        var extraShares = 0;
+        for (var i = 0; i < paper.events.length; i++) {
+          var ev = paper.events[i];
+          if (ev && String(ev.code).trim() === target && ev.ex_date === quoteDate) {
+            cashPerShare += Number(ev.cash_per_share) || 0;
+            extraShares += Number(ev.extra_shares) || 0;
+          }
+        }
+        if (cashPerShare === 0) return 0;
+        var prevShares = Math.max(0, (Number(currentShares) || 0) - extraShares);
+        return cashPerShare * prevShares;
+      }
+
+      function verifyPrevCloseContinuity(lastNav, portfolio, opts) {
         if (!lastNav || !portfolio) return false;
+        var cfg = opts || {};
         var checks = 0;
         var tol = 0.005;
         var etfItem = portfolio.etfItem;
         var lastEtfVal = Number(lastNav.etf_value);
         if (etfItem && etfItem.hasQuote && Number.isFinite(etfItem.prevClose) &&
           etfItem.prevClose > 0 && etfItem.shares > 0 && Number.isFinite(lastEtfVal) && lastEtfVal > 0) {
-          var etfPrevVal = etfItem.prevClose * etfItem.shares;
+          var etfPrevVal = etfItem.prevClose * etfItem.shares +
+            sumBookedExDivCash(cfg.paper, etfItem.code, cfg.quoteDate, etfItem.shares);
           if (Math.abs(etfPrevVal - lastEtfVal) / lastEtfVal > tol) return false;
           checks += 1;
         }
@@ -1674,7 +1719,8 @@
               allStocksQuoted = false;
               break;
             }
-            stockPrevVal += it.prevClose * it.shares;
+            stockPrevVal += it.prevClose * it.shares +
+              sumBookedExDivCash(cfg.paper, it.code, cfg.quoteDate, it.shares);
           }
           if (stockCount > 0 && allStocksQuoted) {
             if (Math.abs(stockPrevVal - lastStockVal) / lastStockVal > tol) return false;
@@ -1733,7 +1779,10 @@
           return true;
         }
 
-        if (interveningWeekdays.length <= 7 && verifyPrevCloseContinuity(cfg.lastNav, cfg.portfolio)) {
+        if (interveningWeekdays.length <= 7 && verifyPrevCloseContinuity(cfg.lastNav, cfg.portfolio, {
+          paper: cfg.paper,
+          quoteDate: quoteDate
+        })) {
           return true;
         }
         return false;
@@ -1823,6 +1872,43 @@
 
       function isDailyMode(mode) {
         return mode === '1w' || mode === '1m' || mode === '1y' || mode === 'since';
+      }
+
+      function getRangeLabel(mode) {
+        if (mode === '1w') return '近1周';
+        if (mode === '1m') return '近1月';
+        if (mode === '1y') return '近1年';
+        return '建仓以来';
+      }
+
+      function positiveNumber(v) {
+        if (v === null || v === undefined || v === '') return null;
+        var n = Number(v);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      }
+
+      function relativeRatio(endRaw, startRaw, endNav, startNav) {
+        var eRaw = positiveNumber(endRaw);
+        var sRaw = positiveNumber(startRaw);
+        if (eRaw !== null && sRaw !== null) {
+          return eRaw / sRaw;
+        }
+        var eNav = positiveNumber(endNav);
+        var sNav = positiveNumber(startNav);
+        if (eNav !== null && sNav !== null) {
+          return eNav / sNav;
+        }
+        return null;
+      }
+
+      function geometricExcess(paperPct, benchPct) {
+        if (!Number.isFinite(paperPct) || !Number.isFinite(benchPct)) return null;
+        var p = 1 + paperPct;
+        var b = 1 + benchPct;
+        if (!(p > 0) || !(b > 0)) return null;
+        var val = p / b - 1;
+        if (!Number.isFinite(val)) return null;
+        return Math.abs(val) < 1e-12 ? 0 : val;
       }
 
       function getChartModeTitle(mode) {
@@ -2097,6 +2183,8 @@
 
           if (point.totalAsset != null && Number.isFinite(Number(point.totalAsset))) {
             paperValue = Number(point.totalAsset);
+          } else if (positiveNumber(point.rawTotal) !== null) {
+            paperValue = positiveNumber(point.rawTotal);
           } else if (point.total != null && Number.isFinite(Number(point.total))) {
             paperValue = Number(point.total);
           } else if (baseTotal !== null && point.nav != null && Number.isFinite(Number(point.nav))) {
@@ -2105,20 +2193,38 @@
             paperValue = baseTotal * (1 + Number(point.paperPct));
           }
 
-          var benchNav = null;
-          if (point.bench_nav != null && Number.isFinite(Number(point.bench_nav))) {
-            benchNav = Number(point.bench_nav);
-          } else if (point.benchNav != null && Number.isFinite(Number(point.benchNav))) {
-            benchNav = Number(point.benchNav);
+          var benchRatio = null;
+          var ptRawBench = positiveNumber(point.rawBench);
+          var ctxBaseRawBench = positiveNumber(c.baseRawBench);
+          if (ptRawBench !== null && ctxBaseRawBench !== null) {
+            benchRatio = ptRawBench / ctxBaseRawBench;
+          } else if (positiveNumber(point.benchNav) !== null) {
+            benchRatio = positiveNumber(point.benchNav);
           } else if (point.benchPct != null && Number.isFinite(Number(point.benchPct))) {
-            benchNav = 1 + Number(point.benchPct);
+            benchRatio = 1 + Number(point.benchPct);
+          } else if (positiveNumber(point.bench_nav) !== null) {
+            benchRatio = positiveNumber(point.bench_nav);
           }
 
-          if (baseTotal !== null && benchNav !== null) {
-            benchValue = baseTotal * benchNav;
+          if (baseTotal !== null && benchRatio !== null) {
+            benchValue = baseTotal * benchRatio;
           }
-          if (baseTotal !== null && Number.isFinite(point.bench300Pct)) {
-            bench300Value = baseTotal * (1 + point.bench300Pct);
+
+          var bench300Ratio = null;
+          var ptRawBench300 = positiveNumber(point.rawBench300);
+          var ctxBaseRawBench300 = positiveNumber(c.baseRawBench300);
+          if (ptRawBench300 !== null && ctxBaseRawBench300 !== null) {
+            bench300Ratio = ptRawBench300 / ctxBaseRawBench300;
+          } else if (positiveNumber(point.bench300Nav) !== null) {
+            bench300Ratio = positiveNumber(point.bench300Nav);
+          } else if (point.bench300Pct != null && Number.isFinite(Number(point.bench300Pct))) {
+            bench300Ratio = 1 + Number(point.bench300Pct);
+          } else if (positiveNumber(point.bench300_nav) !== null) {
+            bench300Ratio = positiveNumber(point.bench300_nav);
+          }
+
+          if (baseTotal !== null && bench300Ratio !== null) {
+            bench300Value = baseTotal * bench300Ratio;
           }
         } else {
           var prevTotal = null;
@@ -2180,9 +2286,21 @@
           '，差 ' + diffStr + bench300Text;
       }
 
-      function rangeReturn(start, end, isSame) {
-        if (!Number.isFinite(start) || !Number.isFinite(end) || 1 + start <= 0) return null;
-        return isSame ? 0 : (1 + end) / (1 + start) - 1;
+      function rangeReturn(start, end, isSame, startRaw, endRaw) {
+        if (isSame) {
+          var hasVal = (positiveNumber(startRaw) !== null && positiveNumber(endRaw) !== null) ||
+            (Number.isFinite(start) && Number.isFinite(end) && 1 + start > 0);
+          return hasVal ? 0 : null;
+        }
+        var ratio = relativeRatio(
+          endRaw,
+          startRaw,
+          Number.isFinite(end) ? (1 + end) : null,
+          Number.isFinite(start) ? (1 + start) : null
+        );
+        if (ratio === null) return null;
+        var val = ratio - 1;
+        return Math.abs(val) < 1e-12 ? 0 : val;
       }
 
       function computeRangeReturn(startPt, endPt) {
@@ -2198,13 +2316,12 @@
           };
         }
         var isSame = startPt === endPt;
-        var paperReturn = rangeReturn(startPt.paperPct, endPt.paperPct, isSame);
-        var benchReturn = rangeReturn(startPt.benchPct, endPt.benchPct, isSame);
-        var bench300Return = rangeReturn(startPt.bench300Pct, endPt.bench300Pct, isSame);
+        var paperReturn = rangeReturn(startPt.paperPct, endPt.paperPct, isSame, startPt.rawTotal, endPt.rawTotal);
+        var benchReturn = rangeReturn(startPt.benchPct, endPt.benchPct, isSame, startPt.rawBench, endPt.rawBench);
+        var bench300Return = rangeReturn(startPt.bench300Pct, endPt.bench300Pct, isSame, startPt.rawBench300, endPt.rawBench300);
 
-        var diffReturn = (paperReturn !== null && benchReturn !== null)
-          ? (paperReturn - benchReturn)
-          : null;
+        var diffReturn = geometricExcess(paperReturn, benchReturn);
+        var diff300Return = geometricExcess(paperReturn, bench300Return);
 
         return {
           valid: paperReturn !== null || benchReturn !== null || bench300Return !== null,
@@ -2213,7 +2330,7 @@
           benchReturn: benchReturn,
           diffReturn: diffReturn,
           bench300Return: bench300Return,
-          diff300Return: paperReturn !== null && bench300Return !== null ? paperReturn - bench300Return : null
+          diff300Return: diff300Return
         };
       }
 
@@ -3173,6 +3290,90 @@
           '。入账前实时总资产、建仓以来收益及估算超额暂含除权缺口，收盘入账后自动更新。';
       }
 
+      function resolvePrevTradingDayTotal(paper, quotesMap, opts) {
+        if (!paper || !quotesMap) return null;
+        var cfg = opts || {};
+        var heldAssets = [];
+        var holdings = Array.isArray(paper.holdings) ? paper.holdings : [];
+        for (var h = 0; h < holdings.length; h++) {
+          if (holdings[h] && (Number(holdings[h].shares) || 0) > 0) {
+            heldAssets.push({ src: holdings[h], isEtf: false });
+          }
+        }
+        if (paper.etf && (Number(paper.etf.shares) || 0) > 0) {
+          heldAssets.push({ src: paper.etf, isEtf: true });
+        }
+        if (heldAssets.length === 0) return null;
+
+        var resolvedQuoteDate = null;
+        var verifyItems = [];
+        var verifyEtfItem = null;
+        for (var a = 0; a < heldAssets.length; a++) {
+          var entry = heldAssets[a];
+          var q = quotesMap[entry.src.code];
+          var qDate = q ? resolveQuoteDate(q) : null;
+          if (!qDate) return null;
+          if (resolvedQuoteDate === null) {
+            resolvedQuoteDate = qDate;
+          } else if (qDate !== resolvedQuoteDate) {
+            return null;
+          }
+          var vItem = {
+            code: entry.src.code,
+            shares: Number(entry.src.shares) || 0,
+            isEtf: entry.isEtf,
+            hasQuote: true,
+            prevClose: Number(q.prevClose)
+          };
+          verifyItems.push(vItem);
+          if (entry.isEtf) verifyEtfItem = vItem;
+        }
+
+        if (cfg.quoteDate && cfg.quoteDate !== resolvedQuoteDate) {
+          return null;
+        }
+        if (cfg.now !== undefined && cfg.now !== null) {
+          var maxDate = formatShanghaiDate(cfg.now instanceof Date ? cfg.now : new Date(cfg.now));
+          if (resolvedQuoteDate > maxDate) {
+            return null;
+          }
+        }
+
+        var navRows = getNavRows(paper);
+        if (navRows.length === 0) return null;
+        var lastNav = navRows[navRows.length - 1];
+        if (!lastNav || typeof lastNav.date !== 'string' || resolvedQuoteDate < lastNav.date) {
+          return null;
+        }
+
+        var prevRow = null;
+        for (var i = navRows.length - 1; i >= 0; i--) {
+          if (navRows[i] && typeof navRows[i].date === 'string' && navRows[i].date < resolvedQuoteDate) {
+            prevRow = navRows[i];
+            break;
+          }
+        }
+        if (!prevRow) return null;
+        var prevRowTotal = positiveNumber(prevRow.total);
+        if (prevRowTotal === null) return null;
+
+        // If today has unbooked ex-dividend pending events, cash has not yet received the dividend while quotes are ex-div.
+        var activePending = resolvePendingEvents(paper, new Date(resolvedQuoteDate + 'T12:00:00+08:00'));
+        if (activePending.length > 0) {
+          return null;
+        }
+
+        var portfolioCtx = cfg.portfolio || { items: verifyItems, etfItem: verifyEtfItem };
+        if (!isAdjacentTradingDate(prevRow.date, resolvedQuoteDate, {
+          paper: paper,
+          lastNav: prevRow,
+          portfolio: portfolioCtx
+        })) {
+          return null;
+        }
+        return prevRowTotal;
+      }
+
       function computePortfolio(paper, quotesMap, now) {
         var quotes = quotesMap || {};
         var cash = Number(paper && paper.cash) || 0;
@@ -3326,7 +3527,12 @@
             portfolioQuoteDate = null;
           }
           totalAsset = totalStockAndEtf + cash;
-          prevTotalAsset = prevStockAndEtf + cash;
+          var inferredPrevTotal = prevStockAndEtf + cash;
+          var officialPrevTotal = resolvePrevTradingDayTotal(paper, quotes, {
+            now: now,
+            portfolio: { items: items, etfItem: etfItem }
+          });
+          prevTotalAsset = officialPrevTotal !== null ? officialPrevTotal : inferredPrevTotal;
 
           var totalMillis = Math.round(totalAsset * 1000);
           var nearCapBps = Math.round(STOCK_NEAR_CAP_WEIGHT * 10000);
@@ -3369,7 +3575,8 @@
           latestQuoteDate: latestQuoteDate,
           quoteDates: quoteDates,
           portfolioQuoteDate: portfolioQuoteDate,
-          isValuationComplete: allItemQuoteDatesMatch && portfolioQuoteDate !== null
+          isValuationComplete: allItemQuoteDatesMatch && portfolioQuoteDate !== null,
+          _quotesMap: quotes
         };
       }
 
@@ -3486,12 +3693,12 @@
           var etf300 = portfolio.bench300Quote;
           pct = etf300 ? etf300.changePct : null;
           qDate = etf300 ? resolveQuoteDate(etf300) : null;
-        } else if (portfolio.benchRedQuote && Number.isFinite(portfolio.benchRedQuote.changePct)) {
-          pct = portfolio.benchRedQuote.changePct;
-          qDate = resolveQuoteDate(portfolio.benchRedQuote);
         } else if (portfolio.etfItem && portfolio.etfItem.hasQuote) {
           pct = portfolio.etfItem.dayPct;
           qDate = resolveQuoteDate(portfolio.etfItem);
+        } else if (portfolio.benchRedQuote && Number.isFinite(portfolio.benchRedQuote.changePct)) {
+          pct = portfolio.benchRedQuote.changePct;
+          qDate = resolveQuoteDate(portfolio.benchRedQuote);
         }
         if (!Number.isFinite(pct)) return null;
         if (!qDate) return null;
@@ -3511,34 +3718,37 @@
         return nav * (1 + pct);
       }
 
-      function computeBenchmarkSummary(paper, portfolio, now, use300) {
-        var navRows = getNavRows(paper);
-        if (navRows.length === 0) {
+      function findLastClosedPoint(points) {
+        if (!Array.isArray(points)) return null;
+        for (var i = points.length - 1; i >= 0; i--) {
+          if (points[i] && !points[i].isEstimated) {
+            return points[i];
+          }
+        }
+        return null;
+      }
+
+      function computeBenchmarkSummary(paper, portfolio, now, use300, mode) {
+        var dailyMode = isDailyMode(mode) ? mode : 'since';
+        var series = buildDailySeries(paper, portfolio, now, dailyMode);
+        var points = series.points || [];
+        if (points.length === 0) {
           return { pct: null, isEstimated: false };
         }
-        var lastNav = navRows[navRows.length - 1];
-        var lastBench = benchmarkNav(use300 ? lastNav.bench300_nav : lastNav.bench_nav);
-        if (lastBench === null) {
-          return { pct: null, isEstimated: false };
+        var lastPt = points[points.length - 1];
+        var pct = use300 ? lastPt.bench300Pct : lastPt.benchPct;
+        var isEst = Boolean(lastPt.isEstimated);
+        if (isEst && !Number.isFinite(pct)) {
+          var lastClosedPt = findLastClosedPoint(points);
+          pct = lastClosedPt ? (use300 ? lastClosedPt.bench300Pct : lastClosedPt.benchPct) : null;
+          isEst = false;
         }
-        var refDate = now instanceof Date ? now : new Date(now || Date.now());
-        var todayStr = formatShanghaiDate(refDate);
-        var clockPhase = getClockMarketPhase(refDate);
-        var estimatedNav = estimateBenchmarkNav(lastBench, portfolio, use300, {
-          paper: paper,
-          lastNav: lastNav,
-          todayStr: todayStr,
-          clockPhase: clockPhase
-        });
-        if (estimatedNav !== null) {
-          return {
-            pct: estimatedNav - 1,
-            isEstimated: true
-          };
+        if (!Number.isFinite(pct)) {
+          return { pct: null, isEstimated: false };
         }
         return {
-          pct: lastBench - 1,
-          isEstimated: false
+          pct: pct,
+          isEstimated: isEst
         };
       }
 
@@ -3629,7 +3839,67 @@
         };
       }
 
-      function buildIntradaySeries(paper, quotesMap, minutesMap, tradeDate) {
+      function computeHeroRangeSummary(paper, portfolio, now, mode) {
+        var dailyMode = isDailyMode(mode) ? mode : 'since';
+        var label = getRangeLabel(dailyMode);
+        var series = buildDailySeries(paper, portfolio, now, dailyMode);
+        var points = series.points || [];
+        var lastPt = points.length > 0 ? points[points.length - 1] : null;
+        var lastClosedPt = findLastClosedPoint(points);
+        var initialCapital = positiveNumber(paper && paper.initial_capital) || 1000000;
+        var navRows = getNavRows(paper);
+        var inceptionTotal = navRows.length > 0 ? positiveNumber(navRows[0].total) : null;
+        var inceptionFee = inceptionTotal !== null ? Math.max(0, initialCapital - inceptionTotal) : null;
+        var currentTotal = canEstimatePortfolio(portfolio)
+          ? portfolio.totalAsset
+          : (lastPt && Number.isFinite(lastPt.totalAsset) ? lastPt.totalAsset : null);
+        var netCapitalPnl = currentTotal !== null ? (currentTotal - initialCapital) : null;
+
+        var isEst = Boolean(lastPt && lastPt.isEstimated);
+        var paperPct = lastPt && Number.isFinite(lastPt.paperPct) ? lastPt.paperPct : null;
+        var paperEstimated = Boolean(isEst && paperPct !== null);
+
+        var benchPct = lastPt && Number.isFinite(lastPt.benchPct) ? lastPt.benchPct : null;
+        var benchFromLastPt = benchPct !== null;
+        var benchEstimated = Boolean(isEst && benchFromLastPt);
+        if (isEst && !benchFromLastPt && lastClosedPt && Number.isFinite(lastClosedPt.benchPct)) {
+          benchPct = lastClosedPt.benchPct;
+          benchEstimated = false;
+        }
+
+        var bench300Pct = lastPt && Number.isFinite(lastPt.bench300Pct) ? lastPt.bench300Pct : null;
+        var bench300FromLastPt = bench300Pct !== null;
+        var bench300Estimated = Boolean(isEst && bench300FromLastPt);
+        if (isEst && !bench300FromLastPt && lastClosedPt && Number.isFinite(lastClosedPt.bench300Pct)) {
+          bench300Pct = lastClosedPt.bench300Pct;
+          bench300Estimated = false;
+        }
+
+        var excessPct = benchFromLastPt ? geometricExcess(paperPct, benchPct) : null;
+        var excess300Pct = bench300FromLastPt ? geometricExcess(paperPct, bench300Pct) : null;
+
+        return {
+          mode: dailyMode,
+          label: label,
+          baseTotal: series.baseTotal,
+          rangeStartDate: series.rangeStartDate || null,
+          endDate: lastPt ? lastPt.date : null,
+          paperPct: paperPct,
+          paperEstimated: paperEstimated,
+          benchPct: benchPct,
+          benchEstimated: benchEstimated,
+          bench300Pct: bench300Pct,
+          bench300Estimated: bench300Estimated,
+          excessPct: excessPct,
+          excessEstimated: Boolean(isEst && excessPct !== null),
+          excess300Pct: excess300Pct,
+          initialCapital: initialCapital,
+          inceptionFee: inceptionFee,
+          netCapitalPnl: netCapitalPnl
+        };
+      }
+
+      function buildIntradaySeries(paper, quotesMap, minutesMap, tradeDateOrNow) {
         var quotes = quotesMap || {};
         var minutes = minutesMap || {};
         var cash = Number(paper && paper.cash) || 0;
@@ -3639,7 +3909,12 @@
         }
 
         var redBenchCode = getRedBenchCode(paper);
-        var explicitTradeDate = extractQuoteDate(tradeDate || '');
+        var explicitTradeDate = typeof tradeDateOrNow === 'string'
+          ? extractQuoteDate(tradeDateOrNow)
+          : '';
+        var nowArg = (tradeDateOrNow instanceof Date || typeof tradeDateOrNow === 'number')
+          ? tradeDateOrNow
+          : undefined;
         var hasDatedHoldingQuote = false;
         for (var hq = 0; hq < activeHoldings.length; hq++) {
           var hQuote = quotes[activeHoldings[hq].code];
@@ -3741,10 +4016,15 @@
         var hasBench = loadBenchProxy(redBenchCode);
         var hasBench300 = loadBenchProxy(BENCH300_ETF);
 
-        var prevTotal = cash;
+        var inferredPrevTotal = cash;
         for (var b = 0; b < activeHoldings.length; b++) {
-          prevTotal += (Number(activeHoldings[b].shares) || 0) * prevCloseMap[activeHoldings[b].code];
+          inferredPrevTotal += (Number(activeHoldings[b].shares) || 0) * prevCloseMap[activeHoldings[b].code];
         }
+        var officialPrevTotal = resolvePrevTradingDayTotal(paper, quotes, {
+          now: nowArg,
+          quoteDate: explicitTradeDate || undefined
+        });
+        var prevTotal = officialPrevTotal !== null ? officialPrevTotal : inferredPrevTotal;
         if (!(prevTotal > 0)) {
           return { points: [], hasPaper: false, hasBench: false, prevTotal: null };
         }
@@ -3785,7 +4065,11 @@
           var benchPct = hasBench
             ? (lastPriceMap[redBenchCode] / prevCloseMap[redBenchCode] - 1)
             : null;
-          var diffPct = benchPct !== null ? (paperPct - benchPct) : null;
+          var bench300Pct = hasBench300
+            ? (lastPriceMap[BENCH300_ETF] / prevCloseMap[BENCH300_ETF] - 1)
+            : null;
+          var diffPct = geometricExcess(paperPct, benchPct);
+          var diff300Pct = geometricExcess(paperPct, bench300Pct);
           series.push({
             time: hhmm,
             label: hhmm.slice(0, 2) + ':' + hhmm.slice(2, 4),
@@ -3793,8 +4077,9 @@
             totalAsset: totalVal,
             paperPct: paperPct,
             benchPct: benchPct,
-            bench300Pct: hasBench300 ? (lastPriceMap[BENCH300_ETF] / prevCloseMap[BENCH300_ETF] - 1) : null,
+            bench300Pct: bench300Pct,
             diffPct: diffPct,
+            diff300Pct: diff300Pct,
             isEstimated: false
           });
         }
@@ -3817,33 +4102,65 @@
             navCount: 0,
             isSparse: true,
             notice: '暂无净值数据，每个交易日收盘后更新。',
-            baseTotal: null
+            baseTotal: null,
+            baseRawBench: null,
+            baseRawBench300: null
           };
         }
 
-        var baseTotal = Number(navRows[0].total) || Number(paper.initial_capital) || 1000000;
+        var baseRow = navRows[0];
+        var baseTotal = positiveNumber(baseRow.total) || positiveNumber(paper && paper.initial_capital) || 1000000;
+        var baseRawTotal = positiveNumber(baseRow.total);
+        var baseRawBench = positiveNumber(baseRow.h00922);
+        var baseRawBench300 = positiveNumber(baseRow.h00300);
+        var basePaperNav = positiveNumber(baseRow.nav);
+        var baseBenchNav = positiveNumber(baseRow.bench_nav);
+        var baseBench300Nav = positiveNumber(baseRow.bench300_nav);
+
         var points = [];
         for (var i = 0; i < navRows.length; i++) {
           var r = navRows[i];
-          var paperNav = Number(r.nav);
-          var paperPct = paperNav - 1;
-          var benchNav = Number(r.bench_nav);
-          var benchPct = benchNav - 1;
-          var bench300Nav = benchmarkNav(r.bench300_nav);
-          var rowTotal = Number.isFinite(Number(r.total))
-            ? Number(r.total)
-            : (Number.isFinite(paperPct) ? baseTotal * (1 + paperPct) : null);
+          var rawTotal = positiveNumber(r.total);
+          var rawBench = positiveNumber(r.h00922);
+          var rawBench300 = positiveNumber(r.h00300);
+
+          var paperNav = relativeRatio(rawTotal, baseRawTotal, r.nav, basePaperNav);
+          if (paperNav === null && baseRawTotal === null && basePaperNav === null) {
+            paperNav = positiveNumber(r.nav);
+          }
+          var paperPct = paperNav !== null ? (Math.abs(paperNav - 1) < 1e-12 ? 0 : paperNav - 1) : null;
+
+          var benchNav = relativeRatio(rawBench, baseRawBench, r.bench_nav, baseBenchNav);
+          if (benchNav === null && baseRawBench === null && baseBenchNav === null) {
+            benchNav = positiveNumber(r.bench_nav);
+          }
+          var benchPct = benchNav !== null ? (Math.abs(benchNav - 1) < 1e-12 ? 0 : benchNav - 1) : null;
+
+          var bench300Nav = relativeRatio(rawBench300, baseRawBench300, r.bench300_nav, baseBench300Nav);
+          if (bench300Nav === null && baseRawBench300 === null && baseBench300Nav === null) {
+            bench300Nav = positiveNumber(r.bench300_nav);
+          }
+          var bench300Pct = bench300Nav !== null ? (Math.abs(bench300Nav - 1) < 1e-12 ? 0 : bench300Nav - 1) : null;
+
+          var rowTotal = rawTotal !== null
+            ? rawTotal
+            : (paperPct !== null ? baseTotal * (1 + paperPct) : null);
+
           points.push({
             date: r.date,
             label: r.date,
             totalAsset: rowTotal,
-            nav: Number.isFinite(paperNav) ? paperNav : null,
-            paperPct: Number.isFinite(paperPct) ? paperPct : null,
-            benchNav: Number.isFinite(benchNav) ? benchNav : null,
-            benchPct: Number.isFinite(benchPct) ? benchPct : null,
+            rawTotal: rawTotal,
+            rawBench: rawBench,
+            rawBench300: rawBench300,
+            nav: paperNav,
+            paperPct: paperPct,
+            benchNav: benchNav,
+            benchPct: benchPct,
             bench300Nav: bench300Nav,
-            bench300Pct: bench300Nav === null ? null : bench300Nav - 1,
-            diffPct: (Number.isFinite(paperPct) && Number.isFinite(benchPct)) ? (paperPct - benchPct) : null,
+            bench300Pct: bench300Pct,
+            diffPct: geometricExcess(paperPct, benchPct),
+            diff300Pct: geometricExcess(paperPct, bench300Pct),
             isEstimated: false
           });
         }
@@ -3862,8 +4179,9 @@
             lastNav: lastNav,
             portfolio: portfolio
           })) {
-          var estPaperNav = portfolio.totalAsset / baseTotal;
-          var estPaperPct = estPaperNav - 1;
+          var estRawTotal = positiveNumber(portfolio.totalAsset);
+          var estPaperNav = estRawTotal !== null ? (estRawTotal / baseTotal) : null;
+          var estPaperPct = estPaperNav !== null ? (Math.abs(estPaperNav - 1) < 1e-12 ? 0 : estPaperNav - 1) : null;
           var estOpts = {
             paper: paper,
             lastNav: lastNav,
@@ -3871,9 +4189,27 @@
             clockPhase: clockPhase,
             expectedQuoteDate: pQuoteDate
           };
-          var estBenchNav = estimateBenchmarkNav(benchmarkNav(lastNav.bench_nav), portfolio, false, estOpts);
-          var estBench300Nav = estimateBenchmarkNav(benchmarkNav(lastNav.bench300_nav), portfolio, true, estOpts);
-          var estBenchPct = estBenchNav !== null ? (estBenchNav - 1) : null;
+
+          var lastRawBench = positiveNumber(lastNav.h00922);
+          var estRawBench = estimateBenchmarkNav(lastRawBench, portfolio, false, estOpts);
+          var estBenchNavFallback = estimateBenchmarkNav(benchmarkNav(lastNav.bench_nav), portfolio, false, estOpts);
+          var estBenchNav = relativeRatio(estRawBench, baseRawBench, estBenchNavFallback, baseBenchNav);
+          if (estBenchNav === null && baseRawBench === null && baseBenchNav === null) {
+            estBenchNav = estBenchNavFallback;
+          }
+          var estBenchPct = estBenchNav !== null ? (Math.abs(estBenchNav - 1) < 1e-12 ? 0 : estBenchNav - 1) : null;
+
+          var lastRawBench300 = positiveNumber(lastNav.h00300);
+          var estRawBench300 = estimateBenchmarkNav(lastRawBench300, portfolio, true, estOpts);
+          var estBench300NavFallback = estimateBenchmarkNav(benchmarkNav(lastNav.bench300_nav), portfolio, true, estOpts);
+          var estBench300Nav = relativeRatio(estRawBench300, baseRawBench300, estBench300NavFallback, baseBench300Nav);
+          if (estBench300Nav === null && baseRawBench300 === null && baseBench300Nav === null) {
+            estBench300Nav = estBench300NavFallback;
+          }
+          var estBench300Pct = estBench300Nav !== null
+            ? (Math.abs(estBench300Nav - 1) < 1e-12 ? 0 : estBench300Nav - 1)
+            : null;
+
           var estLabel;
           if (pQuoteDate === todayStr) {
             estLabel = (clockPhase === 'trading' || clockPhase === 'lunch') ? '今日估算' : '收盘估算';
@@ -3884,13 +4220,17 @@
             date: pQuoteDate,
             label: estLabel,
             totalAsset: portfolio.totalAsset,
-            nav: Number.isFinite(estPaperNav) ? estPaperNav : null,
+            rawTotal: estRawTotal,
+            rawBench: estRawBench,
+            rawBench300: estRawBench300,
+            nav: estPaperNav,
             paperPct: estPaperPct,
             benchNav: estBenchNav,
             benchPct: estBenchPct,
             bench300Nav: estBench300Nav,
-            bench300Pct: estBench300Nav === null ? null : estBench300Nav - 1,
-            diffPct: estBenchPct !== null ? (estPaperPct - estBenchPct) : null,
+            bench300Pct: estBench300Pct,
+            diffPct: geometricExcess(estPaperPct, estBenchPct),
+            diff300Pct: geometricExcess(estPaperPct, estBench300Pct),
             isEstimated: true
           });
         }
@@ -3906,6 +4246,8 @@
           isInsufficient: false,
           notice: notice,
           baseTotal: baseTotal,
+          baseRawBench: baseRawBench,
+          baseRawBench300: baseRawBench300,
           inceptionDate: inception,
           rangeStartDate: points.length > 0 ? points[0].date : null
         };
@@ -3951,58 +4293,70 @@
         var cutoffDate = subtractCalendarRange(endDate, targetMode);
         var firstAvailable = allPoints[0].date || inception;
         var isInsufficient = Boolean(cutoffDate && (cutoffDate < inception || cutoffDate < firstAvailable));
-        var effectiveStart = (cutoffDate && cutoffDate > inception) ? cutoffDate : inception;
 
-        var sliced = [];
-        for (var i = 0; i < allPoints.length; i++) {
-          if (allPoints[i].date >= effectiveStart) {
-            sliced.push(allPoints[i]);
+        var startIdx = 0;
+        if (!isInsufficient && cutoffDate) {
+          var foundIdx = -1;
+          for (var i = 0; i < allPoints.length; i++) {
+            var cand = allPoints[i];
+            if (!cand.isEstimated && cand.date >= inception && cand.date <= cutoffDate) {
+              foundIdx = i;
+            }
+          }
+          startIdx = foundIdx >= 0 ? foundIdx : 0;
+        } else {
+          for (var k = 0; k < allPoints.length; k++) {
+            if (allPoints[k].date >= inception) {
+              startIdx = k;
+              break;
+            }
           }
         }
+
+        var sliced = allPoints.slice(startIdx);
         if (sliced.length === 0) {
           sliced = [allPoints[allPoints.length - 1]];
         }
 
         var startPt = sliced[0];
-        var basePaperNav = (Number.isFinite(startPt.nav) && startPt.nav > 0)
-          ? startPt.nav
-          : ((Number.isFinite(startPt.paperPct) && (1 + startPt.paperPct) > 0) ? (1 + startPt.paperPct) : 1);
-        var baseBenchNav = (Number.isFinite(startPt.benchNav) && startPt.benchNav > 0)
-          ? startPt.benchNav
-          : ((Number.isFinite(startPt.benchPct) && (1 + startPt.benchPct) > 0) ? (1 + startPt.benchPct) : null);
-        var baseBench300Nav = startPt.bench300Nav;
-        var rangeBaseTotal = (Number.isFinite(startPt.totalAsset) && startPt.totalAsset > 0)
-          ? startPt.totalAsset
-          : full.baseTotal;
+        var baseRawTotal = positiveNumber(startPt.rawTotal) || positiveNumber(startPt.totalAsset);
+        var baseRawBench = positiveNumber(startPt.rawBench);
+        var baseRawBench300 = positiveNumber(startPt.rawBench300);
+        var basePaperNav = positiveNumber(startPt.nav) ||
+          ((Number.isFinite(startPt.paperPct) && (1 + startPt.paperPct) > 0) ? (1 + startPt.paperPct) : 1);
+        var baseBenchNav = positiveNumber(startPt.benchNav) ||
+          ((Number.isFinite(startPt.benchPct) && (1 + startPt.benchPct) > 0) ? (1 + startPt.benchPct) : null);
+        var baseBench300Nav = positiveNumber(startPt.bench300Nav);
+        var rangeBaseTotal = positiveNumber(startPt.totalAsset) || full.baseTotal;
 
         var rebased = [];
         var solidCount = 0;
         for (var j = 0; j < sliced.length; j++) {
           var pt = sliced[j];
           if (!pt.isEstimated) solidCount += 1;
-          var relPaperNav = (Number.isFinite(pt.nav) && basePaperNav > 0) ? (pt.nav / basePaperNav) : null;
-          var paperPct = relPaperNav !== null ? (relPaperNav - 1) : null;
-          if (paperPct !== null && Math.abs(paperPct) < 1e-12) paperPct = 0;
-          var relBenchNav = (Number.isFinite(pt.benchNav) && baseBenchNav !== null && baseBenchNav > 0)
-            ? (pt.benchNav / baseBenchNav)
-            : null;
-          var benchPct = relBenchNav !== null ? (relBenchNav - 1) : null;
-          if (benchPct !== null && Math.abs(benchPct) < 1e-12) benchPct = 0;
-          var relBench300Nav = pt.bench300Nav !== null && baseBench300Nav !== null
-            ? pt.bench300Nav / baseBench300Nav : null;
-          var diffPct = (paperPct !== null && benchPct !== null) ? (paperPct - benchPct) : null;
-          if (diffPct !== null && Math.abs(diffPct) < 1e-12) diffPct = 0;
+          var relPaperNav = relativeRatio(pt.rawTotal, baseRawTotal, pt.nav, basePaperNav);
+          var paperPct = relPaperNav !== null ? (Math.abs(relPaperNav - 1) < 1e-12 ? 0 : relPaperNav - 1) : null;
+          var relBenchNav = relativeRatio(pt.rawBench, baseRawBench, pt.benchNav, baseBenchNav);
+          var benchPct = relBenchNav !== null ? (Math.abs(relBenchNav - 1) < 1e-12 ? 0 : relBenchNav - 1) : null;
+          var relBench300Nav = relativeRatio(pt.rawBench300, baseRawBench300, pt.bench300Nav, baseBench300Nav);
+          var bench300Pct = relBench300Nav !== null ? (Math.abs(relBench300Nav - 1) < 1e-12 ? 0 : relBench300Nav - 1) : null;
+          var diffPct = geometricExcess(paperPct, benchPct);
+          var diff300Pct = geometricExcess(paperPct, bench300Pct);
           rebased.push({
             date: pt.date,
             label: pt.label,
             totalAsset: pt.totalAsset,
+            rawTotal: pt.rawTotal,
+            rawBench: pt.rawBench,
+            rawBench300: pt.rawBench300,
             nav: relPaperNav,
             paperPct: paperPct,
             benchNav: relBenchNav,
             benchPct: benchPct,
             bench300Nav: relBench300Nav,
-            bench300Pct: relBench300Nav === null ? null : relBench300Nav - 1,
+            bench300Pct: bench300Pct,
             diffPct: diffPct,
+            diff300Pct: diff300Pct,
             isEstimated: Boolean(pt.isEstimated)
           });
         }
@@ -4015,8 +4369,10 @@
           isInsufficient: isInsufficient,
           notice: notice,
           baseTotal: rangeBaseTotal,
+          baseRawBench: baseRawBench,
+          baseRawBench300: baseRawBench300,
           inceptionDate: inception,
-          rangeStartDate: effectiveStart
+          rangeStartDate: sliced[0].date
         };
       }
 
@@ -4027,30 +4383,72 @@
         var paperVals = [];
         var benchVals = [];
         var bench300Vals = [];
+        var closedPaperVals = [];
+        var closedBenchVals = [];
+        var closedBench300Vals = [];
         var hasPaper = false;
         var hasBench = false;
         for (var i = 0; i < points.length; i++) {
-          var pNav = points[i].nav;
-          var bNav = points[i].benchNav;
+          var pt = points[i];
+          var pNav = pt.nav;
+          var bNav = pt.benchNav;
+          var b300Nav = pt.bench300Nav;
           if (Number.isFinite(pNav) && pNav > 0) hasPaper = true;
           if (Number.isFinite(bNav) && bNav > 0) hasBench = true;
           paperVals.push(pNav);
           benchVals.push(bNav);
-          bench300Vals.push(points[i].bench300Nav);
+          bench300Vals.push(b300Nav);
+          if (!pt.isEstimated) {
+            closedPaperVals.push(pNav);
+            closedBenchVals.push(bNav);
+            closedBench300Vals.push(b300Nav);
+          }
         }
-        var lastPt = points.length > 0 ? points[points.length - 1] : null;
-        var paperEstimated = Boolean(lastPt && lastPt.isEstimated && Number.isFinite(lastPt.nav) && lastPt.nav > 0);
-        var benchEstimated = Boolean(lastPt && lastPt.isEstimated && Number.isFinite(lastPt.benchNav) && lastPt.benchNav > 0);
+        var paperDd = maxDrawdown(paperVals);
+        var benchDd = maxDrawdown(benchVals);
+        var bench300Dd = maxDrawdown(bench300Vals);
+        var closedPaperDd = maxDrawdown(closedPaperVals);
+        var closedBenchDd = maxDrawdown(closedBenchVals);
+        var closedBench300Dd = maxDrawdown(closedBench300Vals);
+
+        var lastIdx = points.length - 1;
+        var lastPt = lastIdx >= 0 ? points[lastIdx] : null;
+        var includesEstimate = Boolean(lastPt && lastPt.isEstimated);
+        var paperEstimated = Boolean(
+          includesEstimate &&
+          Number.isFinite(lastPt.nav) && lastPt.nav > 0 &&
+          paperDd.troughIndex === lastIdx &&
+          paperDd.mdd < closedPaperDd.mdd - 1e-12
+        );
+        var benchEstimated = Boolean(
+          includesEstimate &&
+          Number.isFinite(lastPt.benchNav) && lastPt.benchNav > 0 &&
+          benchDd.troughIndex === lastIdx &&
+          benchDd.mdd < closedBenchDd.mdd - 1e-12
+        );
+        var bench300Estimated = Boolean(
+          includesEstimate &&
+          Number.isFinite(lastPt.bench300Nav) && lastPt.bench300Nav > 0 &&
+          bench300Dd.troughIndex === lastIdx &&
+          bench300Dd.mdd < closedBench300Dd.mdd - 1e-12
+        );
+
         return {
-          paper: maxDrawdown(paperVals),
-          bench: maxDrawdown(benchVals),
-          bench300: maxDrawdown(bench300Vals),
+          paper: paperDd,
+          bench: benchDd,
+          bench300: bench300Dd,
+          closed: {
+            paper: closedPaperDd,
+            bench: closedBenchDd,
+            bench300: closedBench300Dd
+          },
+          includesEstimate: includesEstimate,
           hasPaper: hasPaper,
           hasBench: hasBench,
           hasBench300: bench300Vals.some(Number.isFinite),
           paperEstimated: paperEstimated,
           benchEstimated: benchEstimated,
-          bench300Estimated: Boolean(lastPt && lastPt.isEstimated && Number.isFinite(lastPt.bench300Nav)),
+          bench300Estimated: bench300Estimated,
           pointCount: points.length
         };
       }
@@ -4215,14 +4613,20 @@
         var rowsHtml = [];
         for (var i = 0; i < points.length; i++) {
           var pt = points[i];
-          var diffCls = trendClass(pt.diffPct);
+          var diffVal = Number.isFinite(pt.diffPct) ? pt.diffPct : geometricExcess(pt.paperPct, pt.benchPct);
+          var diff300Val = Number.isFinite(pt.diff300Pct) ? pt.diff300Pct : geometricExcess(pt.paperPct, pt.bench300Pct);
+          var diffCls = trendClass(diffVal);
+          var diff300Cls = trendClass(diff300Val);
           rowsHtml.push(
             '<tr>' +
               '<td>' + escapeHtml(pt.label) + '</td>' +
-              '<td class="col-num">' + formatSignedPct(pt.paperPct) + '</td>' +
-              '<td class="col-num">' + (pt.benchPct !== null ? formatSignedPct(pt.benchPct) : '--') + '</td>' +
-              (hasBench300 ? '<td class="col-num">' + (Number.isFinite(pt.bench300Pct) ? formatSignedPct(pt.bench300Pct) : '--') + '</td>' : '') +
-              '<td class="col-num ' + diffCls + '">' + (pt.diffPct !== null ? formatSignedPct(pt.diffPct) : '--') + '</td>' +
+              '<td class="col-num">' + (Number.isFinite(pt.paperPct) ? formatSignedPct(pt.paperPct) : '--') + '</td>' +
+              '<td class="col-num">' + (Number.isFinite(pt.benchPct) ? formatSignedPct(pt.benchPct) : '--') + '</td>' +
+              '<td class="col-num ' + diffCls + '">' + (diffVal !== null ? formatSignedPct(diffVal) : '--') + '</td>' +
+              (hasBench300
+                ? '<td class="col-num">' + (Number.isFinite(pt.bench300Pct) ? formatSignedPct(pt.bench300Pct) : '--') + '</td>' +
+                  '<td class="col-num ' + diff300Cls + '">' + (diff300Val !== null ? formatSignedPct(diff300Val) : '--') + '</td>'
+                : '') +
             '</tr>'
           );
         }
@@ -4231,8 +4635,11 @@
             '<th scope="col">' + col1 + '</th>' +
             '<th scope="col" class="col-num">模拟盘</th>' +
             '<th scope="col" class="col-num">' + benchCol + '</th>' +
-            (hasBench300 ? '<th scope="col" class="col-num">' + benchmarkLabel(mode, true) + '</th>' : '') +
-            '<th scope="col" class="col-num">差值</th>' +
+            '<th scope="col" class="col-num">对红利超额</th>' +
+            (hasBench300
+              ? '<th scope="col" class="col-num">' + benchmarkLabel(mode, true) + '</th>' +
+                '<th scope="col" class="col-num">对300超额</th>'
+              : '') +
           '</tr></thead>' +
           '<tbody>' + rowsHtml.join('') + '</tbody>' +
         '</table>';
@@ -4299,7 +4706,8 @@
               quotesForIntraday[qItem.code] = {
                 prevClose: qItem.prevClose,
                 price: qItem.price,
-                timestamp: qItem.timestamp || ''
+                timestamp: qItem.timestamp || '',
+                quoteDate: qItem.quoteDate || null
               };
             }
           }
@@ -4309,7 +4717,7 @@
 
         var isDaily = isDailyMode(mode);
         var seriesData = mode === 'today'
-          ? buildIntradaySeries(paper, quotesForIntraday, minutesMap)
+          ? buildIntradaySeries(paper, quotesForIntraday, minutesMap, now)
           : buildDailySeries(paper, portfolio, now, mode);
 
         var points = seriesData.points || [];
@@ -4363,6 +4771,9 @@
             label: pt.label,
             date: pt.date || pt.time || '',
             totalAsset: Number.isFinite(pt.totalAsset) ? pt.totalAsset : null,
+            rawTotal: positiveNumber(pt.rawTotal),
+            rawBench: positiveNumber(pt.rawBench),
+            rawBench300: positiveNumber(pt.rawBench300),
             x: x,
             nav: Number.isFinite(pt.nav)
               ? pt.nav
@@ -4375,6 +4786,7 @@
             bench300Nav: pt.bench300Nav,
             bench300Pct: pt.bench300Pct,
             diffPct: pt.diffPct,
+            diff300Pct: Number.isFinite(pt.diff300Pct) ? pt.diff300Pct : geometricExcess(pt.paperPct, pt.bench300Pct),
             yPaper: Number.isFinite(pt.paperPct) ? yOf(pt.paperPct) : null,
             yBench: Number.isFinite(pt.benchPct) ? yOf(pt.benchPct) : null,
             yBench300: Number.isFinite(pt.bench300Pct) ? yOf(pt.bench300Pct) : null,
@@ -4625,7 +5037,7 @@
         }
 
         var rangeSvg =
-          '<g class="chart-range-layer" visibility="hidden">' +
+          '<g class="chart-range-layer" display="none">' +
             '<rect class="chart-range-band" x="0" y="' + plotTop + '" width="0" height="' + plotHeight +
             '" fill="' + COLOR_SURFACE_HOVER + '" />' +
             '<line class="chart-range-start" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
@@ -4635,41 +5047,45 @@
           '</g>';
 
         var mddBandSvg =
-          '<g class="chart-mdd-band-layer" visibility="hidden" pointer-events="none">' +
+          '<g class="chart-mdd-band-layer" display="none" pointer-events="none">' +
             '<rect class="chart-mdd-band" x="0" y="' + plotTop + '" width="0" height="' + plotHeight +
             '" fill="' + COLOR_SURFACE_HOVER + '" />' +
           '</g>';
 
         var mddDotsSvg =
-          '<g class="chart-mdd-dots-layer" visibility="hidden" pointer-events="none">' +
+          '<g class="chart-mdd-dots-layer" display="none" pointer-events="none">' +
             '<circle class="chart-mdd-dot-peak" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
             '<circle class="chart-mdd-dot-trough" cx="0" cy="0" r="3" fill="' + SERIES_PAPER_COLOR + '" />' +
           '</g>';
 
         var crosshairSvg =
-          '<g class="chart-crosshair" visibility="hidden">' +
+          '<g class="chart-crosshair" display="none">' +
             '<line class="chart-cross-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
             '" stroke="' + COLOR_MUTED + '" stroke-width="1" stroke-opacity="0.45" />' +
             '<circle class="chart-dot-bench" cx="0" cy="0" r="4" fill="' + SERIES_BENCH_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
+            (lastBench300Pt ? '<circle class="chart-dot-bench300" cx="0" cy="0" r="6" fill="none" stroke="' +
+              SERIES_BENCH300_COLOR + '" stroke-width="2" display="none" />' : '') +
             '<circle class="chart-dot-paper" cx="0" cy="0" r="4.5" fill="' + SERIES_PAPER_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
             '<circle class="chart-dot-start-paper" cx="0" cy="0" r="4" fill="' + SERIES_PAPER_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
             '<circle class="chart-dot-start-bench" cx="0" cy="0" r="3.5" fill="' + SERIES_BENCH_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
+            (lastBench300Pt ? '<circle class="chart-dot-start-bench300" cx="0" cy="0" r="5.5" fill="none" stroke="' +
+              SERIES_BENCH300_COLOR + '" stroke-width="1.8" display="none" />' : '') +
           '</g>';
 
         var pinSvg =
-          '<g class="chart-pin-layer" visibility="hidden">' +
+          '<g class="chart-pin-layer" display="none">' +
             '<line class="chart-pin-line" x1="0" y1="' + plotTop + '" x2="0" y2="' + plotBottom +
             '" stroke="' + COLOR_TEXT + '" stroke-opacity="0.4" stroke-width="1" />' +
             '<circle class="chart-pin-dot-bench" cx="0" cy="0" r="4" fill="' + SERIES_BENCH_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
             (lastBench300Pt ? '<circle class="chart-pin-dot-bench300" cx="0" cy="0" r="6" fill="none" stroke="' +
-              SERIES_BENCH300_COLOR + '" stroke-width="2" visibility="hidden" />' : '') +
+              SERIES_BENCH300_COLOR + '" stroke-width="2" display="none" />' : '') +
             '<circle class="chart-pin-dot-paper" cx="0" cy="0" r="4" fill="' + SERIES_PAPER_COLOR +
-            '" stroke="' + COLOR_BG + '" stroke-width="2" visibility="hidden" />' +
+            '" stroke="' + COLOR_BG + '" stroke-width="2" display="none" />' +
           '</g>';
 
         var seriesMarkup = seriesSvg.join('');
@@ -4721,6 +5137,8 @@
           yAxis: yAxis,
           pinCtx: {
             baseTotal: isDaily ? seriesData.baseTotal : null,
+            baseRawBench: isDaily ? seriesData.baseRawBench : null,
+            baseRawBench300: isDaily ? seriesData.baseRawBench300 : null,
             prevTotal: mode === 'today' ? seriesData.prevTotal : null
           },
           hasSolidLine: Boolean(paperSolidD || benchSolidD || plotted.length >= 2),
@@ -5402,6 +5820,20 @@
         };
       }
 
+      function pointKey(mode, pt) {
+        if (!pt) return null;
+        if (mode === 'today') return pt.time || pt.label || null;
+        return pt.date || pt.label || null;
+      }
+
+      function findPointIndexByKey(mode, points, key) {
+        if (!key || !Array.isArray(points)) return -1;
+        for (var i = 0; i < points.length; i++) {
+          if (pointKey(mode, points[i]) === key) return i;
+        }
+        return -1;
+      }
+
       root.PaperLib = {
         BENCH_RED_ETF: BENCH_RED_ETF,
         BENCH300_ETF: BENCH300_ETF,
@@ -5412,6 +5844,11 @@
         STOCK_CAP_WEIGHT: STOCK_CAP_WEIGHT,
         benchmarkLabel: benchmarkLabel,
         isDailyMode: isDailyMode,
+        getRangeLabel: getRangeLabel,
+        positiveNumber: positiveNumber,
+        relativeRatio: relativeRatio,
+        geometricExcess: geometricExcess,
+        resolvePrevTradingDayTotal: resolvePrevTradingDayTotal,
         getChartModeTitle: getChartModeTitle,
         toTencentCode: toTencentCode,
         extractQuoteDate: extractQuoteDate,
@@ -5452,6 +5889,8 @@
         minuteIndex: minuteIndex,
         minuteToX: minuteToX,
         findNearestPointIndex: findNearestPointIndex,
+        pointKey: pointKey,
+        findPointIndexByKey: findPointIndexByKey,
         classifyGesture: classifyGesture,
         resolveChartPointerAction: resolveChartPointerAction,
         pinnedValues: pinnedValues,
@@ -5474,7 +5913,9 @@
         computePortfolio: computePortfolio,
         maxDrawdown: maxDrawdown,
         computeBenchmarkSummary: computeBenchmarkSummary,
+        computeHeroRangeSummary: computeHeroRangeSummary,
         computeDrawdownSummary: computeDrawdownSummary,
+        buildChartDataTableHtml: buildChartDataTableHtml,
         buildIntradaySeries: buildIntradaySeries,
         buildSinceSeries: buildSinceSeries,
         subtractCalendarRange: subtractCalendarRange,
@@ -5553,15 +5994,18 @@
         baseYAxisExpanded: false,
         overlayRestoreTimer: null,
         activeChartIdx: -1,
+        activeChartKey: null,
         pinnedIdx: -1,
         pinnedKey: null,
-        pinnedWasLatest: false,
         pinnedSnapshot: null,
         chartDirty: false,
         rangeAnchorIdx: -1,
         rangeFocusIdx: -1,
+        rangeAnchorKey: null,
+        rangeFocusKey: null,
         rangeLocked: false,
         lastRangeLockTs: 0,
+        scrubShowBackLive: false,
         inspectMode: 'live', // 'live' | 'scrub' | 'pinned' | 'range'
         hasAnimatedChart: false,
         drawRafId: null,
@@ -5590,6 +6034,7 @@
         status: document.getElementById('status'),
         errorBanner: document.getElementById('error-banner'),
         totalAsset: document.getElementById('total-asset'),
+        heroCapitalPnl: document.getElementById('hero-capital-pnl'),
         heroBackLive: document.getElementById('hero-back-live'),
         heroFlashLine: document.getElementById('hero-flash-line'),
         heroMetrics: document.getElementById('hero-metrics'),
@@ -5602,12 +6047,16 @@
         metricMddBench: document.getElementById('metric-mdd-bench'),
         metricMddBench300: document.getElementById('metric-mdd-bench300'),
         metricDay: document.getElementById('metric-day'),
+        summaryRange: document.getElementById('summary-range'),
+        metricRangeLabel: document.getElementById('metric-range-label'),
         metricSince: document.getElementById('metric-since'),
         metricSincePending: document.getElementById('metric-since-pending'),
         heroPendingNotice: document.getElementById('hero-pending-notice'),
         metricBench: document.getElementById('metric-bench'),
         summaryBench300: document.getElementById('summary-bench300'),
         metricBench300: document.getElementById('metric-bench300'),
+        summaryExcess: document.getElementById('summary-excess'),
+        metricExcess: document.getElementById('metric-excess'),
         chartTabs: document.querySelectorAll('.chart-tab'),
         legendBenchName: document.getElementById('legend-bench-name'),
         legendBench300: document.getElementById('legend-bench300'),
@@ -5899,15 +6348,8 @@
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
           render(false, refDate);
-          if (state.inspectMode === 'pinned' && Lib.isDailyMode(state.chartMode)) {
-            renderChart(portfolio);
-            var model = state.chartModel;
-            if (model && model.points && state.pinnedIdx >= 0 && state.pinnedIdx < model.points.length) {
-              showChartPin(state.pinnedIdx, false);
-            } else {
-              clearChartSelection(false);
-            }
-          } else if (state.rangeLocked && Lib.isDailyMode(state.chartMode)) {
+          if (state.chartDirty && Lib.isDailyMode(state.chartMode) &&
+            (state.inspectMode === 'pinned' || state.rangeLocked || state.inspectMode === 'scrub')) {
             renderChart(portfolio);
           }
 
@@ -6001,13 +6443,10 @@
           syncActiveMinutes();
           var portfolio = computeCurrentPortfolio();
           state.latestPortfolio = portfolio;
-          if (state.inspectMode === 'pinned') {
-            if (state.chartMode === 'today' && state.pinnedWasLatest) {
-              refreshPinnedLatestChart(portfolio);
-            } else {
-              state.chartDirty = true;
-            }
-          } else if (!state.rangeLocked && state.inspectMode === 'live') {
+          if (!state.rangeLocked && state.inspectMode === 'live') {
+            renderChart(portfolio);
+          } else if (state.chartMode === 'today' &&
+            (state.inspectMode === 'pinned' || state.rangeLocked || state.inspectMode === 'scrub')) {
             renderChart(portfolio);
           } else {
             state.chartDirty = true;
@@ -6135,51 +6574,107 @@
         var summary = Lib.computeDrawdownSummary(PAPER, portfolio, now, state.chartMode);
         state.drawdownSummary = summary;
 
-        if (summary.hasPaper) {
-          els.metricMddPaper.innerHTML =
-            '<span class="metric-primary">' + Lib.formatDrawdownPct(summary.paper.mdd) + '</span>' +
-            (summary.paperEstimated ? '<span class="metric-note">估算</span>' : '');
-        } else {
-          els.metricMddPaper.innerHTML = '<span class="muted">--</span>';
+        if (els.heroDrawdown) {
+          els.heroDrawdown.title = summary.includesEstimate
+            ? '从此前最高点下跌的最大幅度，含交易时段盘中估算点；仅当盘中创出更深回撤时标注正式收盘回撤'
+            : '从此前最高点下跌的最大幅度，按当前区间每日收盘点位计算';
         }
 
-        if (summary.hasBench) {
-          els.metricMddBench.innerHTML =
-            '<span class="metric-primary">' + Lib.formatDrawdownPct(summary.bench.mdd) + '</span>' +
-            (summary.benchEstimated ? '<span class="metric-note">估算</span>' : '');
-        } else {
-          els.metricMddBench.innerHTML = '<span class="muted">--</span>';
+        function formatMddHtml(hasSeries, currentDd, closedDd, isEst) {
+          if (!hasSeries) return '<span class="muted">--</span>';
+          var note = isEst
+            ? '<span class="metric-note">含估算（收盘 ' + Lib.formatDrawdownPct(closedDd.mdd) + '）</span>'
+            : '';
+          return '<span class="metric-primary">' + Lib.formatDrawdownPct(currentDd.mdd) + '</span>' + note;
         }
+
+        els.metricMddPaper.innerHTML = formatMddHtml(
+          summary.hasPaper,
+          summary.paper,
+          summary.closed.paper,
+          summary.paperEstimated
+        );
+        els.metricMddBench.innerHTML = formatMddHtml(
+          summary.hasBench,
+          summary.bench,
+          summary.closed.bench,
+          summary.benchEstimated
+        );
         els.mddBench300.hidden = !summary.hasBench300;
         if (summary.hasBench300) {
-          els.metricMddBench300.innerHTML =
-            '<span class="metric-primary">' + Lib.formatDrawdownPct(summary.bench300.mdd) + '</span>' +
-            (summary.bench300Estimated ? '<span class="metric-note">估算</span>' : '');
+          els.metricMddBench300.innerHTML = formatMddHtml(
+            summary.hasBench300,
+            summary.bench300,
+            summary.closed.bench300,
+            summary.bench300Estimated
+          );
         }
       }
 
       function renderLiveSummary(portfolio, allowOdometer) {
         var now = state.lastQuoteRefresh || new Date();
         var summary = Lib.resolveLiveSummary(PAPER, portfolio, now);
+        var rangeInfo = Lib.computeHeroRangeSummary(PAPER, portfolio, now, state.chartMode);
         renderDrawdownSummary(portfolio);
 
-        if (summary.bench.pct !== null) {
+        if (els.metricRangeLabel) {
+          els.metricRangeLabel.textContent = rangeInfo.label;
+        }
+        if (els.summaryRange) {
+          els.summaryRange.title = rangeInfo.mode === 'since'
+            ? '按建仓日收盘总资产归零，含已到账分红'
+            : '按' + rangeInfo.label + '起点收盘总资产归零，含已到账分红';
+        }
+
+        if (rangeInfo.paperPct !== null) {
+          els.metricSince.className = 'num';
+          var sinceNoteHtml = rangeInfo.paperEstimated
+            ? '<span class="metric-note">估算</span>'
+            : (summary.mode === 'fallback_nav' && summary.note
+              ? '<span class="metric-note">' + Lib.escapeHtml(summary.note) + '</span>'
+              : '');
+          els.metricSince.innerHTML =
+            '<span class="' + Lib.trendClass(rangeInfo.paperPct) + '">' + Lib.formatSignedPct(rangeInfo.paperPct) + '</span>' +
+            sinceNoteHtml;
+        } else {
+          els.metricSince.className = 'num muted';
+          els.metricSince.textContent = '--';
+        }
+
+        if (rangeInfo.benchPct !== null) {
           els.metricBench.innerHTML =
-            '<span class="' + Lib.trendClass(summary.bench.pct) + '">' + Lib.formatSignedPct(summary.bench.pct) + '</span>' +
-            (summary.bench.isEstimated ? '<span class="metric-note">估算</span>' : '');
+            '<span class="' + Lib.trendClass(rangeInfo.benchPct) + '">' + Lib.formatSignedPct(rangeInfo.benchPct) + '</span>' +
+            (rangeInfo.benchEstimated ? '<span class="metric-note">估算</span>' : '');
         } else {
           els.metricBench.innerHTML = '<span class="muted">--</span>';
         }
-        els.summaryBench300.hidden = summary.bench300.pct === null;
-        if (summary.bench300.pct !== null) {
+
+        els.summaryBench300.hidden = rangeInfo.bench300Pct === null;
+        if (rangeInfo.bench300Pct !== null) {
           els.metricBench300.innerHTML =
-            '<span class="' + Lib.trendClass(summary.bench300.pct) + '">' + Lib.formatSignedPct(summary.bench300.pct) + '</span>' +
-            (summary.bench300.isEstimated ? '<span class="metric-note">估算</span>' : '');
+            '<span class="' + Lib.trendClass(rangeInfo.bench300Pct) + '">' + Lib.formatSignedPct(rangeInfo.bench300Pct) + '</span>' +
+            (rangeInfo.bench300Estimated ? '<span class="metric-note">估算</span>' : '');
+        }
+
+        if (els.summaryExcess && els.metricExcess) {
+          els.summaryExcess.hidden = rangeInfo.excessPct === null;
+          if (rangeInfo.excessPct !== null) {
+            els.metricExcess.className = 'num';
+            els.metricExcess.innerHTML =
+              '<span class="' + Lib.trendClass(rangeInfo.excessPct) + '">' + Lib.formatSignedPct(rangeInfo.excessPct) + '</span>' +
+              (rangeInfo.excessEstimated ? '<span class="metric-note">估算</span>' : '');
+          } else {
+            els.metricExcess.className = 'num muted';
+            els.metricExcess.textContent = '--';
+          }
         }
 
         els.errorBanner.classList.toggle('visible', Boolean(state.hasLoadedQuotes && portfolio.allFailed));
 
         if (!state.hasLoadedQuotes) {
+          if (els.heroCapitalPnl) {
+            els.heroCapitalPnl.hidden = true;
+          }
           return;
         }
 
@@ -6187,11 +6682,12 @@
           if (state.inspectMode === 'live') {
             els.totalAsset.className = 'total-asset';
             els.totalAsset.textContent = '--';
+            if (els.heroCapitalPnl) {
+              els.heroCapitalPnl.hidden = true;
+            }
           }
           els.metricDay.textContent = '--';
           els.metricDay.className = 'num muted';
-          els.metricSince.textContent = '--';
-          els.metricSince.className = 'num muted';
           return;
         }
 
@@ -6199,21 +6695,27 @@
         if (summary.mode === 'fallback_nav') {
           els.metricDay.textContent = '--';
           els.metricDay.className = 'num muted';
-          if (Number.isFinite(summary.sinceChangeTotal) && Number.isFinite(summary.sinceChangePct)) {
-            els.metricSince.innerHTML =
-              '<span class="' + Lib.trendClass(summary.sinceChangeTotal) + '">' +
-              Lib.formatSignedMoney(summary.sinceChangeTotal) +
-              ' (' + Lib.formatSignedPct(summary.sinceChangePct) + ')</span>' +
-              (summary.note ? '<span class="metric-note">' + Lib.escapeHtml(summary.note) + '</span>' : '');
-            els.metricSince.className = 'num';
-          } else {
-            els.metricSince.textContent = '--';
-            els.metricSince.className = 'num muted';
-          }
           if (state.inspectMode === 'live') {
             els.heroMetrics.hidden = false;
             els.heroInspectMetrics.hidden = true;
             els.heroBackLive.hidden = true;
+            if (els.heroCapitalPnl) {
+              if (rangeInfo.netCapitalPnl !== null) {
+                var fallbackFeePart = rangeInfo.inceptionFee !== null
+                  ? '（建仓交易费用 ' + Lib.formatMoney(rangeInfo.inceptionFee) + ' 元）'
+                  : '';
+                els.heroCapitalPnl.title = '相对初始本金 ' + Lib.formatMoney(rangeInfo.initialCapital) + ' 元' + fallbackFeePart;
+                els.heroCapitalPnl.innerHTML =
+                  '<span class="metric-label">累计净盈亏</span>' +
+                  '<span class="num ' + Lib.trendClass(rangeInfo.netCapitalPnl) + '">' +
+                    Lib.formatSignedMoney(rangeInfo.netCapitalPnl) + ' 元' +
+                  '</span>' +
+                  '<span class="metric-note">含建仓交易费用</span>';
+                els.heroCapitalPnl.hidden = false;
+              } else {
+                els.heroCapitalPnl.hidden = true;
+              }
+            }
             els.totalAsset.className = 'total-asset';
             els.totalAsset.textContent = nextFormatted;
             els.totalAsset.setAttribute('aria-label', '总资产 ' + nextFormatted + ' 元');
@@ -6227,14 +6729,27 @@
           ' (' + Lib.formatSignedPct(summary.dayChangePct) + ')';
         els.metricDay.className = 'num ' + Lib.trendClass(summary.dayChangeTotal);
 
-        els.metricSince.textContent = Lib.formatSignedMoney(summary.sinceChangeTotal) +
-          ' (' + Lib.formatSignedPct(summary.sinceChangePct) + ')';
-        els.metricSince.className = 'num ' + Lib.trendClass(summary.sinceChangeTotal);
-
         if (state.inspectMode === 'live') {
           els.heroMetrics.hidden = false;
           els.heroInspectMetrics.hidden = true;
           els.heroBackLive.hidden = true;
+          if (els.heroCapitalPnl) {
+            if (rangeInfo.netCapitalPnl !== null) {
+              var feePart = rangeInfo.inceptionFee !== null
+                ? '（建仓交易费用 ' + Lib.formatMoney(rangeInfo.inceptionFee) + ' 元）'
+                : '';
+              els.heroCapitalPnl.title = '相对初始本金 ' + Lib.formatMoney(rangeInfo.initialCapital) + ' 元' + feePart;
+              els.heroCapitalPnl.innerHTML =
+                '<span class="metric-label">累计净盈亏</span>' +
+                '<span class="num ' + Lib.trendClass(rangeInfo.netCapitalPnl) + '">' +
+                  Lib.formatSignedMoney(rangeInfo.netCapitalPnl) + ' 元' +
+                '</span>' +
+                '<span class="metric-note">含建仓交易费用</span>';
+              els.heroCapitalPnl.hidden = false;
+            } else {
+              els.heroCapitalPnl.hidden = true;
+            }
+          }
           if (allowOdometer && state.prevFormattedAsset !== null && state.prevFormattedAsset !== nextFormatted) {
             renderOdometerValue(state.prevFormattedAsset, nextFormatted);
           } else {
@@ -6255,15 +6770,17 @@
           (isEstimated ? '<span class="metric-note">估算</span>' : '') + '</span>';
       }
 
-      function renderHeroScrub(pt, mode) {
+      function renderHeroScrub(pt, mode, showBackLive) {
         cancelReturnAnimation();
         state.inspectMode = 'scrub';
         els.heroMetrics.hidden = true;
         els.heroInspectMetrics.hidden = false;
-        els.heroBackLive.hidden = true;
+        els.heroBackLive.hidden = !showBackLive;
+        if (els.heroCapitalPnl) els.heroCapitalPnl.hidden = true;
 
         var benchName = Lib.benchmarkLabel(mode, false);
         var bench300 = percentMetric(Lib.benchmarkLabel(mode, true), pt.bench300Pct, pt.isEstimated);
+        var diff300 = percentMetric('对300超额', pt.diff300Pct, pt.isEstimated);
         var benchStr = pt.benchPct !== null ? Lib.formatSignedPct(pt.benchPct) : '--';
         var benchCls = pt.benchPct !== null ? Lib.trendClass(pt.benchPct) : 'muted';
         var diffStr = pt.diffPct !== null ? Lib.formatSignedPct(pt.diffPct) : '--';
@@ -6278,8 +6795,8 @@
           els.heroInspectMetrics.innerHTML =
             '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
             '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + benchCls + '">' + benchStr + '</span></span>' +
-            '<span class="metric"><span class="metric-label">较' + benchName + '</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>' +
-            bench300;
+            '<span class="metric"><span class="metric-label">对红利超额</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>' +
+            bench300 + diff300;
         } else {
           var assetVal = Number.isFinite(pt.totalAsset) ? pt.totalAsset : state.prevTotalAsset;
           state.displayedScrubAsset = Number.isFinite(assetVal) ? assetVal : null;
@@ -6294,8 +6811,8 @@
             '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(pt.label) + '</span></span>' +
             '<span class="metric"><span class="metric-label">模拟盘</span><span class="num ' + paperCls + '">' + paperStr + '</span></span>' +
             '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + benchCls + '">' + benchStr + '</span>' + estNote + '</span>' +
-            '<span class="metric"><span class="metric-label">较' + benchName + '</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>' +
-            bench300;
+            '<span class="metric"><span class="metric-label">对红利超额</span><span class="num ' + diffCls + '">' + diffStr + '</span></span>' +
+            bench300 + diff300;
         }
       }
 
@@ -6305,6 +6822,7 @@
         els.heroMetrics.hidden = true;
         els.heroInspectMetrics.hidden = false;
         els.heroBackLive.hidden = false;
+        if (els.heroCapitalPnl) els.heroCapitalPnl.hidden = true;
 
         var paperVal = vals && vals.paperValue !== null ? vals.paperValue : null;
         var benchVal = vals && vals.benchValue !== null ? vals.benchValue : null;
@@ -6344,6 +6862,7 @@
         els.heroMetrics.hidden = true;
         els.heroInspectMetrics.hidden = false;
         els.heroBackLive.hidden = true;
+        if (els.heroCapitalPnl) els.heroCapitalPnl.hidden = true;
 
         var benchName = Lib.benchmarkLabel(mode, false);
         var bench300Name = Lib.benchmarkLabel(mode, true);
@@ -6366,9 +6885,9 @@
           '<span class="metric"><span class="metric-primary">' + Lib.escapeHtml(spanText) + '</span></span>' +
           '<span class="metric"><span class="metric-label">模拟盘</span><span class="num ' + pCls + '">' + pStr + '</span></span>' +
           '<span class="metric"><span class="metric-label">' + benchName + '</span><span class="num ' + bCls + '">' + bStr + '</span></span>' +
-          '<span class="metric"><span class="metric-label">较' + benchName + '</span><span class="num ' + dCls + '">' + dStr + '</span></span>' +
+          '<span class="metric"><span class="metric-label">对红利超额</span><span class="num ' + dCls + '">' + dStr + '</span></span>' +
           percentMetric(bench300Name, metrics.bench300Return) +
-          percentMetric('较' + bench300Name, metrics.diff300Return) +
+          percentMetric('对300超额', metrics.diff300Return) +
           '<button type="button" id="hero-clear-range" class="hero-clear-btn">清除</button>';
 
         var clearBtn = document.getElementById('hero-clear-range');
@@ -6409,6 +6928,7 @@
           return;
         }
 
+        renderLiveSummary(portfolio, false);
         if (Number.isFinite(prevScrubAsset) && Math.abs(prevScrubAsset - targetAsset) >= 0.01) {
           els.totalAsset.className = 'total-asset';
           var startTime = null;
@@ -6499,40 +7019,51 @@
         state.drawRafId = root.requestAnimationFrame(step);
       }
 
+      function setSvgVisible(el, visible) {
+        if (!el) return;
+        if (visible) {
+          el.removeAttribute('display');
+        } else {
+          el.setAttribute('display', 'none');
+        }
+      }
+
       function hideRangeVisuals(svg) {
         if (!svg) return;
-        var rangeGroup = svg.querySelector('.chart-range-layer');
-        if (rangeGroup) rangeGroup.setAttribute('visibility', 'hidden');
-        var startPaper = svg.querySelector('.chart-dot-start-paper');
-        var startBench = svg.querySelector('.chart-dot-start-bench');
-        if (startPaper) startPaper.setAttribute('visibility', 'hidden');
-        if (startBench) startBench.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-range-layer'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench300'), false);
       }
 
       function hidePinVisuals(svg) {
         if (!svg) return;
-        var pinGroup = svg.querySelector('.chart-pin-layer');
-        if (pinGroup) pinGroup.setAttribute('visibility', 'hidden');
-        var dotPaper = svg.querySelector('.chart-pin-dot-paper');
-        var dotBench = svg.querySelector('.chart-pin-dot-bench');
-        if (dotPaper) dotPaper.setAttribute('visibility', 'hidden');
-        if (dotBench) dotBench.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pin-layer'), false);
+        setSvgVisible(svg.querySelector('.chart-pin-dot-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-pin-dot-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-pin-dot-bench300'), false);
       }
 
       function hideHoverCrosshair(svg) {
         if (!svg) return;
-        var group = svg.querySelector('.chart-crosshair');
-        if (group) group.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-crosshair'), false);
         var line = svg.querySelector('.chart-cross-line');
-        if (line) line.setAttribute('stroke-opacity', '0.45');
+        if (line) {
+          setSvgVisible(line, false);
+          line.setAttribute('stroke-opacity', '0.45');
+        }
+        setSvgVisible(svg.querySelector('.chart-dot-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench300'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench300'), false);
       }
 
       function hideDrawdownVisuals(svg) {
         if (!svg) return;
-        var bandLayer = svg.querySelector('.chart-mdd-band-layer');
-        var dotsLayer = svg.querySelector('.chart-mdd-dots-layer');
-        if (bandLayer) bandLayer.setAttribute('visibility', 'hidden');
-        if (dotsLayer) dotsLayer.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-mdd-band-layer'), false);
+        setSvgVisible(svg.querySelector('.chart-mdd-dots-layer'), false);
       }
 
       function updateDrawdownHighlight() {
@@ -6589,7 +7120,7 @@
           var x2 = Math.max(peakPt.x, troughPt.x);
           bandRect.setAttribute('x', x1.toFixed(1));
           bandRect.setAttribute('width', Math.max(2, x2 - x1).toFixed(1));
-          bandLayer.setAttribute('visibility', 'visible');
+          setSvgVisible(bandLayer, true);
         }
         if (dotsLayer && dotPeak && dotTrough) {
           dotPeak.setAttribute('cx', peakPt.x.toFixed(1));
@@ -6598,14 +7129,8 @@
           dotTrough.setAttribute('cx', troughPt.x.toFixed(1));
           dotTrough.setAttribute('cy', troughY.toFixed(1));
           dotTrough.setAttribute('fill', dotColor);
-          dotsLayer.setAttribute('visibility', 'visible');
+          setSvgVisible(dotsLayer, true);
         }
-      }
-
-      function pointKey(mode, pt) {
-        if (!pt) return null;
-        if (mode === 'today') return pt.time || pt.label || '';
-        return (pt.date || pt.label || '') + (pt.isEstimated ? ':est' : '');
       }
 
       function getPinContext(model) {
@@ -6615,6 +7140,8 @@
         };
         if (model && model.pinCtx) {
           if (Number.isFinite(model.pinCtx.baseTotal)) ctx.baseTotal = model.pinCtx.baseTotal;
+          if (Number.isFinite(model.pinCtx.baseRawBench)) ctx.baseRawBench = model.pinCtx.baseRawBench;
+          if (Number.isFinite(model.pinCtx.baseRawBench300)) ctx.baseRawBench300 = model.pinCtx.baseRawBench300;
           if (Number.isFinite(model.pinCtx.prevTotal)) ctx.prevTotal = model.pinCtx.prevTotal;
         }
         return ctx;
@@ -6623,8 +7150,7 @@
       function applyPinVisualsOnSvg(svg, pt, model, vals) {
         if (!svg || !pt || !model) return;
         hideRangeVisuals(svg);
-        var pulse = svg.querySelector('.chart-pulse-layer');
-        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pulse-layer'), false);
         setChartClipSplit(pt.x);
 
         var pinGroup = svg.querySelector('.chart-pin-layer');
@@ -6634,7 +7160,7 @@
         var dotBench300 = svg.querySelector('.chart-pin-dot-bench300');
 
         if (pinGroup && pinLine) {
-          pinGroup.setAttribute('visibility', 'visible');
+          setSvgVisible(pinGroup, true);
           pinLine.setAttribute('x1', pt.x.toFixed(1));
           pinLine.setAttribute('x2', pt.x.toFixed(1));
         }
@@ -6642,23 +7168,23 @@
           if (Number.isFinite(pt.yPaper)) {
             dotPaper.setAttribute('cx', pt.x.toFixed(1));
             dotPaper.setAttribute('cy', pt.yPaper.toFixed(1));
-            dotPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotPaper, true);
           } else {
-            dotPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotPaper, false);
           }
         }
         if (dotBench) {
           if (Number.isFinite(pt.yBench)) {
             dotBench.setAttribute('cx', pt.x.toFixed(1));
             dotBench.setAttribute('cy', pt.yBench.toFixed(1));
-            dotBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotBench, true);
           } else {
-            dotBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotBench, false);
           }
         }
         if (dotBench300) {
           var hasBench300 = Number.isFinite(pt.yBench300);
-          dotBench300.setAttribute('visibility', hasBench300 ? 'visible' : 'hidden');
+          setSvgVisible(dotBench300, hasBench300);
           if (hasBench300) {
             dotBench300.setAttribute('cx', pt.x.toFixed(1));
             dotBench300.setAttribute('cy', pt.yBench300.toFixed(1));
@@ -6681,17 +7207,15 @@
         var pt = model.points[idx];
         var group = svg.querySelector('.chart-crosshair');
         var line = svg.querySelector('.chart-cross-line');
-        var dotPaper = svg.querySelector('.chart-dot-paper');
-        var dotBench = svg.querySelector('.chart-dot-bench');
-        var startPaper = svg.querySelector('.chart-dot-start-paper');
-        var startBench = svg.querySelector('.chart-dot-start-bench');
-        if (dotPaper) dotPaper.setAttribute('visibility', 'hidden');
-        if (dotBench) dotBench.setAttribute('visibility', 'hidden');
-        if (startPaper) startPaper.setAttribute('visibility', 'hidden');
-        if (startBench) startBench.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-dot-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-bench300'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-paper'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench'), false);
+        setSvgVisible(svg.querySelector('.chart-dot-start-bench300'), false);
         if (group && line) {
-          group.setAttribute('visibility', 'visible');
-          line.setAttribute('visibility', 'visible');
+          setSvgVisible(group, true);
+          setSvgVisible(line, true);
           line.setAttribute('stroke-opacity', '0.22');
           line.setAttribute('x1', pt.x.toFixed(1));
           line.setAttribute('x2', pt.x.toFixed(1));
@@ -6709,11 +7233,14 @@
         state.activeChartIdx = idx;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
+        state.rangeAnchorKey = null;
+        state.rangeFocusKey = null;
         state.rangeLocked = false;
+        state.scrubShowBackLive = false;
 
         var pt = model.points[idx];
-        state.pinnedKey = pointKey(model.mode, pt);
-        state.pinnedWasLatest = (idx === model.points.length - 1);
+        state.pinnedKey = Lib.pointKey(model.mode, pt);
+        state.activeChartKey = state.pinnedKey;
 
         var vals = Lib.pinnedValues(model.mode, pt, getPinContext(model));
         state.pinnedSnapshot = {
@@ -6736,31 +7263,23 @@
         }
       }
 
-      function refreshPinnedLatestChart(portfolio) {
-        renderChart(portfolio);
-        var model = state.chartModel;
-        if (!model || !model.points || model.points.length === 0) {
-          clearChartSelection(false);
-          return;
-        }
-        showChartPin(model.points.length - 1, false);
-      }
-
       function clearChartSelection(animateReturn) {
         state.activeChartIdx = -1;
+        state.activeChartKey = null;
         state.pinnedIdx = -1;
         state.pinnedKey = null;
-        state.pinnedWasLatest = false;
         state.pinnedSnapshot = null;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
+        state.rangeAnchorKey = null;
+        state.rangeFocusKey = null;
         state.rangeLocked = false;
+        state.scrubShowBackLive = false;
         var svg = els.chartSvgHost.querySelector('svg');
         if (svg) {
           hideHoverCrosshair(svg);
           hidePinVisuals(svg);
-          var pulse = svg.querySelector('.chart-pulse-layer');
-          if (pulse) pulse.setAttribute('visibility', 'visible');
+          setSvgVisible(svg.querySelector('.chart-pulse-layer'), true);
           hideRangeVisuals(svg);
           if (state.chartModel && state.chartModel.ariaLabel) {
             svg.setAttribute('aria-label', state.chartModel.ariaLabel);
@@ -6775,7 +7294,7 @@
         }
       }
 
-      function showChartScrub(idx, announce) {
+      function showChartScrub(idx, announce, showBackLive) {
         var model = state.chartModel;
         if (!model || !model.points || idx < 0 || idx >= model.points.length) {
           clearChartSelection(true);
@@ -6785,13 +7304,16 @@
         state.activeChartIdx = idx;
         state.pinnedIdx = -1;
         state.pinnedKey = null;
-        state.pinnedWasLatest = false;
         state.pinnedSnapshot = null;
         state.rangeAnchorIdx = -1;
         state.rangeFocusIdx = -1;
+        state.rangeAnchorKey = null;
+        state.rangeFocusKey = null;
         state.rangeLocked = false;
+        state.scrubShowBackLive = Boolean(showBackLive);
 
         var pt = model.points[idx];
+        state.activeChartKey = Lib.pointKey(model.mode, pt);
         var svg = els.chartSvgHost.querySelector('svg');
         if (!svg) return;
 
@@ -6800,18 +7322,18 @@
         if (model.ariaLabel) {
           svg.setAttribute('aria-label', model.ariaLabel);
         }
-        var pulse = svg.querySelector('.chart-pulse-layer');
-        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pulse-layer'), false);
         setChartClipSplit(pt.x);
 
         var group = svg.querySelector('.chart-crosshair');
         var line = svg.querySelector('.chart-cross-line');
         var dotPaper = svg.querySelector('.chart-dot-paper');
         var dotBench = svg.querySelector('.chart-dot-bench');
+        var dotBench300 = svg.querySelector('.chart-dot-bench300');
 
         if (group && line) {
-          group.setAttribute('visibility', 'visible');
-          line.setAttribute('visibility', 'visible');
+          setSvgVisible(group, true);
+          setSvgVisible(line, true);
           line.setAttribute('stroke-opacity', '0.45');
           line.setAttribute('x1', pt.x.toFixed(1));
           line.setAttribute('x2', pt.x.toFixed(1));
@@ -6820,22 +7342,31 @@
           if (Number.isFinite(pt.yPaper)) {
             dotPaper.setAttribute('cx', pt.x.toFixed(1));
             dotPaper.setAttribute('cy', pt.yPaper.toFixed(1));
-            dotPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotPaper, true);
           } else {
-            dotPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotPaper, false);
           }
         }
         if (dotBench) {
           if (Number.isFinite(pt.yBench)) {
             dotBench.setAttribute('cx', pt.x.toFixed(1));
             dotBench.setAttribute('cy', pt.yBench.toFixed(1));
-            dotBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotBench, true);
           } else {
-            dotBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotBench, false);
+          }
+        }
+        if (dotBench300) {
+          if (Number.isFinite(pt.yBench300)) {
+            dotBench300.setAttribute('cx', pt.x.toFixed(1));
+            dotBench300.setAttribute('cy', pt.yBench300.toFixed(1));
+            setSvgVisible(dotBench300, true);
+          } else {
+            setSvgVisible(dotBench300, false);
           }
         }
 
-        renderHeroScrub(pt, model.mode);
+        renderHeroScrub(pt, model.mode, state.scrubShowBackLive);
 
         if (announce) {
           var benchName = Lib.benchmarkLabel(model.mode, false);
@@ -6857,11 +7388,14 @@
 
         state.pinnedIdx = -1;
         state.pinnedKey = null;
-        state.pinnedWasLatest = false;
         state.pinnedSnapshot = null;
+        state.scrubShowBackLive = false;
         state.rangeAnchorIdx = idxA;
         state.rangeFocusIdx = idxB;
+        state.rangeAnchorKey = Lib.pointKey(model.mode, model.points[idxA]);
+        state.rangeFocusKey = Lib.pointKey(model.mode, model.points[idxB]);
         state.activeChartIdx = idxB;
+        state.activeChartKey = state.rangeFocusKey;
 
         var startPt = metrics.startPoint;
         var endPt = metrics.endPoint;
@@ -6872,8 +7406,7 @@
         if (model.ariaLabel) {
           svg.setAttribute('aria-label', model.ariaLabel);
         }
-        var pulse = svg.querySelector('.chart-pulse-layer');
-        if (pulse) pulse.setAttribute('visibility', 'hidden');
+        setSvgVisible(svg.querySelector('.chart-pulse-layer'), false);
         setChartClipSplit(null);
 
         var rangeGroup = svg.querySelector('.chart-range-layer');
@@ -6884,7 +7417,7 @@
         if (rangeGroup && band && startLine && endLine) {
           var x1 = Math.min(startPt.x, endPt.x);
           var x2 = Math.max(startPt.x, endPt.x);
-          rangeGroup.setAttribute('visibility', 'visible');
+          setSvgVisible(rangeGroup, true);
           band.setAttribute('x', x1.toFixed(1));
           band.setAttribute('width', Math.max(2, x2 - x1).toFixed(1));
           startLine.setAttribute('x1', x1.toFixed(1));
@@ -6897,46 +7430,66 @@
         var crossLine = svg.querySelector('.chart-cross-line');
         var dotPaper = svg.querySelector('.chart-dot-paper');
         var dotBench = svg.querySelector('.chart-dot-bench');
+        var dotBench300 = svg.querySelector('.chart-dot-bench300');
         var dotStartPaper = svg.querySelector('.chart-dot-start-paper');
         var dotStartBench = svg.querySelector('.chart-dot-start-bench');
+        var dotStartBench300 = svg.querySelector('.chart-dot-start-bench300');
 
-        if (crossGroup) crossGroup.setAttribute('visibility', 'visible');
-        if (crossLine) crossLine.setAttribute('visibility', 'hidden');
+        setSvgVisible(crossGroup, true);
+        setSvgVisible(crossLine, false);
 
         if (dotPaper) {
           if (Number.isFinite(endPt.yPaper)) {
             dotPaper.setAttribute('cx', endPt.x.toFixed(1));
             dotPaper.setAttribute('cy', endPt.yPaper.toFixed(1));
-            dotPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotPaper, true);
           } else {
-            dotPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotPaper, false);
           }
         }
         if (dotBench) {
           if (Number.isFinite(endPt.yBench)) {
             dotBench.setAttribute('cx', endPt.x.toFixed(1));
             dotBench.setAttribute('cy', endPt.yBench.toFixed(1));
-            dotBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotBench, true);
           } else {
-            dotBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotBench, false);
+          }
+        }
+        if (dotBench300) {
+          if (Number.isFinite(endPt.yBench300)) {
+            dotBench300.setAttribute('cx', endPt.x.toFixed(1));
+            dotBench300.setAttribute('cy', endPt.yBench300.toFixed(1));
+            setSvgVisible(dotBench300, true);
+          } else {
+            setSvgVisible(dotBench300, false);
           }
         }
         if (dotStartPaper) {
           if (!metrics.singlePoint && Number.isFinite(startPt.yPaper)) {
             dotStartPaper.setAttribute('cx', startPt.x.toFixed(1));
             dotStartPaper.setAttribute('cy', startPt.yPaper.toFixed(1));
-            dotStartPaper.setAttribute('visibility', 'visible');
+            setSvgVisible(dotStartPaper, true);
           } else {
-            dotStartPaper.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotStartPaper, false);
           }
         }
         if (dotStartBench) {
           if (!metrics.singlePoint && Number.isFinite(startPt.yBench)) {
             dotStartBench.setAttribute('cx', startPt.x.toFixed(1));
             dotStartBench.setAttribute('cy', startPt.yBench.toFixed(1));
-            dotStartBench.setAttribute('visibility', 'visible');
+            setSvgVisible(dotStartBench, true);
           } else {
-            dotStartBench.setAttribute('visibility', 'hidden');
+            setSvgVisible(dotStartBench, false);
+          }
+        }
+        if (dotStartBench300) {
+          if (!metrics.singlePoint && Number.isFinite(startPt.yBench300)) {
+            dotStartBench300.setAttribute('cx', startPt.x.toFixed(1));
+            dotStartBench300.setAttribute('cy', startPt.yBench300.toFixed(1));
+            setSvgVisible(dotStartBench300, true);
+          } else {
+            setSvgVisible(dotStartBench300, false);
           }
         }
 
@@ -7168,7 +7721,7 @@
                   if (state.inspectMode === 'pinned') {
                     showChartHoverWhilePinned(sIdx);
                   } else {
-                    showChartScrub(sIdx, false);
+                    showChartScrub(sIdx, false, false);
                   }
                 }
               } else {
@@ -7185,7 +7738,7 @@
               if (state.inspectMode === 'pinned') {
                 showChartHoverWhilePinned(idx);
               } else {
-                showChartScrub(idx, false);
+                showChartScrub(idx, false, false);
               }
             }
           }
@@ -7455,6 +8008,7 @@
         state.chartModel = model;
         if (!extraVals) {
           state.baseYAxis = model.yAxis;
+          state.chartDirty = false;
         }
         els.legendBenchName.textContent = model.benchLabel;
         els.legendBench300.hidden = !model.hasBench300;
@@ -7471,23 +8025,40 @@
           }
         }
 
-        if (state.rangeLocked && state.rangeAnchorIdx >= 0 && state.rangeFocusIdx >= 0) {
-          showChartRange(state.rangeAnchorIdx, state.rangeFocusIdx, false);
+        if (state.rangeLocked) {
+          var anchorIdx = Lib.findPointIndexByKey(model.mode, model.points, state.rangeAnchorKey);
+          var focusIdx = Lib.findPointIndexByKey(model.mode, model.points, state.rangeFocusKey);
+          if (anchorIdx >= 0 && focusIdx >= 0) {
+            showChartRange(anchorIdx, focusIdx, false);
+          } else {
+            clearChartSelection(false);
+          }
         } else if (state.inspectMode === 'pinned' && state.pinnedSnapshot && state.pinnedSnapshot.mode === model.mode) {
-          var pinIdx = -1;
-          for (var pi = 0; pi < model.points.length; pi++) {
-            if (pointKey(model.mode, model.points[pi]) === state.pinnedKey) {
-              pinIdx = pi;
-              break;
-            }
-          }
-          if (pinIdx < 0 && state.pinnedIdx >= 0 && model.points.length > 0) {
-            pinIdx = Math.min(state.pinnedIdx, model.points.length - 1);
-          }
+          var pinIdx = Lib.findPointIndexByKey(model.mode, model.points, state.pinnedKey);
           if (pinIdx >= 0) {
+            var pinnedPt = model.points[pinIdx];
+            var refreshedVals = Lib.pinnedValues(model.mode, pinnedPt, getPinContext(model));
             state.pinnedIdx = pinIdx;
+            state.activeChartIdx = pinIdx;
+            state.activeChartKey = state.pinnedKey;
+            state.pinnedSnapshot = {
+              mode: model.mode,
+              point: pinnedPt,
+              vals: refreshedVals,
+              key: state.pinnedKey
+            };
             var svgEl = els.chartSvgHost.querySelector('svg');
-            applyPinVisualsOnSvg(svgEl, model.points[pinIdx], model, state.pinnedSnapshot.vals);
+            applyPinVisualsOnSvg(svgEl, pinnedPt, model, refreshedVals);
+            renderHeroPin(pinnedPt, refreshedVals, model.mode);
+          } else {
+            clearChartSelection(false);
+          }
+        } else if (state.inspectMode === 'scrub') {
+          var scrubIdx = Lib.findPointIndexByKey(model.mode, model.points, state.activeChartKey);
+          if (scrubIdx >= 0) {
+            showChartScrub(scrubIdx, false, state.scrubShowBackLive);
+          } else {
+            clearChartSelection(false);
           }
         }
         if (!extraVals) {
@@ -7511,7 +8082,7 @@
         state.chartDirty = false;
         clearChartSelection(false);
         var portfolio = state.latestPortfolio || computeCurrentPortfolio();
-        renderDrawdownSummary(portfolio);
+        renderLiveSummary(portfolio, false);
         renderChart(portfolio);
         updateLinkedStockVisuals();
       }
@@ -7837,10 +8408,22 @@
         var navList = Array.isArray(PAPER.nav) ? PAPER.nav : [];
         var nav = navList.length > 0 ? navList[navList.length - 1] : PAPER.latest_nav;
         if (nav) {
-          base += ' 最新净值 ' + Number(nav.nav).toFixed(4) +
-            '，中证红利净值 ' + Number(nav.bench_nav).toFixed(4) +
-            '，超额 ' + Lib.formatSignedPct(Number(nav.excess)) +
-            (Number.isFinite(nav.bench300_nav) ? '，沪深300净值 ' + nav.bench300_nav.toFixed(4) : '') +
+          var firstNav = navList.length > 0 ? navList[0] : nav;
+          var paperNav = Lib.relativeRatio(nav.total, firstNav.total, nav.nav, firstNav.nav) || Number(nav.nav);
+          var benchNav = Lib.relativeRatio(nav.h00922, firstNav.h00922, nav.bench_nav, firstNav.bench_nav) || Number(nav.bench_nav);
+          var bench300Nav = Lib.relativeRatio(nav.h00300, firstNav.h00300, nav.bench300_nav, firstNav.bench300_nav);
+          if (bench300Nav === null && Lib.positiveNumber(nav.bench300_nav) !== null) {
+            bench300Nav = Number(nav.bench300_nav);
+          }
+          var excessRed = Lib.geometricExcess(paperNav - 1, benchNav - 1);
+          var excess300 = bench300Nav !== null ? Lib.geometricExcess(paperNav - 1, bench300Nav - 1) : null;
+          base += ' 最新净值 ' + paperNav.toFixed(4) +
+            '，中证红利净值 ' + benchNav.toFixed(4) +
+            '，对红利超额 ' + Lib.formatSignedPct(excessRed !== null ? excessRed : Number(nav.excess)) +
+            (bench300Nav !== null
+              ? '，沪深300净值 ' + bench300Nav.toFixed(4) +
+                (excess300 !== null ? '，对300超额 ' + Lib.formatSignedPct(excess300) : '')
+              : '') +
             '（截至 ' + nav.date + '）。';
         }
         els.footerText.textContent = base;
@@ -7857,12 +8440,15 @@
         renderStatus(portfolio);
         renderLiveSummary(portfolio, Boolean(allowOdometer));
         renderPendingBanner(activePending);
-        if (state.inspectMode === 'pinned') {
-          if (state.chartMode === 'today' && state.pinnedWasLatest) {
-            refreshPinnedLatestChart(portfolio);
-          } else {
-            state.chartDirty = true;
-          }
+        var pinnedDailyEst = Boolean(
+          state.inspectMode === 'pinned' &&
+          Lib.isDailyMode(state.chartMode) &&
+          state.pinnedSnapshot &&
+          state.pinnedSnapshot.point &&
+          state.pinnedSnapshot.point.isEstimated
+        );
+        if (pinnedDailyEst) {
+          renderChart(portfolio);
         } else if (!state.rangeLocked && state.inspectMode === 'live') {
           renderChart(portfolio);
         } else {
@@ -7959,7 +8545,11 @@
         } else {
           nextIdx = Math.max(0, Math.min(len - 1, state.activeChartIdx + step));
         }
-        showChartScrub(nextIdx, true);
+        showChartScrub(nextIdx, true, true);
+      }
+
+      function isChartFocused() {
+        return Boolean(document.activeElement && els.chartStage && els.chartStage.contains(document.activeElement));
       }
 
       function bindEvents() {
@@ -8025,8 +8615,11 @@
 
         document.addEventListener('click', function (e) {
           var target = e.target;
-          if (state.rangeLocked && (Date.now() - state.lastRangeLockTs > 250) &&
-            (!target || !els.chartStage.contains(target))) {
+          var outsideChart = !target || !els.chartStage.contains(target);
+          if (outsideChart && (
+            (state.rangeLocked && (Date.now() - state.lastRangeLockTs > 250)) ||
+            state.inspectMode === 'scrub'
+          )) {
             clearChartSelection(true);
           }
           if (state.pinnedStockCode && (!target || (!els.tbody.contains(target) && !els.ribbon.contains(target)))) {
@@ -8061,11 +8654,12 @@
             e.preventDefault();
             switchChartMode('since');
           } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-            e.preventDefault();
-            handleChartArrowKey(e);
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
+              e.preventDefault();
+              handleChartArrowKey(e);
+            }
           } else if (e.key === 'Enter' || e.key === ' ') {
-            if (state.chartModel && state.chartModel.points.length > 0 &&
-              document.activeElement && els.chartStage.contains(document.activeElement)) {
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
               e.preventDefault();
               var len = state.chartModel.points.length;
               var targetIdx = state.activeChartIdx >= 0 && state.activeChartIdx < len
@@ -8079,26 +8673,24 @@
               }
             }
           } else if (e.key === 'Home') {
-            if (state.chartModel && state.chartModel.points.length > 0 &&
-              document.activeElement && els.chartStage.contains(document.activeElement)) {
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
               e.preventDefault();
               if (state.inspectMode === 'pinned') {
                 state.activeChartIdx = 0;
                 showChartHoverWhilePinned(0);
               } else {
-                showChartScrub(0, true);
+                showChartScrub(0, true, true);
               }
             }
           } else if (e.key === 'End') {
-            if (state.chartModel && state.chartModel.points.length > 0 &&
-              document.activeElement && els.chartStage.contains(document.activeElement)) {
+            if (state.chartModel && state.chartModel.points.length > 0 && isChartFocused()) {
               e.preventDefault();
               var lastIdx = state.chartModel.points.length - 1;
               if (state.inspectMode === 'pinned') {
                 state.activeChartIdx = lastIdx;
                 showChartHoverWhilePinned(lastIdx);
               } else {
-                showChartScrub(lastIdx, true);
+                showChartScrub(lastIdx, true, true);
               }
             }
           } else if (e.key === 'Escape') {
@@ -8125,7 +8717,8 @@
         root.addEventListener('resize', function () {
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = setTimeout(function () {
-            if (!state.rangeLocked && (state.inspectMode === 'live' || state.inspectMode === 'pinned')) {
+            if (state.inspectMode === 'live' || state.inspectMode === 'pinned' ||
+              state.rangeLocked || state.inspectMode === 'scrub') {
               renderChart(state.latestPortfolio || computeCurrentPortfolio());
               updateLinkedStockVisuals();
             }
