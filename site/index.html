@@ -985,6 +985,25 @@
         align-content: flex-start;
       }
 
+      .metric {
+        flex-wrap: wrap;
+        white-space: normal;
+        max-width: 100%;
+      }
+
+      .metric > .num {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: 4px;
+        max-width: 100%;
+      }
+
+      .metric-note {
+        margin-left: 0;
+        white-space: normal;
+      }
+
       .drawdown-metrics {
         gap: 4px 12px;
         min-height: 20px;
@@ -5317,8 +5336,9 @@
         return formatShanghaiDate(d) + ':' + getClockMarketPhase(d);
       }
 
-      function createPhaseAwareRunner(runFn, getNow) {
+      function createPhaseAwareRunner(runFn, getNow, getPhaseKey) {
         var nowFn = typeof getNow === 'function' ? getNow : function () { return new Date(); };
+        var keyFn = typeof getPhaseKey === 'function' ? getPhaseKey : getSessionPhaseKey;
         var inFlight = null;
         var pending = null;
 
@@ -5337,7 +5357,7 @@
               var next = pending;
               pending = null;
               var nextNow = nowFn();
-              var nextKey = getSessionPhaseKey(nextNow);
+              var nextKey = keyFn(nextNow);
               var nextPromise = startRun(nextKey, nextNow);
               nextPromise.then(next.resolve, next.reject);
             }
@@ -5349,7 +5369,7 @@
 
         function run(refNow) {
           var d = refNow instanceof Date ? refNow : (refNow != null ? new Date(refNow) : nowFn());
-          var key = getSessionPhaseKey(d);
+          var key = keyFn(d);
           if (!inFlight) {
             return startRun(key, d);
           }
@@ -5793,7 +5813,11 @@
         });
       }
 
-      var quotesRunner = Lib.createPhaseAwareRunner(runFetchQuotesOnce);
+      function getRunnerPhaseKey(d) {
+        return Lib.getSessionPhaseKey(d) + '#e' + state.paperEpoch;
+      }
+
+      var quotesRunner = Lib.createPhaseAwareRunner(runFetchQuotesOnce, null, getRunnerPhaseKey);
 
       function fetchQuotes(refNow) {
         return quotesRunner.run(refNow);
@@ -5993,7 +6017,7 @@
         });
       }
 
-      var minutesRunner = Lib.createPhaseAwareRunner(runFetchAllMinutesOnce);
+      var minutesRunner = Lib.createPhaseAwareRunner(runFetchAllMinutesOnce, null, getRunnerPhaseKey);
 
       function fetchAllMinutes(refNow) {
         return minutesRunner.run(refNow);

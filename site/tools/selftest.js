@@ -3182,6 +3182,207 @@ async function run() {
   assert(html.includes('id="metric-since-pending"') && html.includes('id="hero-pending-notice"'),
     'index.html must include hero pending ex-dividend notice elements');
 
+  // 38. Round-6 regression: in-flight quotesRunner/minutesRunner during onReloadApplied holdings change + mobile .metric wrap
+  {
+    assert(
+      html.includes('getRunnerPhaseKey') &&
+      html.includes('Lib.createPhaseAwareRunner(runFetchQuotesOnce, null, getRunnerPhaseKey)') &&
+      html.includes('Lib.createPhaseAwareRunner(runFetchAllMinutesOnce, null, getRunnerPhaseKey)'),
+      'quotesRunner and minutesRunner must include state.paperEpoch in their runner phase key'
+    );
+    const mobileBlockStart = html.indexOf('@media (max-width: 639px)');
+    const mobileBlockEnd = html.indexOf('@media (prefers-reduced-motion: reduce)', mobileBlockStart);
+    const mobileCss = html.slice(mobileBlockStart, mobileBlockEnd);
+    assert(
+      mobileCss.includes('.metric {') &&
+      mobileCss.includes('white-space: normal;') &&
+      mobileCss.includes('flex-wrap: wrap;'),
+      'Mobile media query must allow .metric / .metric-note to wrap without horizontal overflow'
+    );
+
+    const tradingClock = new Date('2026-12-25T14:30:00+08:00');
+    const paperBeforeReload = {
+      as_of: '2026-12-24',
+      cash: 100000,
+      initial_capital: 1000000,
+      latest_nav: { date: '2026-12-24', total: 1022819.43, paper_pct: 0.0228, bench_pct: 0.01 },
+      nav: [
+        { date: '2026-12-08', total: 1000000, paper_pct: 0, bench_pct: 0, bench300_pct: 0 },
+        { date: '2026-12-24', total: 1022819.43, paper_pct: 0.0228, bench_pct: 0.01, bench300_pct: 0.005 },
+      ],
+      etf: { code: '515080', name: '红利 ETF', shares: 10000, cost: 1.5, initial_shares: 10000, dividends_cash: 0 },
+      holdings: [
+        { code: '600256', name: '广汇能源', shares: 10000, cost: 6.0, initial_shares: 10000, dividends_cash: 0 },
+        { code: '601088', name: '中国神华', shares: 5000, cost: 40.0, initial_shares: 5000, dividends_cash: 0 },
+      ],
+    };
+    const paperAfterReload = {
+      ...paperBeforeReload,
+      etf: { ...paperBeforeReload.etf, shares: 0 },
+      holdings: [
+        { code: '601088', name: '中国神华', shares: 5000, cost: 40.0, initial_shares: 5000, dividends_cash: 0 },
+        { code: '601398', name: '工商银行', shares: 5000, cost: 6.5, initial_shares: 5000, dividends_cash: 0 },
+      ],
+    };
+
+    const simState = {
+      paper: paperBeforeReload,
+      paperEpoch: 0,
+      quoteRequestSeq: 0,
+      latestAppliedQuoteSeq: 0,
+      minuteRequestSeq: 0,
+      latestAppliedMinuteSeq: 0,
+      inFlightQuoteCount: 0,
+      inFlightMinuteCount: 0,
+      hasLoadedQuotes: true,
+      quoteState: { quotes: {}, refreshFailed: false, partialRefreshFailed: false, lastSuccessAt: null, lastAttemptAt: null },
+      quotes: {},
+      minuteCache: Lib.createMinuteCache(),
+      minutes: {},
+    };
+    const getRunnerKey = (d) => `${Lib.getSessionPhaseKey(d)}#e${simState.paperEpoch}`;
+
+    const quoteReqs = [];
+    const quotesRunnerSim = Lib.createPhaseAwareRunner(() => {
+      const reqEpoch = simState.paperEpoch;
+      const reqSeq = ++simState.quoteRequestSeq;
+      const syms = Lib.getTrackedSymbols(simState.paper).map((s) => s.code);
+      simState.inFlightQuoteCount += 1;
+      const def = createDeferred();
+      quoteReqs.push({ reqEpoch, reqSeq, syms, def });
+      return def.promise.then((incoming) => {
+        simState.inFlightQuoteCount = Math.max(0, simState.inFlightQuoteCount - 1);
+        if (!Lib.shouldApplyAsyncResponse(
+          { epoch: reqEpoch, seq: reqSeq },
+          { epoch: simState.paperEpoch, latestAppliedSeq: simState.latestAppliedQuoteSeq }
+        )) {
+          return { applied: false, reqEpoch };
+        }
+        simState.latestAppliedQuoteSeq = reqSeq;
+        const allowed = Lib.getTrackedSymbols(simState.paper).map((s) => s.code);
+        simState.quoteState = Lib.applyQuotePollResult(simState.quoteState, incoming, allowed, tradingClock, true);
+        simState.quotes = simState.quoteState.quotes;
+        return { applied: true, reqEpoch };
+      });
+    }, () => tradingClock, getRunnerKey);
+
+    const minuteReqs = [];
+    const minutesRunnerSim = Lib.createPhaseAwareRunner(() => {
+      const reqEpoch = simState.paperEpoch;
+      const reqSeq = ++simState.minuteRequestSeq;
+      const syms = Lib.getTrackedSymbols(simState.paper).map((s) => s.code);
+      simState.inFlightMinuteCount += 1;
+      const def = createDeferred();
+      minuteReqs.push({ reqEpoch, reqSeq, syms, def });
+      return def.promise.then((batchItems) => {
+        simState.inFlightMinuteCount = Math.max(0, simState.inFlightMinuteCount - 1);
+        const allowed = Lib.getTrackedSymbols(simState.paper).map((s) => s.code);
+        const commitRes = Lib.commitMinuteBatch(
+          simState.minuteCache,
+          batchItems,
+          { epoch: reqEpoch, seq: reqSeq },
+          { epoch: simState.paperEpoch, latestAppliedSeq: simState.latestAppliedMinuteSeq },
+          allowed
+        );
+        if (!commitRes.applied) {
+          return { applied: false, reqEpoch };
+        }
+        simState.latestAppliedMinuteSeq = commitRes.latestAppliedSeq;
+        simState.minutes = simState.minuteCache.getForQuotes(simState.quotes).minutes;
+        return { applied: true, reqEpoch };
+      });
+    }, () => tradingClock, getRunnerKey);
+
+    // 1) Start in-flight quote & minute requests during trading session (epoch 0, old symbols)
+    const pOldQuote = quotesRunnerSim.run(tradingClock);
+    const pOldMinute = minutesRunnerSim.run(tradingClock);
+    assert.strictEqual(quoteReqs.length, 1);
+    assert.strictEqual(minuteReqs.length, 1);
+    assert(quoteReqs[0].syms.includes('600256') && !quoteReqs[0].syms.includes('601398'));
+
+    // 2) While both are in-flight, data.js hot-reloads with changed holdings (removes 600256, adds 601398, etf.shares=0)
+    const symDiff = Lib.diffPaperSymbols(simState.paper, paperAfterReload);
+    const trackedChanged = Lib.hasTrackedSymbolsChanged(symDiff);
+    assert.strictEqual(trackedChanged, true);
+    const hadInFlightQuotes = simState.inFlightQuoteCount > 0;
+    const hadInFlightMinutes = simState.inFlightMinuteCount > 0;
+    simState.paper = paperAfterReload;
+    simState.paperEpoch += 1;
+    simState.latestAppliedQuoteSeq = 0;
+    simState.latestAppliedMinuteSeq = 0;
+
+    const backfill = Lib.planReloadBackfill(
+      symDiff,
+      simState.paper,
+      simState.quotes,
+      simState.minutes,
+      simState.hasLoadedQuotes,
+      {
+        invalidatedInFlightQuotes: trackedChanged && hadInFlightQuotes,
+        invalidatedInFlightMinutes: trackedChanged && hadInFlightMinutes,
+      }
+    );
+    assert.strictEqual(backfill.needQuotes, true);
+
+    const pBackfillQuote = quotesRunnerSim.run(tradingClock);
+    assert.notStrictEqual(pBackfillQuote, pOldQuote, 'epoch-changed backfill must NOT be swallowed by epoch-0 in-flight quote');
+    assert.strictEqual(quotesRunnerSim.hasPending(), true);
+    const pBackfillMinute = minutesRunnerSim.run(tradingClock);
+    assert.notStrictEqual(pBackfillMinute, pOldMinute, 'epoch-changed backfill must NOT be swallowed by epoch-0 in-flight minute');
+    assert.strictEqual(minutesRunnerSim.hasPending(), true);
+
+    // 3) Old epoch-0 quote resolves -> discarded -> runner immediately launches epoch-1 quote with 601398
+    quoteReqs[0].def.resolve({
+      '600256': { code: '600256', price: 6.2, prevClose: 6.0, changePct: 0.0333, timestamp: '20261225143000' },
+      '601088': { code: '601088', price: 41.0, prevClose: 40.0, changePct: 0.025, timestamp: '20261225143000' },
+      '515080': { code: '515080', price: 1.55, prevClose: 1.5, changePct: 0.0333, timestamp: '20261225143000' },
+      '510300': { code: '510300', price: 4.1, prevClose: 4.0, changePct: 0.025, timestamp: '20261225143000' },
+    });
+    const oldQuoteRes = await pOldQuote;
+    assert.strictEqual(oldQuoteRes.applied, false, 'stale epoch-0 quote response must be discarded');
+    assert.strictEqual(quoteReqs.length, 2, 'quotesRunner must launch epoch-1 quote request after epoch-0 settles');
+    assert.strictEqual(quoteReqs[1].reqEpoch, 1);
+    assert(quoteReqs[1].syms.includes('601398') && !quoteReqs[1].syms.includes('600256'));
+
+    // 4) Epoch-1 quote resolves -> applied -> portfolio & ribbon are complete without missing quotes
+    quoteReqs[1].def.resolve({
+      '601088': { code: '601088', price: 41.0, prevClose: 40.0, changePct: 0.025, timestamp: '20261225143005' },
+      '601398': { code: '601398', price: 6.8, prevClose: 6.5, changePct: 0.0462, timestamp: '20261225143005' },
+      '515080': { code: '515080', price: 1.55, prevClose: 1.5, changePct: 0.0333, timestamp: '20261225143005' },
+      '510300': { code: '510300', price: 4.1, prevClose: 4.0, changePct: 0.025, timestamp: '20261225143005' },
+    });
+    const newQuoteRes = await pBackfillQuote;
+    assert.strictEqual(newQuoteRes.applied, true);
+    const portAfterBackfill = Lib.computePortfolio(simState.paper, simState.quotes, tradingClock);
+    assert.strictEqual(portAfterBackfill.hasMissingQuotes, false, '601398 must be quoted after epoch-1 backfill');
+    assert.strictEqual(portAfterBackfill.items.length, 2, 'zero-share ETF must not be rendered in portfolio.items');
+    assert(portAfterBackfill.items.some((it) => it.code === '601398' && it.hasQuote));
+    assert(!portAfterBackfill.items.some((it) => it.code === '515080'));
+    assert.strictEqual(Lib.resolveLiveSummary(simState.paper, portAfterBackfill, tradingClock).mode, 'live');
+
+    // 5) Old epoch-0 minute batch resolves -> rejected -> runner launches epoch-1 minute batch for 601398
+    minuteReqs[0].def.resolve([
+      { code: '600256', date: '2026-12-25', points: [{ time: '14:30', price: 6.2 }] },
+      { code: '601088', date: '2026-12-25', points: [{ time: '14:30', price: 41.0 }] },
+    ]);
+    const oldMinRes = await pOldMinute;
+    assert.strictEqual(oldMinRes.applied, false, 'stale epoch-0 minute batch must be rejected');
+    assert.strictEqual(minuteReqs.length, 2, 'minutesRunner must launch epoch-1 minute request after epoch-0 settles');
+    assert.strictEqual(minuteReqs[1].reqEpoch, 1);
+    assert(minuteReqs[1].syms.includes('601398') && !minuteReqs[1].syms.includes('600256'));
+
+    minuteReqs[1].def.resolve([
+      { code: '601088', date: '2026-12-25', points: [{ time: '14:30', price: 41.0 }] },
+      { code: '601398', date: '2026-12-25', points: [{ time: '14:30', price: 6.8 }] },
+      { code: '515080', date: '2026-12-25', points: [{ time: '14:30', price: 1.55 }] },
+      { code: '510300', date: '2026-12-25', points: [{ time: '14:30', price: 4.1 }] },
+    ]);
+    const newMinRes = await pBackfillMinute;
+    assert.strictEqual(newMinRes.applied, true);
+    assert(simState.minutes['601398'] && simState.minutes['601398'].points.length === 1);
+    assert(!simState.minutes['600256']);
+  }
+
   console.log('selftest passed: all assertions succeeded.');
 }
 
