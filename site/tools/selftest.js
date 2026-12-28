@@ -338,17 +338,56 @@ function testBuildDataPython() {
   }
 }
 
-async function run() {
-  // 0. Python build_data.py tests (including missing events.jsonl)
-  testBuildDataPython();
+function createStaticFixturePaper() {
+  const nav = [
+    { date: '2026-12-08', stock_value: 884562.0, etf_value: 105391.8, cash: 9303.73, total: 999257.53, nav: 1.0, h00922: 12070.82, bench_nav: 1.0, excess: 0.0, h00300: 6047.49, bench300_nav: 1.0, excess300: 0.0 },
+    { date: '2026-12-09', stock_value: 882011.0, etf_value: 104786.1, cash: 9303.73, total: 996100.83, nav: 0.9968, h00922: 12019.94, bench_nav: 0.9958, excess: 0.001061, h00300: 6020.63, bench300_nav: 0.9956, excess300: 0.001288 },
+    { date: '2026-12-10', stock_value: 881560.0, etf_value: 105122.6, cash: 9303.73, total: 995986.33, nav: 0.9967, h00922: 12044.27, bench_nav: 0.9978, excess: -0.001076, h00300: 6052.59, bench300_nav: 1.0008, excess300: -0.004113 },
+    { date: '2026-12-11', stock_value: 880664.0, etf_value: 104988.0, cash: 9303.73, total: 994955.73, nav: 0.9957, h00922: 12041.13, bench_nav: 0.9975, excess: -0.00185, h00300: 6013.65, bench300_nav: 0.9944, excess300: 0.001298 },
+    { date: '2026-12-14', stock_value: 894914.0, etf_value: 106872.4, cash: 9303.73, total: 1011090.13, nav: 1.0118, h00922: 12215.4, bench_nav: 1.012, excess: -0.000135, h00300: 6026.9, bench300_nav: 0.9966, excess300: 0.015298 },
+    { date: '2026-12-15', stock_value: 901187.0, etf_value: 107007.0, cash: 9303.73, total: 1017497.73, nav: 1.0183, h00922: 12249.83, bench_nav: 1.0148, excess: 0.003374, h00300: 6016.46, bench300_nav: 0.9949, excess300: 0.023505 },
+    { date: '2026-12-16', stock_value: 895371.0, etf_value: 106468.6, cash: 9303.73, total: 1011143.33, nav: 1.0119, h00922: 12182.86, bench_nav: 1.0093, excess: 0.002589, h00300: 6023.07, bench300_nav: 0.996, excess300: 0.015997 },
+    { date: '2026-12-17', stock_value: 888415.0, etf_value: 105728.3, cash: 9303.73, total: 1003447.03, nav: 1.0042, h00922: 12091.95, bench_nav: 1.0018, excess: 0.002438, h00300: 6019.07, bench300_nav: 0.9953, excess300: 0.008934 },
+    { date: '2026-12-18', stock_value: 896929.0, etf_value: 106266.7, cash: 9303.73, total: 1012499.43, nav: 1.0133, h00922: 12159.99, bench_nav: 1.0074, excess: 0.005821, h00300: 6020.46, bench300_nav: 0.9955, excess300: 0.017801 },
+    { date: '2026-12-21', stock_value: 890000.0, etf_value: 104315.0, cash: 10649.73, total: 1004964.73, nav: 1.0057, h00922: 12080.23, bench_nav: 1.0008, excess: 0.004928, h00300: 6015.69, bench300_nav: 0.9947, excess300: 0.011028 },
+    { date: '2026-12-22', stock_value: 901042.0, etf_value: 104853.4, cash: 10649.73, total: 1016545.13, nav: 1.0173, h00922: 12158.47, bench_nav: 1.0073, excess: 0.009967, h00300: 5969.06, bench300_nav: 0.987, excess300: 0.030667 },
+    { date: '2026-12-23', stock_value: 911787.0, etf_value: 105391.8, cash: 10649.73, total: 1027828.53, nav: 1.0286, h00922: 12221.27, bench_nav: 1.0125, excess: 0.01593, h00300: 5928.25, bench300_nav: 0.9803, excess300: 0.049281 },
+    { date: '2026-12-24', stock_value: 907249.0, etf_value: 104920.7, cash: 10649.73, total: 1022819.43, nav: 1.0236, h00922: 12152.73, bench_nav: 1.0068, excess: 0.01668, h00300: 5928.32, bench300_nav: 0.9803, excess300: 0.044155 },
+    { date: '2026-12-25', stock_value: 914036.0, etf_value: 105324.5, cash: 11825.73, total: 1031186.23, nav: 1.032, h00922: 12203.8, bench_nav: 1.011, excess: 0.020708, h00300: 5888.24, bench300_nav: 0.9737, excess300: 0.059862 },
+  ];
+  return {
+    as_of: '2026-12-08',
+    inception_date: '2026-12-08',
+    initial_capital: 1000000.0,
+    cash: 11825.73,
+    etf: {
+      code: '515080',
+      name: '中证红利ETF',
+      shares: 67300,
+      cost: 1.566,
+      initial_shares: 67300,
+      dividends_cash: 1346.0,
+    },
+    holdings: [
+      { code: '601919', name: '中远海控', shares: 2700, cost: 18.1436, buy_date: '2026-12-08', initial_shares: 2700, dividends_cash: 0.0 },
+      { code: '600566', name: '济川药业', shares: 1500, cost: 32.4243, buy_date: '2026-12-08', initial_shares: 1500, dividends_cash: 0.0 },
+      { code: '600511', name: '国药股份', shares: 1700, cost: 29.332, buy_date: '2026-12-08', initial_shares: 1700, dividends_cash: 0.0 },
+      { code: '601225', name: '陕西煤业', shares: 1700, cost: 28.5414, buy_date: '2026-12-08', initial_shares: 1700, dividends_cash: 0.0 },
+      { code: '600741', name: '华域汽车', shares: 3200, cost: 15.3515, buy_date: '2026-12-08', initial_shares: 3200, dividends_cash: 0.0 },
+      { code: '603816', name: '顾家家居', shares: 1800, cost: 26.9402, buy_date: '2026-12-08', initial_shares: 1800, dividends_cash: 0.0 },
+    ],
+    nav,
+    events: [
+      { code: '515080', name: '红利 ETF', ex_date: '2026-12-21', booked_on: '2026-12-21', cash_per_share: 0.02, tax_rate: 0.0, net_cash: 1346.0, extra_shares: 0 },
+      { code: '600256', name: '广汇能源', ex_date: '2026-12-25', booked_on: '2026-12-25', cash_per_share: 0.21, tax_rate: 0.2, net_cash: 1176.0, extra_shares: 0 },
+    ],
+    pending_events: [],
+    latest_nav: nav[nav.length - 1],
+    content_hash: '3b6521b9bc083231c8db7f9aba4684914c606bf1ea87e44c2cbe8a91a37855b6',
+  };
+}
 
-  const html = fs.readFileSync(HTML_PATH, 'utf8');
-  const Lib = loadPaperLib(html);
-  const PAPER = loadPaperData();
-  const holdingsRaw = JSON.parse(fs.readFileSync(HOLDINGS_PATH, 'utf8'));
-  const eventsRaw = fs.existsSync(EVENTS_PATH)
-    ? fs.readFileSync(EVENTS_PATH, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line))
-    : [];
+function assertProductionPaperContract(Lib, paper, holdingsRaw, eventsRaw, label = 'prod') {
   const extraSharesByCode = new Map();
   const dividendsCashCentsByCode = new Map();
   for (const ev of eventsRaw) {
@@ -360,47 +399,145 @@ async function run() {
     );
   }
 
-  // 1. data.js consistency with holdings.json, nav.csv, events
-  assert.strictEqual(PAPER.holdings.length, holdingsRaw.holdings.length);
-  assert.match(PAPER.content_hash, /^[0-9a-f]{64}$/, 'PAPER.content_hash must be 64-char hex SHA-256');
-  approxEqual(PAPER.cash, holdingsRaw.cash, 1e-6, 'cash');
-  assert.strictEqual(PAPER.initial_capital, 1000000, 'initial_capital should be 1,000,000');
-  assert.strictEqual(PAPER.etf.code, holdingsRaw.etf_code);
-  assert.strictEqual(PAPER.etf.shares, holdingsRaw.etf_shares);
+  assert.strictEqual(paper.holdings.length, holdingsRaw.holdings.length, `[${label}] holdings length`);
+  assert.match(paper.content_hash, /^[0-9a-f]{64}$/, `[${label}] content_hash must be 64-char hex SHA-256`);
+  approxEqual(paper.cash, holdingsRaw.cash, 1e-6, `[${label}] cash`);
+  assert.strictEqual(paper.initial_capital, 1000000, `[${label}] initial_capital should be 1,000,000`);
+  assert.strictEqual(paper.etf.code, holdingsRaw.etf_code, `[${label}] etf.code`);
+  assert.strictEqual(paper.etf.shares, holdingsRaw.etf_shares, `[${label}] etf.shares`);
   assert.strictEqual(
-    PAPER.etf.initial_shares,
-    holdingsRaw.etf_shares - (extraSharesByCode.get(holdingsRaw.etf_code) || 0)
+    paper.etf.initial_shares,
+    holdingsRaw.etf_shares - (extraSharesByCode.get(holdingsRaw.etf_code) || 0),
+    `[${label}] etf.initial_shares`
   );
   approxEqual(
-    PAPER.etf.dividends_cash,
+    paper.etf.dividends_cash,
     (dividendsCashCentsByCode.get(holdingsRaw.etf_code) || 0) / 100,
     1e-6,
-    'etf dividends_cash'
+    `[${label}] etf dividends_cash`
   );
-  approxEqual(PAPER.etf.cost, holdingsRaw.etf_price, 1e-6, 'etf cost');
+  approxEqual(paper.etf.cost, holdingsRaw.etf_price, 1e-6, `[${label}] etf cost`);
   for (let i = 0; i < holdingsRaw.holdings.length; i++) {
     const code = holdingsRaw.holdings[i].code;
-    assert.strictEqual(PAPER.holdings[i].code, code);
-    assert.strictEqual(PAPER.holdings[i].shares, holdingsRaw.holdings[i].shares);
+    assert.strictEqual(paper.holdings[i].code, code, `[${label}] holdings[${i}].code`);
+    assert.strictEqual(paper.holdings[i].shares, holdingsRaw.holdings[i].shares, `[${label}] holdings[${i}].shares`);
     assert.strictEqual(
-      PAPER.holdings[i].initial_shares,
-      holdingsRaw.holdings[i].shares - (extraSharesByCode.get(code) || 0)
+      paper.holdings[i].initial_shares,
+      holdingsRaw.holdings[i].shares - (extraSharesByCode.get(code) || 0),
+      `[${label}] holdings[${i}].initial_shares`
     );
     approxEqual(
-      PAPER.holdings[i].dividends_cash,
+      paper.holdings[i].dividends_cash,
       (dividendsCashCentsByCode.get(code) || 0) / 100,
       1e-6,
-      `dividends_cash[${i}]`
+      `[${label}] dividends_cash[${i}]`
     );
-    approxEqual(PAPER.holdings[i].cost, holdingsRaw.holdings[i].cost, 1e-6, `cost[${i}]`);
+    approxEqual(paper.holdings[i].cost, holdingsRaw.holdings[i].cost, 1e-6, `[${label}] cost[${i}]`);
   }
-  assert(Array.isArray(PAPER.nav) && PAPER.nav.length >= 1, 'PAPER.nav should be non-empty array');
-  assert.strictEqual(typeof PAPER.nav[0].nav, 'number');
-  assert.strictEqual(typeof PAPER.nav[0].bench_nav, 'number');
-  assert(Array.isArray(PAPER.events), 'PAPER.events should be an array');
-  assert.strictEqual(PAPER.events.length, eventsRaw.length, 'PAPER.events length should match events.jsonl');
-  assert(Array.isArray(PAPER.pending_events), 'PAPER.pending_events should be an array');
-  assert(PAPER.latest_nav && PAPER.latest_nav.date, 'latest_nav should exist');
+  assert(Array.isArray(paper.nav) && paper.nav.length >= 1, `[${label}] nav should be non-empty array`);
+  assert.strictEqual(typeof paper.nav[0].nav, 'number', `[${label}] nav[0].nav`);
+  assert.strictEqual(typeof paper.nav[0].bench_nav, 'number', `[${label}] nav[0].bench_nav`);
+  assert(Array.isArray(paper.events), `[${label}] events should be an array`);
+  assert.strictEqual(paper.events.length, eventsRaw.length, `[${label}] events length should match events.jsonl`);
+  assert(Array.isArray(paper.pending_events), `[${label}] pending_events should be an array`);
+  assert(paper.latest_nav && paper.latest_nav.date, `[${label}] latest_nav should exist`);
+
+  // Dynamic active holdings contract (supports 0 stocks, etf.shares === 0, all-cash, arbitrary codes)
+  const activeStocks = holdingsRaw.holdings.filter((h) => Number(h.shares) > 0);
+  const hasActiveEtf = Boolean(paper.etf && Number(paper.etf.shares) > 0);
+  const expectedTotalCount = activeStocks.length + (hasActiveEtf ? 1 : 0);
+
+  const emptyRes = Lib.computePortfolio(paper, {});
+  assert.strictEqual(emptyRes.allFailed, expectedTotalCount > 0, `[${label}] emptyRes.allFailed`);
+  assert.strictEqual(emptyRes.quotedCount, 0, `[${label}] emptyRes.quotedCount`);
+  assert.strictEqual(emptyRes.totalCount, expectedTotalCount, `[${label}] emptyRes.totalCount`);
+
+  const mockQuotes = {};
+  for (const h of paper.holdings) {
+    if (!(Number(h.shares) > 0)) continue;
+    mockQuotes[h.code] = {
+      name: h.name,
+      code: h.code,
+      price: h.cost * 1.02,
+      prevClose: h.cost,
+      change: h.cost * 0.02,
+      changePct: 0.02,
+      timestamp: '20261209143000',
+    };
+  }
+  const etfPrice = Number(paper.etf.cost) > 0 ? Number(paper.etf.cost) : 1.566;
+  mockQuotes[paper.etf.code] = {
+    name: paper.etf.name,
+    code: paper.etf.code,
+    price: etfPrice * 0.99,
+    prevClose: etfPrice,
+    change: -etfPrice * 0.01,
+    changePct: -0.01,
+    timestamp: '20261209143005',
+  };
+  mockQuotes['510300'] = {
+    name: '沪深300ETF',
+    code: '510300',
+    price: 4.04,
+    prevClose: 4.0,
+    change: 0.04,
+    changePct: 0.01,
+    timestamp: '20261209143005',
+  };
+
+  const fullRes = Lib.computePortfolio(paper, mockQuotes);
+  assert.strictEqual(fullRes.allFailed, false, `[${label}] fullRes.allFailed`);
+  assert.strictEqual(fullRes.quotedCount, expectedTotalCount, `[${label}] fullRes.quotedCount`);
+  assert.strictEqual(fullRes.totalCount, expectedTotalCount, `[${label}] fullRes.totalCount`);
+  assert.strictEqual(fullRes.latestTimestamp, '20261209143005', `[${label}] fullRes.latestTimestamp`);
+  const expectedMv = activeStocks.reduce((acc, h) => acc + h.cost * 1.02 * h.shares, 0) +
+    (hasActiveEtf ? etfPrice * 0.99 * paper.etf.shares : 0) + paper.cash;
+  approxEqual(fullRes.totalAsset, expectedMv, 1e-4, `[${label}] totalAsset`);
+
+  const alloc = fullRes.allocation;
+  approxEqual(alloc.stockValue + alloc.etfValue + alloc.cashValue, fullRes.totalAsset, 1e-4, `[${label}] 3-tier sum`);
+  if (fullRes.totalAsset > 0) {
+    approxEqual(alloc.stockWeight + alloc.etfWeight + alloc.cashWeight, 1.0, 1e-12, `[${label}] weights sum`);
+    const pctSum = parseFloat(alloc.stockPctText) + parseFloat(alloc.etfPctText) + parseFloat(alloc.cashPctText);
+    approxEqual(pctSum, 100.0, 1e-9, `[${label}] formatted percentages sum to 100.00%`);
+  }
+  const degradedAllocText = Lib.formatAllocationSummary(alloc, false);
+  assert(degradedAllocText.includes('--（--）') && !degradedAllocText.includes('NaN'),
+    `[${label}] Degraded allocation summary must show -- without NaN`);
+  const readyAllocText = Lib.formatAllocationSummary(alloc, true);
+  assert(readyAllocText.includes(`股票 ${activeStocks.length} / 20 只`) && readyAllocText.includes('红利 ETF') && readyAllocText.includes('现金'),
+    `[${label}] Ready allocation summary must show active stock count and all 3 tiers`);
+
+  if (expectedTotalCount > 0) {
+    const partialQuotes = { ...mockQuotes };
+    const firstActiveCode = fullRes.items[0].code;
+    delete partialQuotes[firstActiveCode];
+    const partialRes = Lib.computePortfolio(paper, partialQuotes);
+    assert.strictEqual(partialRes.allFailed, expectedTotalCount === 1, `[${label}] partialRes.allFailed`);
+    assert.strictEqual(partialRes.quotedCount, expectedTotalCount - 1, `[${label}] partialRes.quotedCount`);
+    assert.strictEqual(partialRes.hasMissingQuotes, true, `[${label}] partialRes.hasMissingQuotes`);
+    assert.strictEqual(partialRes.items[0].hasQuote, false, `[${label}] partialRes.items[0].hasQuote`);
+  }
+  return fullRes;
+}
+
+async function run() {
+  // 0. Python build_data.py tests (including missing events.jsonl)
+  testBuildDataPython();
+
+  const html = fs.readFileSync(HTML_PATH, 'utf8');
+  const Lib = loadPaperLib(html);
+  const PROD_PAPER = loadPaperData();
+  const holdingsRaw = JSON.parse(fs.readFileSync(HOLDINGS_PATH, 'utf8'));
+  const eventsRaw = fs.existsSync(EVENTS_PATH)
+    ? fs.readFileSync(EVENTS_PATH, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line))
+    : [];
+
+  // 1. Production data.js contract against holdings.json, nav.csv, events.jsonl (dynamic active holdings)
+  assertProductionPaperContract(Lib, PROD_PAPER, holdingsRaw, eventsRaw, 'production');
+
+  // Static frozen fixture paper for all algorithm/component/DOM unit tests (decoupled from production rebalances)
+  const PAPER = createStaticFixturePaper();
 
   // 2. toTencentCode
   assert.strictEqual(Lib.toTencentCode('601919'), 'sh601919');
@@ -678,6 +815,15 @@ async function run() {
       changePct: 0.01,
       timestamp,
     };
+    out['510300'] = {
+      name: '沪深300ETF',
+      code: '510300',
+      price: 4.04,
+      prevClose: 4.0,
+      change: 0.04,
+      changePct: 0.01,
+      timestamp,
+    };
     return out;
   }
   const fullTestQuotes = makeFullTestQuotes('20261209103000');
@@ -739,10 +885,10 @@ async function run() {
   assert.strictEqual(populatedDiv.rows[1].ex_date, '2026-12-10');
   assert(populatedDiv.html.includes('红利 ETF') && populatedDiv.html.includes('2,019.00'));
 
-  // 12. Portfolio calculation (all failed, partial, all ok) — dynamic against holdings.json
-  const expectedTotalCount = holdingsRaw.holdings.length + (PAPER.etf ? 1 : 0);
+  // 12. Portfolio calculation (all failed, partial, all ok) — dynamic against active holdings
+  const expectedTotalCount = Lib.getActiveHoldings(PAPER).length;
   const emptyRes = Lib.computePortfolio(PAPER, {});
-  assert.strictEqual(emptyRes.allFailed, true);
+  assert.strictEqual(emptyRes.allFailed, expectedTotalCount > 0);
   assert.strictEqual(emptyRes.quotedCount, 0);
   assert.strictEqual(emptyRes.totalCount, expectedTotalCount);
 
@@ -2229,8 +2375,9 @@ async function run() {
     etf300Timestamp: '20270104103015',
   });
   const portWith300 = Lib.computePortfolio(PAPER, quotesWithLater300);
-  assert.strictEqual(portWith300.quotedCount, 19, 'quotedCount remains portfolio holdings + 515080');
-  assert.strictEqual(portWith300.totalCount, 19);
+  const expectedActiveCount = Lib.getActiveHoldings(PAPER).length;
+  assert.strictEqual(portWith300.quotedCount, expectedActiveCount, 'quotedCount remains active portfolio holdings + 515080');
+  assert.strictEqual(portWith300.totalCount, expectedActiveCount);
   assert.strictEqual(portWith300.latestTimestamp, '20270104103015', '510300 timestamp contributes to latestTimestamp');
   assert.strictEqual(portWith300.latestQuoteDate, '2027-01-04');
   assert.strictEqual(portWith300.portfolioQuoteDate, '2027-01-04');
@@ -2909,7 +3056,8 @@ async function run() {
   assert(degradedAllocText.includes('--（--）') && !degradedAllocText.includes('NaN'),
     'Degraded allocation summary must show -- when quotes are not loaded');
   const readyAllocText = Lib.formatAllocationSummary(realAlloc, true);
-  assert(readyAllocText.includes(`股票 ${holdingsRaw.holdings.length} / 20 只`) && readyAllocText.includes('红利 ETF') && readyAllocText.includes('现金'),
+  const fixtureActiveStockCount = PAPER.holdings.filter((h) => Number(h.shares) > 0).length;
+  assert(readyAllocText.includes(`股票 ${fixtureActiveStockCount} / 20 只`) && readyAllocText.includes('红利 ETF') && readyAllocText.includes('现金'),
     'Ready allocation summary must show all 3 tiers');
 
   // Cap review flags: >=9% stock triggers, <9% stock does not, ETF >10% never triggers
@@ -3806,6 +3954,353 @@ async function run() {
     assert.strictEqual(newMinRes.applied, true);
     assert(simState.minutes['601398'] && simState.minutes['601398'].points.length === 1);
     assert(!simState.minutes['600256']);
+  }
+
+  // 39. Issue #23 Phase-1 merge-gap regressions
+  // 39a. Production holdings decoupling mutations (in-memory clones of PROD_PAPER / holdingsRaw)
+  {
+    const cloneJson = (obj) => JSON.parse(JSON.stringify(obj));
+    const buildMutation = (name, mutateFn) => {
+      const mPaper = cloneJson(PROD_PAPER);
+      const mHoldings = cloneJson(holdingsRaw);
+      const mEvents = cloneJson(eventsRaw);
+      mutateFn(mPaper, mHoldings, mEvents);
+      assertProductionPaperContract(Lib, mPaper, mHoldings, mEvents, name);
+    };
+
+    // (1) Remove 1 stock
+    buildMutation('remove-one-stock', (mp, mh) => {
+      if (mp.holdings.length > 0) {
+        mp.holdings.pop();
+        mh.holdings.pop();
+      }
+    });
+
+    // (2) Sell 601919
+    buildMutation('sell-601919', (mp, mh) => {
+      mp.holdings = mp.holdings.filter((h) => h.code !== '601919');
+      mh.holdings = mh.holdings.filter((h) => h.code !== '601919');
+    });
+
+    // (3) Buy 600519
+    buildMutation('buy-600519', (mp, mh) => {
+      if (!mp.holdings.some((h) => h.code === '600519')) {
+        mp.holdings.push({
+          code: '600519',
+          name: '贵州茅台',
+          shares: 100,
+          cost: 1500.0,
+          buy_date: '2026-12-28',
+          initial_shares: 100,
+          dividends_cash: 0.0,
+        });
+        mh.holdings.push({
+          code: '600519',
+          name: '贵州茅台',
+          shares: 100,
+          cost: 1500.0,
+          buy_date: '2026-12-28',
+        });
+      }
+    });
+
+    // (4) etf.shares = 0 (zero-share ETF)
+    buildMutation('zero-etf-shares', (mp, mh, me) => {
+      const etfExtra = me
+        .filter((e) => String(e.code).trim() === mp.etf.code)
+        .reduce((acc, e) => acc + Number(e.extra_shares || 0), 0);
+      mp.etf.shares = 0;
+      mp.etf.initial_shares = 0 - etfExtra;
+      mh.etf_shares = 0;
+    });
+
+    // (5) 0 stocks, ETF only
+    buildMutation('zero-stocks-etf-only', (mp, mh) => {
+      mp.holdings = [];
+      mh.holdings = [];
+    });
+
+    // (6) All-cash empty portfolio (0 stocks & etf.shares = 0)
+    buildMutation('all-cash-empty', (mp, mh, me) => {
+      const etfExtra = me
+        .filter((e) => String(e.code).trim() === mp.etf.code)
+        .reduce((acc, e) => acc + Number(e.extra_shares || 0), 0);
+      mp.holdings = [];
+      mh.holdings = [];
+      mp.etf.shares = 0;
+      mp.etf.initial_shares = 0 - etfExtra;
+      mh.etf_shares = 0;
+      mp.cash = 1000000;
+      mh.cash = 1000000;
+    });
+  }
+
+  // 39b. Stale quotes & lunch/post-close consistency between resolveLiveSummary and computeHeroRangeSummary
+  {
+    const alignPaper = {
+      ...PAPER,
+      initial_capital: 1000000,
+      cash: 100000,
+      etf: { code: '515080', name: '中证红利ETF', shares: 100000, cost: 1.5, initial_shares: 100000, dividends_cash: 0 },
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 50000, cost: 15.0, initial_shares: 50000, dividends_cash: 0 },
+      ],
+      nav: [
+        { date: '2026-12-08', stock_value: 750000, etf_value: 150000, cash: 100000, total: 1000000, nav: 1.0, h00922: 12000, bench_nav: 1.0, h00300: 6000, bench300_nav: 1.0 },
+        { date: '2026-12-24', stock_value: 760000, etf_value: 155000, cash: 100000, total: 1015000, nav: 1.015, h00922: 12120, bench_nav: 1.01, h00300: 6030, bench300_nav: 1.005 },
+        { date: '2026-12-25', stock_value: 770000, etf_value: 161186.23, cash: 100000, total: 1031186.23, nav: 1.0312, h00922: 12240, bench_nav: 1.02, h00300: 6060, bench300_nav: 1.01 },
+      ],
+      latest_nav: { date: '2026-12-25', total: 1031186.23, nav: 1.0312, bench_nav: 1.02, bench300_nav: 1.01 },
+    };
+
+    const makeAlignedQuotes = (yyyymmdd, hhmmss, stockPrice, etfPrice) => ({
+      '601919': { code: '601919', name: '中远海控', price: stockPrice, prevClose: 15.4, changePct: stockPrice / 15.4 - 1, timestamp: `${yyyymmdd}${hhmmss}` },
+      '515080': { code: '515080', name: '中证红利ETF', price: etfPrice, prevClose: 1.61, changePct: etfPrice / 1.61 - 1, timestamp: `${yyyymmdd}${hhmmss}` },
+      '510300': { code: '510300', name: '沪深300ETF', price: 4.08, prevClose: 4.0, changePct: 0.02, timestamp: `${yyyymmdd}${hhmmss}` },
+    });
+
+    // Stale 2026-12-25 close quotes (deliberately different totalAsset = 1,045,000 vs official lastNav.total = 1,031,186.23)
+    const stalePrevPort = Lib.computePortfolio(alignPaper, makeAlignedQuotes('20261225', '150000', 15.7, 1.6));
+    approxEqual(stalePrevPort.totalAsset, 1045000, 1e-6);
+
+    // Weekday holiday / cross-day stale quotes at 10:30 (trading), 12:00 (lunch), 16:00 (post-close)
+    for (const iso of ['2026-12-28T10:30:00+08:00', '2026-12-28T12:00:00+08:00', '2026-12-28T16:00:00+08:00']) {
+      const t = new Date(iso);
+      const live = Lib.resolveLiveSummary(alignPaper, stalePrevPort, t);
+      const hero = Lib.computeHeroRangeSummary(alignPaper, stalePrevPort, t, 'since');
+      assert.strictEqual(live.mode, 'fallback_nav', `stale quote at ${iso} must fallback_nav`);
+      approxEqual(live.totalAsset, 1031186.23, 1e-6, `stale quote at ${iso} must use lastNav.total`);
+      assert(!live.note.includes('等待今日报价'), `confirmed stale quote at ${iso} must not falsely say 等待今日报价`);
+      approxEqual(
+        hero.netCapitalPnl + hero.initialCapital,
+        live.totalAsset,
+        1e-6,
+        `hero netCapitalPnl + initialCapital must match resolveLiveSummary().totalAsset at ${iso}`
+      );
+    }
+
+    // Weekend & pre-open with adjacent previous trading day's closing quotes (already booked into lastNav) must stay live
+    for (const iso of ['2026-12-26T10:00:00+08:00', '2026-12-28T09:00:00+08:00']) {
+      const t = new Date(iso);
+      const live = Lib.resolveLiveSummary(alignPaper, stalePrevPort, t);
+      const hero = Lib.computeHeroRangeSummary(alignPaper, stalePrevPort, t, 'since');
+      assert.strictEqual(live.mode, 'live', `adjacent weekend/pre-open at ${iso} must stay live`);
+      assert.notStrictEqual(live.dayChangeTotal, null, `adjacent weekend/pre-open at ${iso} must preserve dayChangeTotal`);
+      approxEqual(live.totalAsset, stalePrevPort.totalAsset, 1e-6);
+      approxEqual(
+        hero.netCapitalPnl + hero.initialCapital,
+        live.totalAsset,
+        1e-6,
+        `hero netCapitalPnl + initialCapital must match resolveLiveSummary().totalAsset at ${iso}`
+      );
+    }
+
+    // Post-holiday pre-open (2027-01-04 09:00 after 2027-01-01 New Year holiday) holding 2026-12-31 close quotes & booked nav must stay live
+    {
+      const holidayPaper = {
+        ...alignPaper,
+        nav: [
+          ...alignPaper.nav,
+          { date: '2026-12-31', stock_value: 785000, etf_value: 160000, cash: 100000, total: 1045000, nav: 1.045, h00922: 12300, bench_nav: 1.025, h00300: 6090, bench300_nav: 1.015 },
+        ],
+        latest_nav: { date: '2026-12-31', total: 1045000, nav: 1.045, bench_nav: 1.025, bench300_nav: 1.015 },
+      };
+      const dec31ClosePort = Lib.computePortfolio(holidayPaper, makeAlignedQuotes('20261231', '150000', 15.7, 1.6));
+      const postHolidayPreOpen = new Date('2027-01-04T09:00:00+08:00');
+      const liveHol = Lib.resolveLiveSummary(holidayPaper, dec31ClosePort, postHolidayPreOpen);
+      const heroHol = Lib.computeHeroRangeSummary(holidayPaper, dec31ClosePort, postHolidayPreOpen, 'since');
+      assert.strictEqual(liveHol.mode, 'live', 'post-holiday pre-open with adjacent 2026-12-31 close must stay live');
+      assert.notStrictEqual(liveHol.dayChangeTotal, null, 'post-holiday pre-open must preserve dayChangeTotal');
+      approxEqual(liveHol.totalAsset, dec31ClosePort.totalAsset, 1e-6);
+      approxEqual(heroHol.netCapitalPnl + heroHol.initialCapital, liveHol.totalAsset, 1e-6);
+
+      // Skipping an actual trading day (2027-01-04 missed -> 2027-01-05 09:00 pre-open still holding 2026-12-31) must fallback_nav
+      const missedDayPreOpen = new Date('2027-01-05T09:00:00+08:00');
+      const liveMissed = Lib.resolveLiveSummary(holidayPaper, dec31ClosePort, missedDayPreOpen);
+      const heroMissed = Lib.computeHeroRangeSummary(holidayPaper, dec31ClosePort, missedDayPreOpen, 'since');
+      assert.strictEqual(liveMissed.mode, 'fallback_nav', 'pre-open skipping an actual trading day must fallback_nav');
+      approxEqual(liveMissed.totalAsset, 1045000, 1e-6);
+      approxEqual(heroMissed.netCapitalPnl + heroMissed.initialCapital, liveMissed.totalAsset, 1e-6);
+    }
+
+    // Quote strictly older than lastNav.date (2026-12-24 < 2026-12-25)
+    const olderThanNavPort = Lib.computePortfolio(alignPaper, makeAlignedQuotes('20261224', '150000', 15.2, 1.55));
+    for (const iso of ['2026-12-25T16:00:00+08:00', '2026-12-28T16:00:00+08:00']) {
+      const t = new Date(iso);
+      const live = Lib.resolveLiveSummary(alignPaper, olderThanNavPort, t);
+      const hero = Lib.computeHeroRangeSummary(alignPaper, olderThanNavPort, t, 'since');
+      assert.strictEqual(live.mode, 'fallback_nav', `quoteDate < lastNav.date at ${iso} must fallback_nav`);
+      approxEqual(live.totalAsset, 1031186.23, 1e-6);
+      approxEqual(hero.netCapitalPnl + hero.initialCapital, live.totalAsset, 1e-6);
+    }
+
+    // Normal trading day lunch 12:00 and post-close 16:00 before NAV booked (quoteDate === todayStr > lastNav.date)
+    const freshTodayPort = Lib.computePortfolio(alignPaper, makeAlignedQuotes('20261228', '113000', 15.8, 1.62));
+    const lunchNow = new Date('2026-12-28T12:00:00+08:00');
+    const liveLunch = Lib.resolveLiveSummary(alignPaper, freshTodayPort, lunchNow);
+    const heroLunch = Lib.computeHeroRangeSummary(alignPaper, freshTodayPort, lunchNow, 'since');
+    const seriesLunch = Lib.buildSinceSeries(alignPaper, freshTodayPort, lunchNow);
+    assert.strictEqual(liveLunch.mode, 'live', 'normal trading day lunch 12:00 must remain live');
+    approxEqual(liveLunch.totalAsset, freshTodayPort.totalAsset, 1e-6);
+    approxEqual(heroLunch.netCapitalPnl + heroLunch.initialCapital, liveLunch.totalAsset, 1e-6);
+    assert.strictEqual(seriesLunch.points[seriesLunch.points.length - 1].isEstimated, true, 'normal lunch retains today estimate point');
+
+    const freshClosePort = Lib.computePortfolio(alignPaper, makeAlignedQuotes('20261228', '150003', 15.9, 1.63));
+    const postCloseNow = new Date('2026-12-28T16:00:00+08:00');
+    const livePostClose = Lib.resolveLiveSummary(alignPaper, freshClosePort, postCloseNow);
+    const heroPostClose = Lib.computeHeroRangeSummary(alignPaper, freshClosePort, postCloseNow, 'since');
+    const seriesPostClose = Lib.buildSinceSeries(alignPaper, freshClosePort, postCloseNow);
+    assert.strictEqual(livePostClose.mode, 'live', 'post-close unbooked today quotes must remain live');
+    approxEqual(livePostClose.totalAsset, freshClosePort.totalAsset, 1e-6);
+    approxEqual(heroPostClose.netCapitalPnl + heroPostClose.initialCapital, livePostClose.totalAsset, 1e-6);
+    assert.strictEqual(seriesPostClose.points[seriesPostClose.points.length - 1].isEstimated, true, 'post-close unbooked retains close estimate point');
+  }
+
+  // 39c. Post-close dual-benchmark confirmation (515080 including zero-share ETF + 510300)
+  {
+    const okState = { refreshFailed: false, partialRefreshFailed: false };
+    const confirmClock = new Date('2026-12-28T15:05:00+08:00');
+    const zeroEtfDualPaper = {
+      ...PAPER,
+      etf: { ...PAPER.etf, shares: 0 },
+      holdings: [{ code: '601919', name: '中远海控', shares: 2700, cost: 18.0, initial_shares: 2700, dividends_cash: 0 }],
+    };
+    const baseDualQuotes = {
+      '601919': { code: '601919', name: '中远海控', price: 18.5, prevClose: 18.0, changePct: 0.5 / 18.0, timestamp: '20261228150000' },
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.60, prevClose: 1.58, changePct: 0.02 / 1.58, timestamp: '20261228150000' },
+      '510300': { code: '510300', name: '沪深300ETF', price: 4.10, prevClose: 4.05, changePct: 0.05 / 4.05, timestamp: '20261228150000' },
+    };
+
+    // Complete dual-benchmark closing quotes -> true
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(zeroEtfDualPaper, baseDualQuotes), okState, confirmClock, zeroEtfDualPaper),
+      true,
+      'complete holding + 515080 (zero-share) + 510300 closing quotes must confirm'
+    );
+
+    // 515080 missing / 14:59 / previous-day close -> false
+    const no515080 = { '601919': baseDualQuotes['601919'], '510300': baseDualQuotes['510300'] };
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(zeroEtfDualPaper, no515080), okState, confirmClock, zeroEtfDualPaper),
+      false,
+      'missing 515080 when etf.shares === 0 must NOT confirm post-close'
+    );
+    const pre515080 = { ...baseDualQuotes, '515080': { ...baseDualQuotes['515080'], timestamp: '20261228145900' } };
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(zeroEtfDualPaper, pre515080), okState, confirmClock, zeroEtfDualPaper),
+      false,
+      '515080 stuck at 14:59 must NOT confirm post-close'
+    );
+    const old515080 = { ...baseDualQuotes, '515080': { ...baseDualQuotes['515080'], timestamp: '20261225150000' } };
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(zeroEtfDualPaper, old515080), okState, confirmClock, zeroEtfDualPaper),
+      false,
+      'previous-day 515080 close must NOT confirm post-close'
+    );
+
+    // 510300 missing / 14:59 / previous-day close on paper with bench300_nav -> false
+    const no510300 = { '601919': baseDualQuotes['601919'], '515080': baseDualQuotes['515080'] };
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(zeroEtfDualPaper, no510300), okState, confirmClock, zeroEtfDualPaper),
+      false,
+      'missing 510300 when paper has bench300_nav must NOT confirm post-close'
+    );
+    const pre510300 = { ...baseDualQuotes, '510300': { ...baseDualQuotes['510300'], timestamp: '20261228145900' } };
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(zeroEtfDualPaper, pre510300), okState, confirmClock, zeroEtfDualPaper),
+      false,
+      '510300 stuck at 14:59 must NOT confirm post-close'
+    );
+    const old510300 = { ...baseDualQuotes, '510300': { ...baseDualQuotes['510300'], timestamp: '20261225150000' } };
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(zeroEtfDualPaper, old510300), okState, confirmClock, zeroEtfDualPaper),
+      false,
+      'previous-day 510300 close must NOT confirm post-close'
+    );
+
+    // Legacy paper without bench300_nav / h00300 and without bench300Quote must NOT be falsely blocked
+    const legacyNo300Paper = {
+      ...zeroEtfDualPaper,
+      nav: [
+        { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, excess: 0 },
+        { date: '2026-12-25', total: 1030000, nav: 1.03, bench_nav: 1.01, excess: 0.02 },
+      ],
+    };
+    assert.strictEqual(
+      Lib.isPostCloseQuoteConfirmed(Lib.computePortfolio(legacyNo300Paper, no510300), okState, confirmClock, legacyNo300Paper),
+      true,
+      'legacy paper without bench300_nav must confirm without 510300 quote'
+    );
+  }
+
+  // 39d. Pending ex-dividend day drawdown & daily estimate protection
+  {
+    const exDivDay = new Date('2026-12-28T10:30:00+08:00');
+    const pendingDdPaper = {
+      ...PAPER,
+      cash: 100000,
+      etf: { code: '515080', name: '中证红利ETF', shares: 100000, cost: 1.5, initial_shares: 100000, dividends_cash: 0 },
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 50000, cost: 15.0, initial_shares: 50000, dividends_cash: 0 },
+      ],
+      nav: [
+        { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, bench300_nav: 1.0 },
+        { date: '2026-12-24', total: 1050000, nav: 1.05, bench_nav: 1.02, bench300_nav: 1.01 },
+        { date: '2026-12-25', total: 1040000, nav: 1.04, bench_nav: 1.015, bench300_nav: 1.005 },
+      ],
+      events: [],
+      pending_events: [
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 0 },
+      ],
+    };
+
+    // Simulate ex-dividend price drop (-8% totalAsset gap before cash dividend is booked)
+    const exDivQuotes = {
+      '601919': { code: '601919', name: '中远海控', price: 14.0, prevClose: 15.6, changePct: 14.0 / 15.6 - 1, timestamp: '20261228103000' },
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.60, prevClose: 1.60, changePct: 0, timestamp: '20261228103000' },
+      '510300': { code: '510300', name: '沪深300ETF', price: 4.05, prevClose: 4.05, changePct: 0, timestamp: '20261228103000' },
+    };
+    const exDivPort = Lib.computePortfolio(pendingDdPaper, exDivQuotes, exDivDay);
+
+    // Pending banner / notice still active
+    const activePendingList = Lib.resolvePendingEvents(pendingDdPaper, exDivDay);
+    assert.strictEqual(activePendingList.length, 1, 'pending ex-div event must stay active for UI notices');
+    assert(Lib.formatPendingEventsNotice(activePendingList).includes('今日除息'), 'pending notice text must remain intact');
+
+    // buildSinceSeries & buildDailySeries must NOT append estimated point on pending ex-dividend day
+    const sincePending = Lib.buildSinceSeries(pendingDdPaper, exDivPort, exDivDay);
+    assert.strictEqual(sincePending.points.length, 3, 'pending ex-div day must not append daily estimate point');
+    assert.strictEqual(sincePending.points.some((p) => p.isEstimated), false);
+    for (const mode of ['1w', '1m', '1y', 'since']) {
+      const sMode = Lib.buildDailySeries(pendingDdPaper, exDivPort, exDivDay, mode);
+      assert.strictEqual(sMode.points.some((p) => p.isEstimated), false, `${mode} must not include estimate on pending ex-div day`);
+    }
+
+    // computeDrawdownSummary must stay at official closed MDD without fake ex-div drawdown
+    const ddPending = Lib.computeDrawdownSummary(pendingDdPaper, exDivPort, exDivDay, 'since');
+    assert.strictEqual(ddPending.includesEstimate, false, 'drawdown includesEstimate must be false on pending ex-div day');
+    assert.strictEqual(ddPending.paperEstimated, false, 'drawdown paperEstimated must be false on pending ex-div day');
+    approxEqual(ddPending.paper.mdd, ddPending.closed.paper.mdd, 1e-12, 'paper MDD must not be polluted by ex-dividend gap');
+
+    // Cross-day pre-open unbooked ex-div quote (pQuoteDate 2026-12-28 on 2026-12-29 09:00) also protected
+    const nextPreOpen = new Date('2026-12-29T09:00:00+08:00');
+    const sinceCrossDayPending = Lib.buildSinceSeries(pendingDdPaper, exDivPort, nextPreOpen);
+    assert.strictEqual(sinceCrossDayPending.points.some((p) => p.isEstimated), false, 'unbooked cross-day pending ex-div quote must not append estimate');
+
+    // Once formally booked into paper.events, daily estimate & drawdown resume automatically
+    const bookedDdPaper = {
+      ...pendingDdPaper,
+      events: [
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', booked_on: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 0 },
+      ],
+    };
+    assert.strictEqual(Lib.resolvePendingEvents(bookedDdPaper, exDivDay).length, 0);
+    const sinceBooked = Lib.buildSinceSeries(bookedDdPaper, exDivPort, exDivDay);
+    assert.strictEqual(sinceBooked.points.length, 4, 'once booked in events, daily estimate point resumes');
+    assert.strictEqual(sinceBooked.points[3].isEstimated, true);
+    const ddBooked = Lib.computeDrawdownSummary(bookedDdPaper, exDivPort, exDivDay, 'since');
+    assert.strictEqual(ddBooked.includesEstimate, true, 'once booked in events, drawdown estimate resumes');
+    assert.strictEqual(ddBooked.paperEstimated, true);
   }
 
   console.log('selftest passed: all assertions succeeded.');
