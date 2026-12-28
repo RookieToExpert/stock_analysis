@@ -4079,6 +4079,50 @@ async function run() {
       );
     }
 
+    // Weekend & pre-open with adjacent previous trading day's closing quotes (already booked into lastNav) must stay live
+    for (const iso of ['2026-12-26T10:00:00+08:00', '2026-12-28T09:00:00+08:00']) {
+      const t = new Date(iso);
+      const live = Lib.resolveLiveSummary(alignPaper, stalePrevPort, t);
+      const hero = Lib.computeHeroRangeSummary(alignPaper, stalePrevPort, t, 'since');
+      assert.strictEqual(live.mode, 'live', `adjacent weekend/pre-open at ${iso} must stay live`);
+      assert.notStrictEqual(live.dayChangeTotal, null, `adjacent weekend/pre-open at ${iso} must preserve dayChangeTotal`);
+      approxEqual(live.totalAsset, stalePrevPort.totalAsset, 1e-6);
+      approxEqual(
+        hero.netCapitalPnl + hero.initialCapital,
+        live.totalAsset,
+        1e-6,
+        `hero netCapitalPnl + initialCapital must match resolveLiveSummary().totalAsset at ${iso}`
+      );
+    }
+
+    // Post-holiday pre-open (2027-01-04 09:00 after 2027-01-01 New Year holiday) holding 2026-12-31 close quotes & booked nav must stay live
+    {
+      const holidayPaper = {
+        ...alignPaper,
+        nav: [
+          ...alignPaper.nav,
+          { date: '2026-12-31', stock_value: 785000, etf_value: 160000, cash: 100000, total: 1045000, nav: 1.045, h00922: 12300, bench_nav: 1.025, h00300: 6090, bench300_nav: 1.015 },
+        ],
+        latest_nav: { date: '2026-12-31', total: 1045000, nav: 1.045, bench_nav: 1.025, bench300_nav: 1.015 },
+      };
+      const dec31ClosePort = Lib.computePortfolio(holidayPaper, makeAlignedQuotes('20261231', '150000', 15.7, 1.6));
+      const postHolidayPreOpen = new Date('2027-01-04T09:00:00+08:00');
+      const liveHol = Lib.resolveLiveSummary(holidayPaper, dec31ClosePort, postHolidayPreOpen);
+      const heroHol = Lib.computeHeroRangeSummary(holidayPaper, dec31ClosePort, postHolidayPreOpen, 'since');
+      assert.strictEqual(liveHol.mode, 'live', 'post-holiday pre-open with adjacent 2026-12-31 close must stay live');
+      assert.notStrictEqual(liveHol.dayChangeTotal, null, 'post-holiday pre-open must preserve dayChangeTotal');
+      approxEqual(liveHol.totalAsset, dec31ClosePort.totalAsset, 1e-6);
+      approxEqual(heroHol.netCapitalPnl + heroHol.initialCapital, liveHol.totalAsset, 1e-6);
+
+      // Skipping an actual trading day (2027-01-04 missed -> 2027-01-05 09:00 pre-open still holding 2026-12-31) must fallback_nav
+      const missedDayPreOpen = new Date('2027-01-05T09:00:00+08:00');
+      const liveMissed = Lib.resolveLiveSummary(holidayPaper, dec31ClosePort, missedDayPreOpen);
+      const heroMissed = Lib.computeHeroRangeSummary(holidayPaper, dec31ClosePort, missedDayPreOpen, 'since');
+      assert.strictEqual(liveMissed.mode, 'fallback_nav', 'pre-open skipping an actual trading day must fallback_nav');
+      approxEqual(liveMissed.totalAsset, 1045000, 1e-6);
+      approxEqual(heroMissed.netCapitalPnl + heroMissed.initialCapital, liveMissed.totalAsset, 1e-6);
+    }
+
     // Quote strictly older than lastNav.date (2026-12-24 < 2026-12-25)
     const olderThanNavPort = Lib.computePortfolio(alignPaper, makeAlignedQuotes('20261224', '150000', 15.2, 1.55));
     for (const iso of ['2026-12-25T16:00:00+08:00', '2026-12-28T16:00:00+08:00']) {

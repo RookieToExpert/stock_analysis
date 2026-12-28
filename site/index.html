@@ -3841,8 +3841,19 @@
           if (pQuoteDate < lastNavDate) {
             return false;
           }
-          if (pQuoteDate <= lastNavDate && pQuoteDate < todayStr) {
-            return false;
+          if (pQuoteDate < todayStr) {
+            var shParts = getShanghaiParts(refDate);
+            var isWeekend = shParts.weekday === 'Sat' || shParts.weekday === 'Sun';
+            if (!(isWeekend || clockPhase === 'pre_open')) {
+              return false;
+            }
+            if (!isAdjacentTradingDate(pQuoteDate, todayStr, {
+              paper: paper,
+              lastNav: lastNav,
+              portfolio: portfolio
+            })) {
+              return false;
+            }
           }
         }
         return true;
