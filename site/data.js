@@ -22,12 +22,34 @@ window.PAPER = {
       "shares": 2700,
       "cost": 18.1436,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 2700,
       "dividends_cash": 0.0,
       "cost_amount": 48987.72,
       "industry": "水上运输业",
       "industry_code": "G55",
-      "industry_raw": "G55水上运输业"
+      "industry_raw": "G55水上运输业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "水上运输业",
+        "total_score": 90,
+        "quality": 23,
+        "valuation": 30,
+        "payout_score": 20,
+        "safety": 17,
+        "roe_med": 22.6,
+        "ep": 12.4,
+        "sust_yield": 8.2,
+        "payout": 40,
+        "cycle_peak": true,
+        "cycle_peak_reasons": [
+          "5 年归母净利润最大值/最小值>3"
+        ],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600566",
@@ -35,12 +57,32 @@ window.PAPER = {
       "shares": 1500,
       "cost": 32.4243,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 1500,
       "dividends_cash": 0.0,
       "cost_amount": 48636.45,
       "industry": "医药制造业",
       "industry_code": "C27",
-      "industry_raw": "C27医药制造业"
+      "industry_raw": "C27医药制造业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "医药制造业",
+        "total_score": 89,
+        "quality": 27,
+        "valuation": 22,
+        "payout_score": 20,
+        "safety": 20,
+        "roe_med": 20.5,
+        "ep": 5.5,
+        "sust_yield": 4.1,
+        "payout": 56,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600511",
@@ -48,12 +90,32 @@ window.PAPER = {
       "shares": 1700,
       "cost": 29.332,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 1700,
       "dividends_cash": 0.0,
       "cost_amount": 49864.4,
       "industry": "批发业",
       "industry_code": "F51",
-      "industry_raw": "F51批发业"
+      "industry_raw": "F51批发业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "批发业",
+        "total_score": 87,
+        "quality": 23,
+        "valuation": 27,
+        "payout_score": 20,
+        "safety": 17,
+        "roe_med": 13.7,
+        "ep": 8.9,
+        "sust_yield": 2.7,
+        "payout": 30,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "601225",
@@ -61,12 +123,32 @@ window.PAPER = {
       "shares": 1700,
       "cost": 28.5414,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 1700,
       "dividends_cash": 0.0,
       "cost_amount": 48520.38,
       "industry": "煤炭开采和洗选业",
       "industry_code": "B06",
-      "industry_raw": "B06煤炭开采和洗选业"
+      "industry_raw": "B06煤炭开采和洗选业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "煤炭开采和洗选业",
+        "total_score": 86,
+        "quality": 23,
+        "valuation": 26,
+        "payout_score": 20,
+        "safety": 17,
+        "roe_med": 21.3,
+        "ep": 7.0,
+        "sust_yield": 5.0,
+        "payout": 58,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600741",
@@ -74,12 +156,32 @@ window.PAPER = {
       "shares": 3200,
       "cost": 15.3515,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 3200,
       "dividends_cash": 0.0,
       "cost_amount": 49124.8,
       "industry": "汽车制造业",
       "industry_code": "C36",
-      "industry_raw": "C36汽车制造业"
+      "industry_raw": "C36汽车制造业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "汽车制造业",
+        "total_score": 86,
+        "quality": 23,
+        "valuation": 30,
+        "payout_score": 20,
+        "safety": 13,
+        "roe_med": 12.7,
+        "ep": 12.3,
+        "sust_yield": 5.6,
+        "payout": 39,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "603816",
@@ -87,12 +189,32 @@ window.PAPER = {
       "shares": 1800,
       "cost": 26.9402,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 1800,
       "dividends_cash": 0.0,
       "cost_amount": 48492.36,
       "industry": "家具制造业",
       "industry_code": "C21",
-      "industry_raw": "C21家具制造业"
+      "industry_raw": "C21家具制造业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "家具制造业",
+        "total_score": 85,
+        "quality": 27,
+        "valuation": 18,
+        "payout_score": 20,
+        "safety": 20,
+        "roe_med": 21.6,
+        "ep": 5.9,
+        "sust_yield": 4.1,
+        "payout": 59,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600295",
@@ -100,12 +222,34 @@ window.PAPER = {
       "shares": 3300,
       "cost": 14.9412,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 3300,
       "dividends_cash": 0.0,
       "cost_amount": 49305.96,
       "industry": "黑色金属冶炼和压延加工业",
       "industry_code": "C31",
-      "industry_raw": "C31黑色金属冶炼和压延加工业"
+      "industry_raw": "C31黑色金属冶炼和压延加工业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "黑色金属冶炼和压延加工业",
+        "total_score": 82,
+        "quality": 19,
+        "valuation": 26,
+        "payout_score": 20,
+        "safety": 17,
+        "roe_med": 13.9,
+        "ep": 6.4,
+        "sust_yield": 5.1,
+        "payout": 60,
+        "cycle_peak": true,
+        "cycle_peak_reasons": [
+          "5 年归母净利润最大值/最小值>3"
+        ],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "603565",
@@ -113,12 +257,34 @@ window.PAPER = {
       "shares": 3800,
       "cost": 13.0198,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 3800,
       "dividends_cash": 0.0,
       "cost_amount": 49475.24,
       "industry": "水上运输业",
       "industry_code": "G55",
-      "industry_raw": "G55水上运输业"
+      "industry_raw": "G55水上运输业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "水上运输业",
+        "total_score": 82,
+        "quality": 23,
+        "valuation": 22,
+        "payout_score": 20,
+        "safety": 17,
+        "roe_med": 18.7,
+        "ep": 7.4,
+        "sust_yield": 5.5,
+        "payout": 75,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [
+          "存贷双高"
+        ],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600803",
@@ -126,12 +292,32 @@ window.PAPER = {
       "shares": 2300,
       "cost": 21.4261,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 2300,
       "dividends_cash": 0.0,
       "cost_amount": 49280.03,
       "industry": "燃气生产和供应业",
       "industry_code": "D45",
-      "industry_raw": "D45燃气生产和供应业"
+      "industry_raw": "D45燃气生产和供应业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "燃气生产和供应业",
+        "total_score": 80,
+        "quality": 27,
+        "valuation": 23,
+        "payout_score": 20,
+        "safety": 10,
+        "roe_med": 31.1,
+        "ep": 6.4,
+        "sust_yield": 3.6,
+        "payout": 45,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600968",
@@ -139,12 +325,34 @@ window.PAPER = {
       "shares": 11100,
       "cost": 4.4734,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 11100,
       "dividends_cash": 0.0,
       "cost_amount": 49654.74,
       "industry": "开采专业及辅助性活动",
       "industry_code": "B11",
-      "industry_raw": "B11开采专业及辅助性活动"
+      "industry_raw": "B11开采专业及辅助性活动",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "开采专业及辅助性活动",
+        "total_score": 79,
+        "quality": 19,
+        "valuation": 20,
+        "payout_score": 20,
+        "safety": 20,
+        "roe_med": 13.1,
+        "ep": 8.5,
+        "sust_yield": 2.4,
+        "payout": 38,
+        "cycle_peak": true,
+        "cycle_peak_reasons": [
+          "5 年归母净利润最大值/最小值>3"
+        ],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "002415",
@@ -152,12 +360,32 @@ window.PAPER = {
       "shares": 1400,
       "cost": 35.1163,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 1400,
       "dividends_cash": 0.0,
       "cost_amount": 49162.82,
       "industry": "计算机、通信和其他电子设备制造业",
       "industry_code": "C39",
-      "industry_raw": "C39计算机、通信和其他电子设备制造业"
+      "industry_raw": "C39计算机、通信和其他电子设备制造业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "计算机、通信和其他电子设备制造业",
+        "total_score": 78,
+        "quality": 27,
+        "valuation": 11,
+        "payout_score": 20,
+        "safety": 20,
+        "roe_med": 19.6,
+        "ep": 5.4,
+        "sust_yield": 2.5,
+        "payout": 58,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600406",
@@ -165,12 +393,32 @@ window.PAPER = {
       "shares": 2000,
       "cost": 24.5984,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 2000,
       "dividends_cash": 0.0,
       "cost_amount": 49196.8,
       "industry": "软件和信息技术服务业",
       "industry_code": "I65",
-      "industry_raw": "I65软件和信息技术服务业"
+      "industry_raw": "I65软件和信息技术服务业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "软件和信息技术服务业",
+        "total_score": 78,
+        "quality": 30,
+        "valuation": 8,
+        "payout_score": 20,
+        "safety": 20,
+        "roe_med": 16.0,
+        "ep": 4.1,
+        "sust_yield": 1.9,
+        "payout": 53,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600660",
@@ -178,12 +426,34 @@ window.PAPER = {
       "shares": 900,
       "cost": 54.2206,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 900,
       "dividends_cash": 0.0,
       "cost_amount": 48798.54,
       "industry": "非金属矿物制品业",
       "industry_code": "C30",
-      "industry_raw": "C30非金属矿物制品业"
+      "industry_raw": "C30非金属矿物制品业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "非金属矿物制品业",
+        "total_score": 78,
+        "quality": 30,
+        "valuation": 11,
+        "payout_score": 20,
+        "safety": 17,
+        "roe_med": 19.0,
+        "ep": 5.7,
+        "sust_yield": 2.6,
+        "payout": 64,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [
+          "存贷双高"
+        ],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "601000",
@@ -191,12 +461,32 @@ window.PAPER = {
       "shares": 9400,
       "cost": 5.294,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 9400,
       "dividends_cash": 0.0,
       "cost_amount": 49763.6,
       "industry": "水上运输业",
       "industry_code": "G55",
-      "industry_raw": "G55水上运输业"
+      "industry_raw": "G55水上运输业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "水上运输业",
+        "total_score": 77,
+        "quality": 15,
+        "valuation": 22,
+        "payout_score": 20,
+        "safety": 20,
+        "roe_med": 9.8,
+        "ep": 6.6,
+        "sust_yield": 4.3,
+        "payout": 70,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "002128",
@@ -204,12 +494,32 @@ window.PAPER = {
       "shares": 1800,
       "cost": 27.1704,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 1800,
       "dividends_cash": 0.0,
       "cost_amount": 48906.72,
       "industry": "煤炭开采和洗选业",
       "industry_code": "B06",
-      "industry_raw": "B06煤炭开采和洗选业"
+      "industry_raw": "B06煤炭开采和洗选业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "煤炭开采和洗选业",
+        "total_score": 76,
+        "quality": 27,
+        "valuation": 16,
+        "payout_score": 20,
+        "safety": 13,
+        "roe_med": 16.4,
+        "ep": 9.0,
+        "sust_yield": 2.0,
+        "payout": 37,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "000429",
@@ -217,12 +527,34 @@ window.PAPER = {
       "shares": 3500,
       "cost": 14.0005,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 3500,
       "dividends_cash": 0.0,
       "cost_amount": 49001.75,
       "industry": "道路运输业",
       "industry_code": "G54",
-      "industry_raw": "G54道路运输业"
+      "industry_raw": "G54道路运输业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "道路运输业",
+        "total_score": 76,
+        "quality": 27,
+        "valuation": 19,
+        "payout_score": 20,
+        "safety": 10,
+        "roe_med": 16.8,
+        "ep": 5.3,
+        "sust_yield": 3.8,
+        "payout": 70,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [
+          "存贷双高"
+        ],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "601298",
@@ -230,12 +562,32 @@ window.PAPER = {
       "shares": 4700,
       "cost": 10.5079,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 4700,
       "dividends_cash": 0.0,
       "cost_amount": 49387.13,
       "industry": "水上运输业",
       "industry_code": "G55",
-      "industry_raw": "G55水上运输业"
+      "industry_raw": "G55水上运输业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "水上运输业",
+        "total_score": 75,
+        "quality": 20,
+        "valuation": 15,
+        "payout_score": 20,
+        "safety": 20,
+        "roe_med": 12.4,
+        "ep": 7.6,
+        "sust_yield": 2.8,
+        "payout": 40,
+        "cycle_peak": false,
+        "cycle_peak_reasons": [],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     },
     {
       "code": "600256",
@@ -243,12 +595,34 @@ window.PAPER = {
       "shares": 7000,
       "cost": 7.0953,
       "buy_date": "2026-12-08",
+      "missed_main_count": 0,
       "initial_shares": 7000,
       "dividends_cash": 1176.0,
       "cost_amount": 49667.1,
       "industry": "煤炭开采和洗选业",
       "industry_code": "B06",
-      "industry_raw": "B06煤炭开采和洗选业"
+      "industry_raw": "B06煤炭开采和洗选业",
+      "selection": {
+        "snapshot_date": "2026-12-08",
+        "industry": "煤炭开采和洗选业",
+        "total_score": 75,
+        "quality": 19,
+        "valuation": 26,
+        "payout_score": 20,
+        "safety": 10,
+        "roe_med": 18.1,
+        "ep": 7.1,
+        "sust_yield": 7.1,
+        "payout": 65,
+        "cycle_peak": true,
+        "cycle_peak_reasons": [
+          "5 年归母净利润最大值/最小值>3"
+        ],
+        "warnings": [],
+        "recent_status": [],
+        "missed_main_count": 0,
+        "journal_note": null
+      }
     }
   ],
   "nav": [
@@ -500,5 +874,5 @@ window.PAPER = {
     "bench300_nav": 0.9729,
     "excess300": 0.06585
   },
-  "content_hash": "494fc961fdc96f77db586cfd0cd617fb58b6a72e564380d5e93ccdd26a4dfb19"
+  "content_hash": "1324f3ccb7ce4808fb09816472a45322a5989a8b7f58e53818afe45ba4e41de2"
 };

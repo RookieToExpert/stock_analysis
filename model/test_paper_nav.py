@@ -84,9 +84,16 @@ class PaperNavTests(unittest.TestCase):
             raise ValueError(f"{code} 缺少 {', '.join(sorted(missing))}")
         return {day: levels[day] for day in days}
 
-    def run_nav(self, date, expected=0, *, backfill300=False):
+    def run_nav(self, date, expected=0, *, backfill300=False, refresh_pending=False):
         out, err = io.StringIO(), io.StringIO()
-        argv = ["--backfill-bench300"] if backfill300 else ["--date", date] if date else []
+        if backfill300:
+            argv = ["--backfill-bench300"]
+        elif refresh_pending:
+            argv = ["--refresh-pending"]
+        elif date:
+            argv = ["--date", date]
+        else:
+            argv = []
         with redirect_stdout(out), redirect_stderr(err):
             result = paper_nav.main(argv)
         self.assertEqual(result, expected, err.getvalue())
@@ -502,6 +509,197 @@ class PaperNavTests(unittest.TestCase):
         self.assertEqual(len(self.events()), 1)
         self.assertEqual(self.rows()[-1]["cash"], "140.00")
         self.assertFalse((self.paper / ".paper-nav.pending").exists())
+
+    def test_pending_dividends_single_and_multi_lot_etf_filtering_and_idempotency(self):
+        # 含中文名称、单批持仓、多批次 lots 差别化持有期税率、零股标的及红利 ETF
+        c_code = "600002"
+        z_code = "600003"
+        self.state["holdings"] = [
+            {"code": A, "name": "甲股票", "shares": 100, "cost": 10.01, "buy_date": BASE},
+            {
+                "code": B,
+                "name": "乙股票",
+                "shares": 300,
+                "cost": 20.01,
+                "buy_date": "2025-11-01",
+                "lots": [
+                    {"shares": 100, "buy_date": "2025-11-01"},  # > 1年 -> 0%
+                    {"shares": 100, "buy_date": "2026-10-01"},  # 1月~1年 -> 10%
+                    {"shares": 100, "buy_date": "2026-12-10"},  # <= 1月 -> 20%
+                ],
+            },
+            {"code": c_code, "name": "丙股票", "shares": 200, "cost": 15.0, "buy_date": BASE},
+            {"code": z_code, "name": "清仓股", "shares": 0, "cost": 10.0, "buy_date": BASE},
+        ]
+        self.holdings_path.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+        self.raw[c_code] = list(self.raw[A])
+        self.raw[z_code] = list(self.raw[A])
+        self.dividends[c_code] = []
+        self.dividends[z_code] = []
+
+        # 先初始化到 FRI，再在 cutoff=FRI 下生成未来预告
+        self.run_nav(FRI)
+        paper_nav.exchange_cutoff.return_value = FRI
+
+        # A: 2026-12-22 10派2.1元送1转2 (验证二进制浮点 0.21 精度修正 & 送转计算)
+        self.add_dividend(A, "2026-12-22", "10送1转2派2.1元")
+        # A: 董事会预案无 EX_DIVIDEND_DATE -> 自动排除
+        self.dividends[A].append({
+            "EX_DIVIDEND_DATE": None,
+            "ASSIGN_PROGRESS": "董事会预案",
+            "IMPL_PLAN_PROFILE": "10派5元",
+        })
+        # B: 2026-12-18 10派10元 (每批100股: 0%/10%/20% -> 净现金 100 + 90 + 80 = 270.00, 综合税率 0.1)
+        self.add_dividend(B, NEXT_FRI, "10派10元")
+        # C: 2026-12-18 已入账 events.jsonl -> 自动剔除
+        self.add_dividend(c_code, NEXT_FRI, "10派3元")
+        (self.paper / "events.jsonl").write_text(
+            json.dumps({
+                "code": c_code, "ex_date": NEXT_FRI, "booked_on": FRI,
+                "cash_per_share": 0.3, "tax_rate": 0.2, "net_cash": 48.0, "extra_shares": 0,
+            }) + "\n",
+            encoding="utf-8",
+        )
+        # 零份额标的 -> 自动剔除
+        self.add_dividend(z_code, "2026-12-19", "10派5元")
+        # ETF: 2026-12-18 免税分红
+        self.etf_dividends = [(NEXT_FRI, Decimal("0.015"))]
+
+        day, err = self.run_nav(None)
+        self.assertEqual(day, FRI)
+        self.assertEqual(err, "")
+
+        pending_path = self.paper / "pending_dividends.json"
+        self.assertTrue(pending_path.exists())
+        records = json.loads(pending_path.read_text(encoding="utf-8"))
+        # 按 (ex_date, code) 升序: (2026-12-18, 000001), (2026-12-18, 515080), (2026-12-22, 600001)
+        self.assertEqual(records, [
+            {
+                "code": B,
+                "name": "乙股票",
+                "ex_date": NEXT_FRI,
+                "cash_per_share": 1.0,
+                "tax_rate": 0.1,
+                "net_cash": 270.0,
+                "extra_shares": 0,
+            },
+            {
+                "code": ETF,
+                "name": "红利 ETF",
+                "ex_date": NEXT_FRI,
+                "cash_per_share": 0.015,
+                "tax_rate": 0.0,
+                "net_cash": 4.5,
+                "extra_shares": 0,
+            },
+            {
+                "code": A,
+                "name": "甲股票",
+                "ex_date": "2026-12-22",
+                "cash_per_share": 0.21,
+                "tax_rate": 0.2,
+                "net_cash": 16.8,
+                "extra_shares": 30,
+            },
+        ])
+
+        # 内容不变时不重复改写文件
+        with patch.object(paper_nav, "atomic_write", wraps=paper_nav.atomic_write) as aw:
+            out2, err2 = self.run_nav(None, refresh_pending=True)
+        self.assertEqual((out2, err2), ("", ""))
+        aw.assert_not_called()
+
+        # 全部入账后回写 []\n
+        with (self.paper / "events.jsonl").open("a", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps({**rec, "booked_on": rec["ex_date"]}, ensure_ascii=False) + "\n")
+        out3, err3 = self.run_nav(None, refresh_pending=True)
+        self.assertEqual((out3, err3), ("", ""))
+        self.assertEqual(pending_path.read_text(encoding="utf-8"), "[]\n")
+
+    def test_pending_dividends_fault_isolation_preserves_existing_and_does_not_block_nav(self):
+        self.state["holdings"][0]["name"] = "甲股票"
+        self.state["holdings"][1]["name"] = "乙股票"
+        self.holdings_path.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+        self.run_nav(BASE)
+        paper_nav.exchange_cutoff.return_value = WED
+
+        # 先写入既有有效未入账预告（A 在 2026-12-22 除息）
+        pending_path = self.paper / "pending_dividends.json"
+        existing_a = {
+            "code": A,
+            "name": "甲股票",
+            "ex_date": "2026-12-22",
+            "cash_per_share": 0.5,
+            "tax_rate": 0.2,
+            "net_cash": 40.0,
+            "extra_shares": 0,
+        }
+        pending_path.write_text(paper_nav.dump([existing_a]), encoding="utf-8")
+
+        # B 在未来有无法解析的实施方案文本 + 正常方案；A 刷新预告时抛网络超时
+        self.dividends[B] = [
+            {
+                "EX_DIVIDEND_DATE": "2026-12-23 00:00:00",
+                "ASSIGN_PROGRESS": "实施方案",
+                "IMPL_PLAN_PROFILE": "特殊非标分红描述",
+            },
+            {
+                "EX_DIVIDEND_DATE": "2026-12-24 00:00:00",
+                "ASSIGN_PROGRESS": "实施方案",
+                "IMPL_PLAN_PROFILE": "10派4元",
+            },
+        ]
+
+        # 追赶 WED 时先让 update 正常跑完（此时 A 无分红），进入 refresh_pending_dividends 后模拟 A 接口超时
+        a_calls = {"n": 0}
+        def flaky_dividends(code):
+            if code == A:
+                a_calls["n"] += 1
+                if a_calls["n"] == 1:
+                    return []
+                raise TimeoutError("东财接口超时")
+            return self.dividends[code]
+
+        # 追赶 WED: update 阶段会填充 dividend_cache，这里验证 --refresh-pending 和 catch_up 均安全隔离
+        paper_nav.score.dividend_rows.side_effect = flaky_dividends
+        day, err = self.run_nav(None)
+        self.assertEqual(day, WED)
+        self.assertEqual([r["date"] for r in self.rows()], [BASE, WED])
+        self.assertIn("无法解析", err)
+
+        # 独立刷新时 A 接口超时：stdout 为空、stderr 告警、保留既有 A 有效预告，nav.csv 不受影响
+        nav_before = self.nav_path.read_bytes()
+        pending_path.write_text(paper_nav.dump([existing_a]), encoding="utf-8")
+        out_r, err_r = self.run_nav(None, refresh_pending=True)
+        self.assertEqual(out_r, "")
+        self.assertIn("东财接口超时", err_r)
+        self.assertIn("无法解析", err_r)
+        self.assertEqual(self.nav_path.read_bytes(), nav_before)
+        records = json.loads(pending_path.read_text(encoding="utf-8"))
+        self.assertEqual([r["code"] for r in records], [A, B])
+        self.assertEqual(records[0], existing_a)
+        self.assertEqual(records[1]["ex_date"], "2026-12-24")
+        self.assertEqual(records[1]["net_cash"], 16.0)
+
+    def test_refresh_pending_cli_does_not_modify_nav_and_handles_zero_etf(self):
+        self.state["etf_shares"] = 0
+        self.state["holdings"][0]["name"] = "甲股票"
+        self.holdings_path.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+        self.run_nav(WED)
+        nav_before = self.nav_path.read_bytes()
+        paper_nav.exchange_cutoff.return_value = WED
+        self.add_dividend(A, NEXT_FRI, "10派2元")
+        self.etf_dividends = [(NEXT_FRI, Decimal("0.05"))]
+
+        out, err = self.run_nav(None, refresh_pending=True)
+        self.assertEqual((out, err), ("", ""))
+        self.assertEqual(self.nav_path.read_bytes(), nav_before)
+        records = json.loads((self.paper / "pending_dividends.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["code"], A)
+        self.assertEqual(records[0]["name"], "甲股票")
+        self.assertEqual(records[0]["net_cash"], 16.0)
 
 
 class PaperNavSourceTests(unittest.TestCase):
