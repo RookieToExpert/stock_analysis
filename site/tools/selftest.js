@@ -333,6 +333,145 @@ function testBuildDataPython() {
     assert.strictEqual(payloadZeroEtf.etf.shares, 0);
     assert.strictEqual(payloadZeroEtf.etf.initial_shares, 0);
     assert.strictEqual(payloadZeroEtf.etf.dividends_cash, 0);
+    assert.strictEqual(payloadZeroEtf.etf.cost_amount, 0);
+    assert.strictEqual(payloadZeroEtf.etf.industry, '红利 ETF');
+
+    // Case F: Offline industry extraction (list.csv + raw.jsonl.gz only, never raw.jsonl),
+    // source_result / as_of resolution, path boundary check, fallback to 未分类, and explicit vs fallback cost_amount
+    const resultsRoot = path.join(tmpDir, 'results');
+    const dirV03 = path.join(resultsRoot, '2026-12-08-v0.3');
+    const dirV032 = path.join(resultsRoot, '2026-12-08-v0.3.2');
+    fs.mkdirSync(dirV03, { recursive: true });
+    fs.mkdirSync(dirV032, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(dirV03, 'list.csv'),
+      '\uFEFF层级,code,name,industry\n主名单,601919,中远海控,G55水上运输业\n副名单,600001,测试股,电力热力\n副名单,600002,未知股,未知\n',
+      'utf8'
+    );
+    // Uncompressed raw.jsonl with bogus industry must be ignored
+    fs.writeFileSync(
+      path.join(dirV03, 'raw.jsonl'),
+      JSON.stringify({ code: '002415', industry: 'Z99不应读取未压缩文件' }) + '\n',
+      'utf8'
+    );
+    const zlib = require('zlib');
+    fs.writeFileSync(
+      path.join(dirV03, 'raw.jsonl.gz'),
+      zlib.gzipSync(
+        Buffer.from(
+          JSON.stringify({ code: '002415', industry: 'C39计算机、通信和其他电子设备制造业' }) + '\n' +
+          JSON.stringify({ code: '600002', industry: '未知' }) + '\n',
+          'utf8'
+        )
+      )
+    );
+    fs.writeFileSync(
+      path.join(dirV032, 'list.csv'),
+      '\uFEFF层级,code,name,industry\n主名单,601919,中远海控,G55新版水运\n',
+      'utf8'
+    );
+
+    const indHoldingsFile = path.join(tmpDir, 'holdings_ind.json');
+    const pyCodeWithResults = [
+      'import importlib.util, json, pathlib, sys',
+      'spec = importlib.util.spec_from_file_location("build_data", sys.argv[1])',
+      'mod = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(mod)',
+      'rdir = pathlib.Path(sys.argv[5]) if sys.argv[5] else None',
+      'p = mod.build_payload(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]), results_dir=rdir)',
+      'print(json.dumps(p, ensure_ascii=False))',
+    ].join('\n');
+
+    function buildWithResults(hObj, rDirArg, evFile = eventsFile, quiet = false) {
+      fs.writeFileSync(indHoldingsFile, JSON.stringify(hObj), 'utf8');
+      const outPath = path.join(tmpDir, 'ind_payload.json');
+      const fd = fs.openSync(outPath, 'w');
+      try {
+        execFileSync(
+          'python3',
+          ['-I', '-c', pyCodeWithResults, BUILD_PY_PATH, indHoldingsFile, navFile, evFile, rDirArg],
+          { stdio: ['ignore', fd, quiet ? 'pipe' : 'inherit'] }
+        );
+      } finally {
+        fs.closeSync(fd);
+      }
+      return JSON.parse(fs.readFileSync(outPath, 'utf8'));
+    }
+
+    // F1: explicit source_result with "results/" prefix -> uses v0.3 list.csv + raw.jsonl.gz, ignores raw.jsonl, checks explicit & fallback cost_amount
+    const payloadF1 = buildWithResults({
+      as_of: '2026-12-08',
+      source_result: 'results/2026-12-08-v0.3',
+      cash: 10000.0,
+      etf_code: '515080',
+      etf_name: '中证红利ETF',
+      etf_shares: 10000,
+      etf_price: 1.5,
+      etf_cost_amount: 15012.345,
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 1200, cost: 18.1436, buy_date: '2026-12-08' },
+        { code: '002415', name: '海康威视', shares: 500, cost: 35.0, cost_amount: 17512.345, buy_date: '2026-12-08' },
+        { code: '600001', name: '测试股', shares: 100, cost: 10.0, buy_date: '2026-12-08' },
+        { code: '600002', name: '未知股', shares: 100, cost: 10.0, buy_date: '2026-12-08' },
+      ],
+    }, resultsRoot);
+    assert.strictEqual(payloadF1.holdings[0].industry, '水上运输业');
+    assert.strictEqual(payloadF1.holdings[0].industry_code, 'G55');
+    assert.strictEqual(payloadF1.holdings[0].industry_raw, 'G55水上运输业');
+    approxEqual(payloadF1.holdings[0].cost_amount, 18143.6, 1e-6, 'fallback cost_amount uses initial_shares');
+    assert.strictEqual(payloadF1.holdings[1].industry, '计算机、通信和其他电子设备制造业');
+    assert.strictEqual(payloadF1.holdings[1].industry_code, 'C39');
+    approxEqual(payloadF1.holdings[1].cost_amount, 17512.35, 1e-6, 'explicit holding cost_amount rounded HALF_UP');
+    assert.strictEqual(payloadF1.holdings[2].industry, '电力热力');
+    assert.strictEqual(payloadF1.holdings[2].industry_code, '');
+    assert.strictEqual(payloadF1.holdings[3].industry, '未分类');
+    assert.strictEqual(payloadF1.holdings[3].industry_code, '');
+    assert.strictEqual(payloadF1.holdings[3].industry_raw, '');
+    assert.strictEqual(payloadF1.etf.industry, '红利 ETF');
+    approxEqual(payloadF1.etf.cost_amount, 15012.35, 1e-6, 'explicit etf_cost_amount rounded HALF_UP');
+
+    // F2: no source_result -> matches as_of date prefix and picks latest sorted version (v0.3.2)
+    const payloadF2 = buildWithResults({
+      as_of: '2026-12-08',
+      cash: 10000.0,
+      etf_code: '515080',
+      etf_name: '中证红利ETF',
+      etf_shares: 10000,
+      etf_price: 1.5,
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 1200, cost: 18.0, buy_date: '2026-12-08' },
+      ],
+    }, resultsRoot);
+    assert.strictEqual(payloadF2.holdings[0].industry, '新版水运', 'as_of prefix must pick latest sorted version');
+
+    // F3: path traversal in source_result must be rejected
+    assert.throws(() => buildWithResults({
+      as_of: '2026-12-08',
+      source_result: '../outside',
+      cash: 10000.0,
+      etf_code: '515080',
+      etf_name: '中证红利ETF',
+      etf_shares: 0,
+      etf_price: 1.5,
+      holdings: [],
+    }, resultsRoot, eventsFile, true), 'path traversal in source_result must raise ValueError');
+
+    // F4: nonexistent results_dir safely falls back to 未分类
+    const payloadF4 = buildWithResults({
+      as_of: '2026-12-08',
+      cash: 10000.0,
+      etf_code: '515080',
+      etf_name: '中证红利ETF',
+      etf_shares: 0,
+      etf_price: 1.5,
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 1000, cost: 18.0, buy_date: '2026-12-08' },
+      ],
+    }, path.join(tmpDir, 'nonexistent_results'), path.join(tmpDir, 'no_events.jsonl'));
+    assert.strictEqual(payloadF4.holdings[0].industry, '未分类');
+    assert.strictEqual(payloadF4.holdings[0].industry_code, '');
+    assert.strictEqual(payloadF4.holdings[0].industry_raw, '');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -417,6 +556,8 @@ function assertProductionPaperContract(Lib, paper, holdingsRaw, eventsRaw, label
     `[${label}] etf dividends_cash`
   );
   approxEqual(paper.etf.cost, holdingsRaw.etf_price, 1e-6, `[${label}] etf cost`);
+  assert.strictEqual(paper.etf.industry, '红利 ETF', `[${label}] etf industry must be 红利 ETF`);
+  assert.strictEqual(typeof paper.etf.cost_amount, 'number', `[${label}] etf cost_amount must be number`);
   for (let i = 0; i < holdingsRaw.holdings.length; i++) {
     const code = holdingsRaw.holdings[i].code;
     assert.strictEqual(paper.holdings[i].code, code, `[${label}] holdings[${i}].code`);
@@ -433,6 +574,10 @@ function assertProductionPaperContract(Lib, paper, holdingsRaw, eventsRaw, label
       `[${label}] dividends_cash[${i}]`
     );
     approxEqual(paper.holdings[i].cost, holdingsRaw.holdings[i].cost, 1e-6, `[${label}] cost[${i}]`);
+    assert.strictEqual(typeof paper.holdings[i].cost_amount, 'number', `[${label}] cost_amount[${i}]`);
+    assert(typeof paper.holdings[i].industry === 'string' && paper.holdings[i].industry.length > 0, `[${label}] industry[${i}]`);
+    assert.strictEqual(typeof paper.holdings[i].industry_code, 'string', `[${label}] industry_code[${i}]`);
+    assert.strictEqual(typeof paper.holdings[i].industry_raw, 'string', `[${label}] industry_raw[${i}]`);
   }
   assert(Array.isArray(paper.nav) && paper.nav.length >= 1, `[${label}] nav should be non-empty array`);
   assert.strictEqual(typeof paper.nav[0].nav, 'number', `[${label}] nav[0].nav`);
@@ -507,6 +652,17 @@ function assertProductionPaperContract(Lib, paper, holdingsRaw, eventsRaw, label
   const readyAllocText = Lib.formatAllocationSummary(alloc, true);
   assert(readyAllocText.includes(`股票 ${activeStocks.length} / 20 只`) && readyAllocText.includes('红利 ETF') && readyAllocText.includes('现金'),
     `[${label}] Ready allocation summary must show active stock count and all 3 tiers`);
+
+  // Industry aggregation reconciliation contract
+  const indRows = Lib.buildIndustryRows(fullRes, 'weight', 'desc');
+  const indMvSum = indRows.reduce((acc, r) => acc + (r.marketValue || 0), 0);
+  approxEqual(indMvSum + paper.cash, fullRes.totalAsset, 1e-4, `[${label}] industry marketValue sum + cash === totalAsset`);
+  const itemPnlSum = fullRes.items.reduce((acc, it) => acc + (it.sincePnl || 0), 0);
+  const indPnlSum = indRows.reduce((acc, r) => acc + (r.sincePnl || 0), 0);
+  approxEqual(indPnlSum, itemPnlSum, 1e-4, `[${label}] industry sincePnl sum === items sincePnl sum`);
+  if (hasActiveEtf) {
+    assert.strictEqual(indRows[indRows.length - 1].isEtf, true, `[${label}] ETF industry row must be pinned at bottom`);
+  }
 
   if (expectedTotalCount > 0) {
     const partialQuotes = { ...mockQuotes };
@@ -3993,6 +4149,10 @@ async function run() {
           buy_date: '2026-12-28',
           initial_shares: 100,
           dividends_cash: 0.0,
+          cost_amount: 150000.0,
+          industry: '酒、饮料和精制茶制造业',
+          industry_code: 'C15',
+          industry_raw: 'C15酒、饮料和精制茶制造业',
         });
         mh.holdings.push({
           code: '600519',
@@ -4303,6 +4463,168 @@ async function run() {
     assert.strictEqual(ddBooked.paperEstimated, true);
   }
 
+  // 40. Issue #28: Single-stock sincePnl, industry aggregation, cap dual-threshold, and missing/mixed quote degradation
+  {
+    // (1) Single-stock sincePnl & sincePct: dividends, bonus shares, explicit vs fallback cost_amount, formatting & sorting
+    const mFallback = Lib.computeHoldingSinceMetrics(12.0, 1200, 10.0, 1000, 500);
+    approxEqual(mFallback.costAmount, 10000, 1e-9, 'fallback costAmount');
+    approxEqual(mFallback.sincePnl, 4900, 1e-9, 'div+bonus sincePnl');
+    approxEqual(mFallback.sincePct, 0.49, 1e-9, 'div+bonus sincePct');
+    assert.strictEqual(Lib.formatSignedMoney(mFallback.sincePnl), '+4,900.00');
+    assert.strictEqual(Lib.trendClass(mFallback.sincePnl), 'up');
+
+    const mExplicit = Lib.computeHoldingSinceMetrics(9.0, 1000, 10.0, 1000, 200, 10100.5);
+    approxEqual(mExplicit.costAmount, 10100.5, 1e-9, 'explicit costAmount takes precedence');
+    approxEqual(mExplicit.sincePnl, -900.5, 1e-9, 'negative sincePnl');
+    approxEqual(mExplicit.sincePct, -900.5 / 10100.5, 1e-9, 'negative sincePct');
+    assert.strictEqual(Lib.formatSignedMoney(mExplicit.sincePnl), '-900.50');
+    assert.strictEqual(Lib.trendClass(mExplicit.sincePnl), 'down');
+
+    const mFlat = Lib.computeHoldingSinceMetrics(19.0, 1000, 20.0, 1000, 1000);
+    approxEqual(mFlat.sincePnl, 0, 1e-9, 'breakeven sincePnl');
+    approxEqual(mFlat.sincePct, 0, 1e-9, 'breakeven sincePct');
+    assert.strictEqual(Lib.formatSignedMoney(mFlat.sincePnl), '0.00');
+    assert.strictEqual(Lib.trendClass(mFlat.sincePnl), 'flat');
+
+    // (2) Independent static fixture for sorting + industry aggregation reconciliation
+    const indPaper = {
+      as_of: '2026-12-08',
+      inception_date: '2026-12-08',
+      initial_capital: 1000000,
+      cash: 100000,
+      etf: {
+        code: '515080',
+        name: '中证红利ETF',
+        shares: 200000,
+        cost: 1.5,
+        cost_amount: 300000,
+        initial_shares: 200000,
+        dividends_cash: 2000,
+        industry: '红利 ETF',
+      },
+      holdings: [
+        { code: '601919', name: '航运甲', shares: 12000, cost: 10.0, initial_shares: 10000, dividends_cash: 1000, industry: '水上运输业', industry_code: 'G55', industry_raw: 'G55水上运输业' },
+        { code: '603565', name: '航运乙', shares: 5000, cost: 10.0, cost_amount: 50500, initial_shares: 5000, dividends_cash: 0, industry: '水上运输业', industry_code: 'G55', industry_raw: 'G55水上运输业' },
+        { code: '601225', name: '煤炭丙', shares: 10000, cost: 10.0, initial_shares: 10000, dividends_cash: 500, industry: '煤炭开采', industry_code: 'B06', industry_raw: 'B06煤炭开采' },
+      ],
+      nav: [{ date: '2026-12-08', total: 1000000, nav: 1.0, h00922: 12000, bench_nav: 1.0 }],
+      events: [],
+      pending_events: [],
+      latest_nav: { date: '2026-12-08', total: 1000000, nav: 1.0, h00922: 12000, bench_nav: 1.0 },
+    };
+    const indQuotes = {
+      '601919': { code: '601919', name: '航运甲', price: 11.0, prevClose: 10.0, changePct: 0.10, timestamp: '20261209140000' },
+      '603565': { code: '603565', name: '航运乙', price: 9.0, prevClose: 10.0, changePct: -0.10, timestamp: '20261209140000' },
+      '601225': { code: '601225', name: '煤炭丙', price: 10.5, prevClose: 10.0, changePct: 0.05, timestamp: '20261209140000' },
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.6, prevClose: 1.5, changePct: 0.1 / 1.5, timestamp: '20261209140000' },
+    };
+    const indPort = Lib.computePortfolio(indPaper, indQuotes, new Date('2026-12-09T14:05:00+08:00'));
+
+    const pnlDesc = Lib.buildHoldingsRows(indPort, 'sincePnl', 'desc');
+    assert.deepStrictEqual([...pnlDesc.map((x) => x.code)], ['601919', '601225', '603565', '515080'], 'sincePnl desc order with ETF at bottom');
+    const pnlAsc = Lib.buildHoldingsRows(indPort, 'sincePnl', 'asc');
+    assert.deepStrictEqual([...pnlAsc.map((x) => x.code)], ['603565', '601225', '601919', '515080'], 'sincePnl asc order with ETF at bottom');
+
+    const aggRows = Lib.buildIndustryRows(indPort, 'weight', 'desc');
+    assert.strictEqual(aggRows.length, 3, '2 stock industries + 1 ETF row');
+    assert.strictEqual(aggRows[0].industry, '水上运输业');
+    assert.strictEqual(aggRows[0].count, 2);
+    approxEqual(aggRows[0].marketValue, 177000, 1e-6, '水上运输业 marketValue');
+    approxEqual(aggRows[0].sincePnl, 27500, 1e-6, '水上运输业 sincePnl = 33000 - 5500');
+    approxEqual(aggRows[0].sincePct, 27500 / 150500, 1e-9, '水上运输业 cost-weighted sincePct');
+    approxEqual(aggRows[0].dayPct, (177000 - 170000) / 170000, 1e-9, '水上运输业 prevClose-MV-weighted dayPct');
+    approxEqual(aggRows[0].weight, 177000 / indPort.totalAsset, 1e-9, '水上运输业 weight');
+
+    const etfRow = aggRows[aggRows.length - 1];
+    assert.strictEqual(etfRow.isEtf, true);
+    assert.strictEqual(etfRow.industry, '红利 ETF');
+    assert(etfRow.weight > 0.25, 'fixture ETF weight > 25%');
+    assert.strictEqual(etfRow.needsCapReview, false, '红利 ETF > 25% must NEVER trigger industry cap review');
+    assert.strictEqual(etfRow.isOverCap, false);
+
+    const sumIndMv = aggRows.reduce((acc, r) => acc + r.marketValue, 0);
+    approxEqual(sumIndMv + indPaper.cash, indPort.totalAsset, 1e-6, 'sum(industry mv) + cash === totalAsset');
+    const sumIndPnl = aggRows.reduce((acc, r) => acc + r.sincePnl, 0);
+    const sumItemPnl = indPort.items.reduce((acc, it) => acc + it.sincePnl, 0);
+    approxEqual(sumIndPnl, sumItemPnl, 1e-6, 'sum(industry sincePnl) === sum(item sincePnl)');
+
+    // (3) Industry cap review dual threshold (>= 5 stocks OR >= 22.50% weight, including float boundary)
+    const capPaper = {
+      as_of: '2026-12-08',
+      inception_date: '2026-12-08',
+      initial_capital: 1000000,
+      cash: 100000,
+      etf: { code: '515080', name: '中证红利ETF', shares: 200000, cost: 1.5, initial_shares: 200000, dividends_cash: 0, industry: '红利 ETF' },
+      holdings: [
+        { code: '600001', name: 'A1', shares: 3000, cost: 10, initial_shares: 3000, dividends_cash: 0, industry: '行业A' },
+        { code: '600002', name: 'A2', shares: 3000, cost: 10, initial_shares: 3000, dividends_cash: 0, industry: '行业A' },
+        { code: '600003', name: 'A3', shares: 3000, cost: 10, initial_shares: 3000, dividends_cash: 0, industry: '行业A' },
+        { code: '600004', name: 'A4', shares: 3000, cost: 10, initial_shares: 3000, dividends_cash: 0, industry: '行业A' },
+        { code: '600005', name: 'A5', shares: 3000, cost: 10, initial_shares: 3000, dividends_cash: 0, industry: '行业A' },
+        { code: '600011', name: 'B1', shares: 11250, cost: 10, initial_shares: 11250, dividends_cash: 0, industry: '行业B' },
+        { code: '600012', name: 'B2', shares: 11250, cost: 10, initial_shares: 11250, dividends_cash: 0, industry: '行业B' },
+        { code: '600021', name: 'C1', shares: 5625, cost: 10, initial_shares: 5625, dividends_cash: 0, industry: '行业C' },
+        { code: '600022', name: 'C2', shares: 5625, cost: 10, initial_shares: 5625, dividends_cash: 0, industry: '行业C' },
+        { code: '600023', name: 'C3', shares: 5625, cost: 10, initial_shares: 5625, dividends_cash: 0, industry: '行业C' },
+        { code: '600024', name: 'C4', shares: 5615, cost: 10, initial_shares: 5615, dividends_cash: 0, industry: '行业C' },
+        { code: '600031', name: 'D1', shares: 10, cost: 10, initial_shares: 10, dividends_cash: 0, industry: '行业D' },
+      ],
+      nav: [{ date: '2026-12-08', total: 1000000, nav: 1.0, h00922: 12000, bench_nav: 1.0 }],
+      events: [],
+      pending_events: [],
+      latest_nav: { date: '2026-12-08', total: 1000000, nav: 1.0, h00922: 12000, bench_nav: 1.0 },
+    };
+    const capQuotes = {};
+    for (const h of capPaper.holdings) {
+      capQuotes[h.code] = { code: h.code, name: h.name, price: 10, prevClose: 10, changePct: 0, timestamp: '20261209140000' };
+    }
+    capQuotes['515080'] = { code: '515080', name: '中证红利ETF', price: 1.5, prevClose: 1.5, changePct: 0, timestamp: '20261209140000' };
+    const capPort = Lib.computePortfolio(capPaper, capQuotes);
+    approxEqual(capPort.totalAsset, 1000000, 1e-6);
+    const capRows = Lib.buildIndustryRows(capPort, 'weight', 'desc');
+    const byInd = Object.fromEntries(capRows.map((r) => [r.industry, r]));
+    assert.strictEqual(byInd['行业A'].needsCapReview, true, 'count >= 5 must trigger cap review');
+    assert.strictEqual(byInd['行业A'].isOverCap, true, 'count >= 5 is over cap');
+    assert.strictEqual(byInd['行业B'].needsCapReview, true, 'exact 22.50% weight must trigger cap review');
+    assert.strictEqual(byInd['行业B'].isOverCap, false, '22.50% is near cap, not over 25%');
+    assert.strictEqual(byInd['行业C'].needsCapReview, false, '4 stocks & 22.49% must not trigger cap review');
+    assert.strictEqual(byInd['红利 ETF'].needsCapReview, false, 'ETF 30% must not trigger cap review');
+
+    // (4) Missing quote & mixed quoteDate safe degradation
+    const missingQuotes = { ...indQuotes };
+    delete missingQuotes['603565'];
+    const missingPort = Lib.computePortfolio(indPaper, missingQuotes);
+    assert.strictEqual(missingPort.items.find((x) => x.code === '603565').sincePnl, null, 'missing quote stock sincePnl must be null');
+    assert.strictEqual(missingPort.items.find((x) => x.code === '603565').marketValue, null, 'missing quote stock marketValue must be null');
+    const missingIndRows = Lib.buildIndustryRows(missingPort, 'weight', 'desc');
+    const missingShip = missingIndRows.find((r) => r.industry === '水上运输业');
+    const missingCoal = missingIndRows.find((r) => r.industry === '煤炭开采');
+    assert.strictEqual(missingShip.hasQuote, false);
+    assert.strictEqual(missingShip.marketValue, null, 'industry with missing constituent must degrade marketValue to null');
+    assert.strictEqual(missingShip.dayPct, null, 'industry with missing constituent must degrade dayPct to null');
+    assert.strictEqual(missingShip.sincePnl, null, 'industry with missing constituent must degrade sincePnl to null');
+    assert.strictEqual(missingShip.sincePct, null, 'industry with missing constituent must degrade sincePct to null');
+    assert.strictEqual(missingShip.weight, null, 'industry with missing constituent must degrade weight to null');
+    assert.strictEqual(missingCoal.weight, null, 'ALL industries must degrade weight to null when any holding lacks quote');
+    approxEqual(missingCoal.marketValue, 105000, 1e-6, 'complete industry retains marketValue when another industry misses quote');
+
+    const mixedDateQuotes = {
+      ...indQuotes,
+      '603565': { ...indQuotes['603565'], timestamp: '20261208150000' },
+    };
+    const mixedPort = Lib.computePortfolio(indPaper, mixedDateQuotes);
+    const mixedIndRows = Lib.buildIndustryRows(mixedPort, 'weight', 'desc');
+    const mixedShip = mixedIndRows.find((r) => r.industry === '水上运输业');
+    assert.strictEqual(mixedShip.hasMixedDates, true);
+    assert.strictEqual(mixedShip.marketValue, null, 'mixed-date industry must degrade marketValue to null');
+    assert.strictEqual(mixedShip.dayPct, null, 'mixed-date industry must degrade dayPct to null');
+    assert.strictEqual(mixedShip.sincePnl, null, 'mixed-date industry must degrade sincePnl to null');
+    assert.strictEqual(mixedShip.sincePct, null, 'mixed-date industry must degrade sincePct to null');
+    for (const r of mixedIndRows) {
+      assert.strictEqual(r.weight, null, `mixed portfolio quoteDate must degrade ${r.industry} weight to null`);
+    }
+  }
+
   console.log('selftest passed: all assertions succeeded.');
 }
 
@@ -4349,6 +4671,9 @@ function createDomHarness(html, initialPaper, initialNowIso) {
     }
     if (sel === 'tr[data-code]') {
       return node.tagName === 'TR' && Boolean(node.dataset.code);
+    }
+    if (sel === 'tr[data-industry]') {
+      return node.tagName === 'TR' && Boolean(node.dataset.industry);
     }
     return node.tagName === sel.toUpperCase();
   }
@@ -4514,7 +4839,22 @@ function createDomHarness(html, initialPaper, initialNowIso) {
   const chartTabs = ['today', '1w', '1m', '1y', 'since'].map((mode) =>
     createEl('button', { id: `tab-${mode}`, className: 'chart-tab', dataset: { mode } })
   );
-  const sortBtns = ['dayPct', 'sincePct', 'marketValue', 'weight'].map((sort) =>
+  const holdingsViewTabsWrap = createEl('div', { id: 'holdings-view-tabs', className: 'holdings-view-tabs' });
+  const holdingsViewTabs = [
+    createEl('button', { id: 'view-stocks', className: 'holdings-view-tab', dataset: { holdingsView: 'stocks' } }),
+    createEl('button', { id: 'view-industry', className: 'holdings-view-tab', dataset: { holdingsView: 'industry' } }),
+  ];
+  holdingsViewTabs[0].setAttribute('aria-pressed', 'true');
+  holdingsViewTabs[1].setAttribute('aria-pressed', 'false');
+  for (const btn of holdingsViewTabs) holdingsViewTabsWrap.appendChild(btn);
+  rootBody.appendChild(holdingsViewTabsWrap);
+
+  const holdingsTable = createEl('table', { id: 'holdings-table', className: 'holdings-table' });
+  rootBody.appendChild(holdingsTable);
+  const thName = createEl('th', { id: 'th-name' });
+  thName.textContent = '名称';
+  holdingsTable.appendChild(thName);
+  const sortBtns = ['dayPct', 'sincePnl', 'sincePct', 'marketValue', 'weight'].map((sort) =>
     createEl('button', { className: 'sort-btn', dataset: { sort } })
   );
   for (const [id, tag, opts] of [
@@ -4562,15 +4902,24 @@ function createDomHarness(html, initialPaper, initialNowIso) {
     ['mini-chart-dock', 'div', {}],
   ]) {
     const el = createEl(tag, { id, ...opts });
-    if (id !== 'chart-svg-host') rootBody.appendChild(el);
+    if (id === 'holdings-body') holdingsTable.appendChild(el);
+    else if (id !== 'chart-svg-host') rootBody.appendChild(el);
   }
   byId.get('chart-stage').appendChild(byId.get('chart-svg-host'));
   const ribbonWrap = createEl('div', { className: 'ribbon-wrap' });
   rootBody.appendChild(ribbonWrap);
-  for (const id of ['th-day', 'th-since', 'th-mv', 'th-weight']) {
-    const th = createEl('th', { id });
-    th.appendChild(createEl('span', { className: 'sort-indicator' }));
-    rootBody.appendChild(th);
+  const sortThMap = {
+    dayPct: 'th-day',
+    sincePnl: 'th-pnl',
+    sincePct: 'th-since',
+    marketValue: 'th-mv',
+    weight: 'th-weight',
+  };
+  for (const btn of sortBtns) {
+    const th = createEl('th', { id: sortThMap[btn.dataset.sort] });
+    th.appendChild(btn);
+    btn.appendChild(createEl('span', { className: 'sort-indicator' }));
+    holdingsTable.appendChild(th);
   }
   const outsideEl = createEl('div', { id: 'outside-blank' });
   rootBody.appendChild(outsideEl);
@@ -4622,6 +4971,7 @@ function createDomHarness(html, initialPaper, initialNowIso) {
     },
     querySelectorAll(sel) {
       if (sel === '.chart-tab') return chartTabs;
+      if (sel === '.holdings-view-tab') return holdingsViewTabs;
       if (sel === '.sort-btn') return sortBtns;
       return rootBody.querySelectorAll(sel);
     },
@@ -4694,6 +5044,8 @@ function createDomHarness(html, initialPaper, initialNowIso) {
     doc,
     byId,
     chartTabs,
+    holdingsViewTabs,
+    sortBtns,
     outsideEl,
     setNow(iso) { currentNowMs = new Date(iso).getTime(); },
     setScriptHandler(fn) { scriptHandler = fn; },
@@ -5069,6 +5421,127 @@ async function testInteractiveDomController(html, basePaper) {
   }
   await hl.settle();
   assert.strictEqual(hl.byId.get('chart-notice').textContent, '', 'backfill on clicking today tab must clear missing-minute notice');
+
+  // L. Holdings view switch (按个股 / 按行业), sincePnl sorting, industry expand/collapse, and preserving pinnedStockCode + stock sort state
+  {
+    const viewPaper = {
+      ...testPaper,
+      cash: 10000,
+      etf: {
+        code: '515080',
+        name: '中证红利ETF',
+        shares: 20000,
+        cost: 1.5,
+        cost_amount: 30000,
+        initial_shares: 20000,
+        dividends_cash: 200,
+        industry: '红利 ETF',
+      },
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 2000, cost: 15.0, cost_amount: 30000, initial_shares: 2000, dividends_cash: 500, industry: '水上运输业', industry_code: 'G55', industry_raw: 'G55水上运输业' },
+        { code: '603565', name: '中谷物流', shares: 1000, cost: 12.0, cost_amount: 12000, initial_shares: 1000, dividends_cash: 0, industry: '水上运输业', industry_code: 'G55', industry_raw: 'G55水上运输业' },
+        { code: '600566', name: '济川药业', shares: 1000, cost: 30.0, cost_amount: 30000, initial_shares: 1000, dividends_cash: 0, industry: '医药制造业', industry_code: 'C27', industry_raw: 'C27医药制造业' },
+      ],
+    };
+    const hv = createDomHarness(html, viewPaper, '2026-12-28T10:30:00+08:00');
+    hv.setScriptHandler((src, sb) => {
+      if (src.includes('qt.gtimg.cn')) {
+        sb.v_sh601919 = '1~中远海控~601919~18.00~17.50~17.60~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228103000~0~0';
+        sb.v_sh603565 = '1~中谷物流~603565~11.00~11.50~11.20~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228103000~0~0';
+        sb.v_sh600566 = '1~济川药业~600566~31.00~30.50~30.60~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228103000~0~0';
+        sb.v_sh515080 = '1~中证红利ETF~515080~1.55~1.50~1.51~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228103000~0~0';
+        sb.v_sh510300 = '1~沪深300ETF~510300~4.00~3.98~3.99~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261228103000~0~0';
+        return true;
+      }
+      if (src.includes('minute/query')) {
+        const mVar = /_var=([^&]+)/.exec(src)[1];
+        const mCode = /code=([^&]+)/.exec(src)[1];
+        const pts = mCode === 'sh601919'
+          ? ['0930 17.60', '1030 18.00']
+          : mCode === 'sh603565'
+            ? ['0930 11.20', '1030 11.00']
+            : mCode === 'sh600566'
+              ? ['0930 30.60', '1030 31.00']
+              : mCode === 'sh510300'
+                ? ['0930 3.99', '1030 4.00']
+                : ['0930 1.51', '1030 1.55'];
+        sb[mVar] = { data: { [mCode]: { data: { date: '20261228', data: pts } } } };
+        return true;
+      }
+      return false;
+    });
+    await hv.boot();
+    await hv.settle();
+
+    const viewStocksBtn = hv.byId.get('view-stocks');
+    const viewIndustryBtn = hv.byId.get('view-industry');
+    const holdingsTableEl = hv.byId.get('holdings-table');
+    const thNameEl = hv.byId.get('th-name');
+    const thPnlEl = hv.byId.get('th-pnl');
+    const tbodyEl = hv.byId.get('holdings-body');
+    const pnlSortBtn = hv.sortBtns.find((b) => b.dataset.sort === 'sincePnl');
+
+    assert.strictEqual(viewStocksBtn.getAttribute('aria-pressed'), 'true', 'default view must be 按个股');
+    assert.strictEqual(viewIndustryBtn.getAttribute('aria-pressed'), 'false');
+    assert.strictEqual(thNameEl.textContent, '名称');
+    assert(!holdingsTableEl.classList.contains('is-industry-view'));
+
+    pnlSortBtn.dispatch('click');
+    assert.strictEqual(thPnlEl.getAttribute('aria-sort'), 'descending');
+    let stockRows = tbodyEl.querySelectorAll('tr[data-code]');
+    assert.deepStrictEqual(stockRows.map((r) => r.dataset.code), ['601919', '600566', '603565', '515080'], 'DOM stock sort sincePnl desc');
+
+    pnlSortBtn.dispatch('click');
+    assert.strictEqual(thPnlEl.getAttribute('aria-sort'), 'ascending');
+    stockRows = tbodyEl.querySelectorAll('tr[data-code]');
+    assert.deepStrictEqual(stockRows.map((r) => r.dataset.code), ['603565', '600566', '601919', '515080'], 'DOM stock sort sincePnl asc');
+
+    const row601919 = stockRows.find((r) => r.dataset.code === '601919');
+    row601919.dispatch('click');
+    assert(row601919.classList.contains('is-linked'), 'clicking stock row must mark is-linked');
+    const overlayAfterPin = hv.byId.get('chart-svg-host').querySelector('.chart-overlay-layer');
+    assert(overlayAfterPin && overlayAfterPin.classList.contains('visible'), 'intraday overlay must be visible after pinning stock');
+
+    viewIndustryBtn.dispatch('click');
+    assert.strictEqual(viewStocksBtn.getAttribute('aria-pressed'), 'false');
+    assert.strictEqual(viewIndustryBtn.getAttribute('aria-pressed'), 'true');
+    assert.strictEqual(thNameEl.textContent, '行业');
+    assert(holdingsTableEl.classList.contains('is-industry-view'));
+    assert.strictEqual(hv.byId.get('th-weight').getAttribute('aria-sort'), 'descending', 'industry view keeps its own default sort');
+
+    let indRows = tbodyEl.querySelectorAll('tr[data-industry]');
+    assert.deepStrictEqual(indRows.map((r) => r.dataset.industry), ['水上运输业', '医药制造业', '红利 ETF'], 'industry rows default weight desc with ETF at bottom');
+    assert.strictEqual(indRows[0].getAttribute('aria-expanded'), 'false');
+
+    pnlSortBtn.dispatch('click');
+    pnlSortBtn.dispatch('click');
+    assert.strictEqual(thPnlEl.getAttribute('aria-sort'), 'ascending');
+    indRows = tbodyEl.querySelectorAll('tr[data-industry]');
+    assert.deepStrictEqual(indRows.map((r) => r.dataset.industry), ['医药制造业', '水上运输业', '红利 ETF'], 'industry sort sincePnl asc');
+
+    const shipRow = indRows.find((r) => r.dataset.industry === '水上运输业');
+    shipRow.dispatch('click');
+    const expandedShipRow = tbodyEl.querySelectorAll('tr[data-industry]').find((r) => r.dataset.industry === '水上运输业');
+    assert.strictEqual(expandedShipRow.getAttribute('aria-expanded'), 'true', 'clicking industry row must set aria-expanded=true');
+    const memberRows = tbodyEl.querySelectorAll('.industry-member-row');
+    assert.strictEqual(memberRows.length, 2, 'expanding 水上运输业 must render 2 member sub-rows');
+    assert.deepStrictEqual(memberRows.map((r) => r.dataset.code), ['601919', '603565'], 'members sorted by marketValue desc');
+
+    expandedShipRow.dispatch('click');
+    const collapsedShipRow = tbodyEl.querySelectorAll('tr[data-industry]').find((r) => r.dataset.industry === '水上运输业');
+    assert.strictEqual(collapsedShipRow.getAttribute('aria-expanded'), 'false', 'clicking again must collapse industry row');
+    assert.strictEqual(tbodyEl.querySelectorAll('.industry-member-row').length, 0, 'collapsed industry must hide member sub-rows');
+
+    viewStocksBtn.dispatch('click');
+    assert.strictEqual(viewStocksBtn.getAttribute('aria-pressed'), 'true');
+    assert.strictEqual(thPnlEl.getAttribute('aria-sort'), 'ascending', 'stock sort state must be preserved after returning from industry view');
+    const restoredStockRows = tbodyEl.querySelectorAll('tr[data-code]');
+    assert.deepStrictEqual(restoredStockRows.map((r) => r.dataset.code), ['603565', '600566', '601919', '515080'], 'stock sort order preserved');
+    const restored601919 = restoredStockRows.find((r) => r.dataset.code === '601919');
+    assert(restored601919.classList.contains('is-linked'), 'pinnedStockCode is-linked must be preserved after switching views');
+    const overlayAfterReturn = hv.byId.get('chart-svg-host').querySelector('.chart-overlay-layer');
+    assert(overlayAfterReturn && overlayAfterReturn.classList.contains('visible'), 'intraday overlay must remain visible after switching views');
+  }
 }
 
 run().catch((err) => {

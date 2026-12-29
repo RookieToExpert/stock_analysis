@@ -11,7 +11,9 @@ window.PAPER = {
     "shares": 67300,
     "cost": 1.566,
     "initial_shares": 67300,
-    "dividends_cash": 1346.0
+    "dividends_cash": 1346.0,
+    "cost_amount": 105391.8,
+    "industry": "红利 ETF"
   },
   "holdings": [
     {
@@ -21,7 +23,11 @@ window.PAPER = {
       "cost": 18.1436,
       "buy_date": "2026-12-08",
       "initial_shares": 2700,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 48987.72,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业"
     },
     {
       "code": "600566",
@@ -30,7 +36,11 @@ window.PAPER = {
       "cost": 32.4243,
       "buy_date": "2026-12-08",
       "initial_shares": 1500,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 48636.45,
+      "industry": "医药制造业",
+      "industry_code": "C27",
+      "industry_raw": "C27医药制造业"
     },
     {
       "code": "600511",
@@ -39,7 +49,11 @@ window.PAPER = {
       "cost": 29.332,
       "buy_date": "2026-12-08",
       "initial_shares": 1700,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49864.4,
+      "industry": "批发业",
+      "industry_code": "F51",
+      "industry_raw": "F51批发业"
     },
     {
       "code": "601225",
@@ -48,7 +62,11 @@ window.PAPER = {
       "cost": 28.5414,
       "buy_date": "2026-12-08",
       "initial_shares": 1700,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 48520.38,
+      "industry": "煤炭开采和洗选业",
+      "industry_code": "B06",
+      "industry_raw": "B06煤炭开采和洗选业"
     },
     {
       "code": "600741",
@@ -57,7 +75,11 @@ window.PAPER = {
       "cost": 15.3515,
       "buy_date": "2026-12-08",
       "initial_shares": 3200,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49124.8,
+      "industry": "汽车制造业",
+      "industry_code": "C36",
+      "industry_raw": "C36汽车制造业"
     },
     {
       "code": "603816",
@@ -66,7 +88,11 @@ window.PAPER = {
       "cost": 26.9402,
       "buy_date": "2026-12-08",
       "initial_shares": 1800,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 48492.36,
+      "industry": "家具制造业",
+      "industry_code": "C21",
+      "industry_raw": "C21家具制造业"
     },
     {
       "code": "600295",
@@ -75,7 +101,11 @@ window.PAPER = {
       "cost": 14.9412,
       "buy_date": "2026-12-08",
       "initial_shares": 3300,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49305.96,
+      "industry": "黑色金属冶炼和压延加工业",
+      "industry_code": "C31",
+      "industry_raw": "C31黑色金属冶炼和压延加工业"
     },
     {
       "code": "603565",
@@ -84,7 +114,11 @@ window.PAPER = {
       "cost": 13.0198,
       "buy_date": "2026-12-08",
       "initial_shares": 3800,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49475.24,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业"
     },
     {
       "code": "600803",
@@ -93,7 +127,11 @@ window.PAPER = {
       "cost": 21.4261,
       "buy_date": "2026-12-08",
       "initial_shares": 2300,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49280.03,
+      "industry": "燃气生产和供应业",
+      "industry_code": "D45",
+      "industry_raw": "D45燃气生产和供应业"
     },
     {
       "code": "600968",
@@ -102,7 +140,11 @@ window.PAPER = {
       "cost": 4.4734,
       "buy_date": "2026-12-08",
       "initial_shares": 11100,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49654.74,
+      "industry": "开采专业及辅助性活动",
+      "industry_code": "B11",
+      "industry_raw": "B11开采专业及辅助性活动"
     },
     {
       "code": "002415",
@@ -111,7 +153,11 @@ window.PAPER = {
       "cost": 35.1163,
       "buy_date": "2026-12-08",
       "initial_shares": 1400,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49162.82,
+      "industry": "计算机、通信和其他电子设备制造业",
+      "industry_code": "C39",
+      "industry_raw": "C39计算机、通信和其他电子设备制造业"
     },
     {
       "code": "600406",
@@ -120,7 +166,11 @@ window.PAPER = {
       "cost": 24.5984,
       "buy_date": "2026-12-08",
       "initial_shares": 2000,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49196.8,
+      "industry": "软件和信息技术服务业",
+      "industry_code": "I65",
+      "industry_raw": "I65软件和信息技术服务业"
     },
     {
       "code": "600660",
@@ -129,7 +179,11 @@ window.PAPER = {
       "cost": 54.2206,
       "buy_date": "2026-12-08",
       "initial_shares": 900,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 48798.54,
+      "industry": "非金属矿物制品业",
+      "industry_code": "C30",
+      "industry_raw": "C30非金属矿物制品业"
     },
     {
       "code": "601000",
@@ -138,7 +192,11 @@ window.PAPER = {
       "cost": 5.294,
       "buy_date": "2026-12-08",
       "initial_shares": 9400,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49763.6,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业"
     },
     {
       "code": "002128",
@@ -147,7 +205,11 @@ window.PAPER = {
       "cost": 27.1704,
       "buy_date": "2026-12-08",
       "initial_shares": 1800,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 48906.72,
+      "industry": "煤炭开采和洗选业",
+      "industry_code": "B06",
+      "industry_raw": "B06煤炭开采和洗选业"
     },
     {
       "code": "000429",
@@ -156,7 +218,11 @@ window.PAPER = {
       "cost": 14.0005,
       "buy_date": "2026-12-08",
       "initial_shares": 3500,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49001.75,
+      "industry": "道路运输业",
+      "industry_code": "G54",
+      "industry_raw": "G54道路运输业"
     },
     {
       "code": "601298",
@@ -165,7 +231,11 @@ window.PAPER = {
       "cost": 10.5079,
       "buy_date": "2026-12-08",
       "initial_shares": 4700,
-      "dividends_cash": 0.0
+      "dividends_cash": 0.0,
+      "cost_amount": 49387.13,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业"
     },
     {
       "code": "600256",
@@ -174,7 +244,11 @@ window.PAPER = {
       "cost": 7.0953,
       "buy_date": "2026-12-08",
       "initial_shares": 7000,
-      "dividends_cash": 1176.0
+      "dividends_cash": 1176.0,
+      "cost_amount": 49667.1,
+      "industry": "煤炭开采和洗选业",
+      "industry_code": "B06",
+      "industry_raw": "B06煤炭开采和洗选业"
     }
   ],
   "nav": [
@@ -426,5 +500,5 @@ window.PAPER = {
     "bench300_nav": 0.9729,
     "excess300": 0.06585
   },
-  "content_hash": "c4abdf786fd5c2194998b64ff272d9f46d570a402dd840d1c4bd16d0b08cf27d"
+  "content_hash": "494fc961fdc96f77db586cfd0cd617fb58b6a72e564380d5e93ccdd26a4dfb19"
 };

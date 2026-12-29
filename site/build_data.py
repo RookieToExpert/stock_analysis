@@ -4,14 +4,17 @@ import argparse
 import csv
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 PAPER_DIR = ROOT / "portfolio" / "paper"
+RESULTS_DIR = ROOT / "results"
 HOLDINGS_PATH = PAPER_DIR / "holdings.json"
 NAV_PATH = PAPER_DIR / "nav.csv"
 EVENTS_PATH = PAPER_DIR / "events.jsonl"
@@ -20,6 +23,8 @@ PENDING_EVENTS_PATH = PAPER_DIR / "pending_events.jsonl"
 OUT_PATH = ROOT / "site" / "data.js"
 INITIAL_CAPITAL = 1_000_000.0
 CENT = Decimal("0.01")
+INDUSTRY_CODE_RE = re.compile(r"^([A-Z]\d{2})\s*(.+)$")
+DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:-|$)")
 
 NAV_FLOAT_FIELDS = (
     "stock_value",
@@ -38,26 +43,146 @@ def _money_float(value: Decimal) -> float:
     return float(value.quantize(CENT, rounding=ROUND_HALF_UP))
 
 
+def normalize_industry(raw_value: str | None) -> tuple[str, str, str]:
+    text = str(raw_value or "").strip()
+    if not text or text == "未知":
+        return ("未分类", "", "")
+    m = INDUSTRY_CODE_RE.match(text)
+    if m:
+        code = m.group(1)
+        name = m.group(2).strip()
+        if not name or name == "未知":
+            return ("未分类", "", "")
+        return (name, code, text)
+    return (text, "", text)
+
+
+def _has_tracked_industry_source(result_dir: Path) -> bool:
+    return (result_dir / "list.csv").is_file() or (result_dir / "raw.jsonl.gz").is_file()
+
+
+def resolve_result_dir(
+    results_dir: Path,
+    as_of: str = "",
+    source_result: str | None = None,
+) -> Path | None:
+    if not results_dir or not results_dir.exists() or not results_dir.is_dir():
+        return None
+    results_root = results_dir.resolve()
+
+    if source_result is not None and str(source_result).strip():
+        rel = str(source_result).strip()
+        if rel.startswith("results/"):
+            rel = rel[len("results/"):]
+        candidate = (results_root / rel).resolve()
+        if not candidate.is_relative_to(results_root) or candidate == results_root:
+            raise ValueError(f"source_result 路径非法（超出 results 目录边界）: {source_result}")
+        if candidate.is_dir() and _has_tracked_industry_source(candidate):
+            return candidate
+        return None
+
+    subdirs = [p for p in results_root.iterdir() if p.is_dir()]
+    as_of_clean = str(as_of or "").strip()
+    if as_of_clean:
+        matched = [
+            p for p in subdirs
+            if (p.name == as_of_clean or p.name.startswith(as_of_clean + "-"))
+            and _has_tracked_industry_source(p)
+        ]
+        if matched:
+            return sorted(matched, key=lambda p: p.name)[-1]
+
+    with_list = [p for p in subdirs if (p / "list.csv").is_file()]
+    if with_list:
+        return sorted(with_list, key=lambda p: p.name)[-1]
+
+    with_dated_gz = [
+        p for p in subdirs
+        if DATE_PREFIX_RE.match(p.name) and (p / "raw.jsonl.gz").is_file()
+    ]
+    if with_dated_gz:
+        return sorted(with_dated_gz, key=lambda p: p.name)[-1]
+
+    return None
+
+
+def load_industry_map(
+    result_dir: Path | None,
+    target_codes: set[str],
+) -> dict[str, tuple[str, str, str]]:
+    if not result_dir or not target_codes:
+        return {}
+    remaining = {str(c).strip() for c in target_codes if str(c).strip()}
+    if not remaining:
+        return {}
+    mapping: dict[str, tuple[str, str, str]] = {}
+
+    list_csv = result_dir / "list.csv"
+    if list_csv.is_file():
+        with list_csv.open(encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                code = str(row.get("code") or "").strip()
+                if code not in remaining:
+                    continue
+                norm = normalize_industry(row.get("industry"))
+                if norm[0] != "未分类":
+                    mapping[code] = norm
+                    remaining.discard(code)
+                    if not remaining:
+                        return mapping
+
+    raw_gz = result_dir / "raw.jsonl.gz"
+    if remaining and raw_gz.is_file():
+        with gzip.open(raw_gz, "rt", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                code = str(obj.get("code") or "").strip()
+                if code not in remaining:
+                    continue
+                norm = normalize_industry(obj.get("industry"))
+                if norm[0] != "未分类":
+                    mapping[code] = norm
+                remaining.discard(code)
+                if not remaining:
+                    break
+
+    return mapping
+
+
 def load_holdings(path: Path) -> dict:
     raw = json.loads(path.read_text(encoding="utf-8"))
     holdings = []
     for item in raw["holdings"]:
-        holdings.append({
+        entry = {
             "code": str(item["code"]),
             "name": str(item["name"]),
             "shares": int(item["shares"]),
             "cost": float(item["cost"]),
             "buy_date": str(item["buy_date"]),
-        })
+        }
+        if item.get("cost_amount") is not None:
+            entry["_explicit_cost_amount"] = Decimal(str(item["cost_amount"]))
+        holdings.append(entry)
+    etf = {
+        "code": str(raw["etf_code"]),
+        "name": str(raw["etf_name"]),
+        "shares": int(raw["etf_shares"]),
+        "cost": float(raw["etf_price"]),
+    }
+    raw_etf_cost_amount = raw.get("etf_cost_amount")
+    if raw_etf_cost_amount is None and isinstance(raw.get("etf"), dict):
+        raw_etf_cost_amount = raw["etf"].get("cost_amount")
+    if raw_etf_cost_amount is not None:
+        etf["_explicit_cost_amount"] = Decimal(str(raw_etf_cost_amount))
+    source_result = raw.get("source_result")
     return {
         "as_of": str(raw.get("as_of", "")),
+        "source_result": str(source_result).strip() if source_result is not None else "",
         "cash": float(raw["cash"]),
-        "etf": {
-            "code": str(raw["etf_code"]),
-            "name": str(raw["etf_name"]),
-            "shares": int(raw["etf_shares"]),
-            "cost": float(raw["etf_price"]),
-        },
+        "etf": etf,
         "holdings": holdings,
     }
 
@@ -192,6 +317,7 @@ def build_payload(
     pending_path: Path | None = None,
     *,
     pending_events_path: Path | None = None,
+    results_dir: Path | None = None,
 ) -> dict:
     h = load_holdings(holdings_path)
     nav_rows = load_nav(nav_path)
@@ -212,6 +338,15 @@ def build_payload(
         pending_sources, name_map, etf_code, booked_keys
     )
 
+    effective_results_dir = RESULTS_DIR if results_dir is None else results_dir
+    result_dir = resolve_result_dir(
+        effective_results_dir,
+        as_of=h["as_of"],
+        source_result=h.get("source_result") or None,
+    )
+    target_codes = {item["code"] for item in h["holdings"]}
+    industry_map = load_industry_map(result_dir, target_codes)
+
     extra_shares_by_code: dict[str, int] = {}
     dividends_cash_by_code: dict[str, Decimal] = {}
     for ev in events:
@@ -225,9 +360,30 @@ def build_payload(
         code = item["code"]
         item["initial_shares"] = item["shares"] - extra_shares_by_code.get(code, 0)
         item["dividends_cash"] = _money_float(dividends_cash_by_code.get(code, Decimal("0")))
+        explicit_ca = item.pop("_explicit_cost_amount", None)
+        if explicit_ca is not None:
+            item["cost_amount"] = _money_float(explicit_ca)
+        elif item["initial_shares"] > 0 and item["cost"] > 0:
+            item["cost_amount"] = _money_float(Decimal(str(item["cost"])) * Decimal(item["initial_shares"]))
+        else:
+            item["cost_amount"] = 0.0
+        ind_name, ind_code, ind_raw = industry_map.get(code, ("未分类", "", ""))
+        item["industry"] = ind_name
+        item["industry_code"] = ind_code
+        item["industry_raw"] = ind_raw
 
     h["etf"]["initial_shares"] = h["etf"]["shares"] - extra_shares_by_code.get(etf_code, 0)
     h["etf"]["dividends_cash"] = _money_float(dividends_cash_by_code.get(etf_code, Decimal("0")))
+    explicit_etf_ca = h["etf"].pop("_explicit_cost_amount", None)
+    if explicit_etf_ca is not None:
+        h["etf"]["cost_amount"] = _money_float(explicit_etf_ca)
+    elif h["etf"]["initial_shares"] > 0 and h["etf"]["cost"] > 0:
+        h["etf"]["cost_amount"] = _money_float(
+            Decimal(str(h["etf"]["cost"])) * Decimal(h["etf"]["initial_shares"])
+        )
+    else:
+        h["etf"]["cost_amount"] = 0.0
+    h["etf"]["industry"] = "红利 ETF"
 
     latest_nav = nav_rows[-1] if nav_rows else None
     inception_date = nav_rows[0]["date"] if nav_rows else h["as_of"]

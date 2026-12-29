@@ -346,7 +346,8 @@
       gap: 6px 18px;
     }
 
-    .chart-tab {
+    .chart-tab,
+    .holdings-view-tab {
       padding: 2px 0 4px;
       margin: 0;
       border: 0;
@@ -360,14 +361,26 @@
       transition: color 160ms ease, border-color 160ms ease;
     }
 
-    .chart-tab:hover {
+    .chart-tab:hover,
+    .holdings-view-tab:hover {
       color: var(--text);
     }
 
-    .chart-tab[aria-pressed="true"] {
+    .chart-tab[aria-pressed="true"],
+    .holdings-view-tab[aria-pressed="true"] {
       color: var(--text);
       font-weight: 500;
       border-bottom-color: var(--text);
+    }
+
+    .holdings-view-tabs {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 14px;
+    }
+
+    .holdings-view-tab {
+      font-size: 13px;
     }
 
     .chart-legend {
@@ -816,8 +829,57 @@
       line-height: 1.35;
     }
 
+    .holdings-table.is-industry-view .col-stock-only {
+      display: none;
+    }
+
+    .industry-name-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .industry-chevron {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      flex: 0 0 8px;
+      color: var(--muted-text);
+      transition: transform 140ms ease, color 140ms ease;
+    }
+
+    .holdings-table tbody tr.industry-row[aria-expanded="true"] .industry-chevron {
+      transform: rotate(90deg);
+      color: var(--text);
+    }
+
+    .holdings-table tbody tr.industry-member-row {
+      height: 44px;
+      cursor: default;
+      background: #0A0B0D;
+    }
+
+    .holdings-table tbody tr.industry-member-row:hover {
+      background: var(--surface-hover);
+    }
+
+    .holdings-table tbody tr.industry-member-row td {
+      padding-top: 9px;
+      padding-bottom: 9px;
+      font-size: 14px;
+    }
+
+    .holdings-table tbody tr.industry-member-row td:first-child {
+      padding-left: 24px;
+    }
+
+    .holdings-table tbody tr.industry-member-row .stock-name {
+      font-size: 14px;
+    }
+
     .sub-shares,
-    .sub-mv {
+    .sub-mv,
+    .sub-pnl {
       display: none;
     }
 
@@ -974,9 +1036,23 @@
       height: 80px;
     }
 
-    @media (max-width: 820px) {
+    @media (max-width: 920px) {
       .col-spark {
         display: none;
+      }
+
+      .holdings-table tbody td.col-num {
+        padding-left: 12px;
+      }
+    }
+
+    @media (max-width: 740px) {
+      .col-shares {
+        display: none;
+      }
+
+      .sub-shares {
+        display: inline;
       }
     }
 
@@ -1073,6 +1149,7 @@
         margin-bottom: 96px;
       }
 
+      .col-pnl,
       .col-mv,
       .col-weight,
       .col-spark,
@@ -1083,6 +1160,13 @@
       .sub-shares,
       .sub-mv {
         display: inline;
+      }
+
+      .sub-pnl {
+        display: block;
+        font-size: 13px;
+        line-height: 1.35;
+        font-variant-numeric: tabular-nums;
       }
 
       .holdings-table tbody td.col-num,
@@ -1105,6 +1189,8 @@
       .metrics,
       .mdd-item,
       .chart-tab,
+      .holdings-view-tab,
+      .industry-chevron,
       .chart-overlay-layer,
       .hero-scroll-cue,
       .ribbon-seg,
@@ -1247,21 +1333,31 @@
       <div class="holdings-header">
         <div class="holdings-header-main">
           <h2 class="section-title holdings-title">持仓清单</h2>
+          <div id="holdings-view-tabs" class="holdings-view-tabs" role="group" aria-label="持仓视角">
+            <button type="button" id="view-stocks" class="holdings-view-tab" data-holdings-view="stocks" aria-pressed="true">按个股</button>
+            <button type="button" id="view-industry" class="holdings-view-tab" data-holdings-view="industry" aria-pressed="false">按行业</button>
+          </div>
           <p id="allocation-summary" class="allocation-summary num"></p>
         </div>
         <p id="eval-window" class="eval-window"></p>
       </div>
 
-      <table class="holdings-table" aria-label="持仓清单">
+      <table id="holdings-table" class="holdings-table" aria-label="持仓清单">
         <thead>
           <tr>
-            <th scope="col">名称</th>
-            <th scope="col" class="col-num col-shares" title="当前持有股数；ETF 为份数，有送转时下方注明建仓股数">持股</th>
-            <th scope="col" class="col-num" title="买入均价，含佣金和滑点；发生送转股时按当前股数折算摊薄成本">成本</th>
-            <th scope="col" class="col-num">现价</th>
+            <th scope="col" id="th-name">名称</th>
+            <th scope="col" class="col-num col-shares col-stock-only" title="当前持有股数；ETF 为份数，有送转时下方注明建仓股数">持股</th>
+            <th scope="col" class="col-num col-cost col-stock-only" title="买入均价，含佣金和滑点；发生送转股时按当前股数折算摊薄成本">成本</th>
+            <th scope="col" class="col-num col-price col-stock-only">现价</th>
             <th scope="col" class="col-num" id="th-day" aria-sort="none">
               <button type="button" class="sort-btn" data-sort="dayPct">
                 <span>今日</span>
+                <span class="sort-indicator" aria-hidden="true"></span>
+              </button>
+            </th>
+            <th scope="col" class="col-num col-pnl" id="th-pnl" aria-sort="none" title="含已到账分红">
+              <button type="button" class="sort-btn" data-sort="sincePnl" title="含已到账分红">
+                <span>累计盈亏</span>
                 <span class="sort-indicator" aria-hidden="true"></span>
               </button>
             </th>
@@ -1283,7 +1379,7 @@
                 <span class="sort-indicator" aria-hidden="true"></span>
               </button>
             </th>
-            <th scope="col" class="col-spark">今日走势</th>
+            <th scope="col" class="col-spark col-stock-only">今日走势</th>
           </tr>
         </thead>
         <tbody id="holdings-body"></tbody>
@@ -1334,6 +1430,9 @@
       var STOCK_MAX_COUNT = 20;
       var STOCK_NEAR_CAP_WEIGHT = 0.09;
       var STOCK_CAP_WEIGHT = 0.10;
+      var INDUSTRY_MAX_COUNT = 5;
+      var INDUSTRY_NEAR_CAP_WEIGHT = 0.225;
+      var INDUSTRY_CAP_WEIGHT = 0.25;
 
       function escapeHtml(str) {
         return String(str == null ? '' : str)
@@ -2473,14 +2572,43 @@
         };
       }
 
-      function computeHoldingSincePct(price, shares, cost, initialShares, dividendsCash) {
-        var initShares = Number.isFinite(Number(initialShares)) ? Number(initialShares) : Number(shares);
-        var divCash = Number.isFinite(Number(dividendsCash)) ? Number(dividendsCash) : 0;
-        if (!Number.isFinite(price) || !Number.isFinite(shares) || !Number.isFinite(cost) ||
-          !Number.isFinite(initShares) || cost <= 0 || initShares <= 0) {
-          return null;
+      function resolveHoldingCostAmount(cost, initialShares, shares, explicitCostAmount) {
+        if (explicitCostAmount != null && Number.isFinite(Number(explicitCostAmount)) && Number(explicitCostAmount) > 0) {
+          return Number(explicitCostAmount);
         }
-        return (price * shares + divCash) / (cost * initShares) - 1;
+        var initShares = Number.isFinite(Number(initialShares)) ? Number(initialShares) : Number(shares);
+        var unitCost = Number(cost);
+        if (Number.isFinite(unitCost) && unitCost > 0 && Number.isFinite(initShares) && initShares > 0) {
+          return unitCost * initShares;
+        }
+        return 0;
+      }
+
+      function computeHoldingSinceMetrics(price, shares, cost, initialShares, dividendsCash, explicitCostAmount) {
+        var sh = Number(shares);
+        var divCash = Number.isFinite(Number(dividendsCash)) ? Number(dividendsCash) : 0;
+        var costAmount = resolveHoldingCostAmount(cost, initialShares, sh, explicitCostAmount);
+        if (!Number.isFinite(price) || price < 0 || !Number.isFinite(sh) || sh <= 0 || !(costAmount > 0)) {
+          return {
+            costAmount: costAmount,
+            marketValue: null,
+            sincePnl: null,
+            sincePct: null
+          };
+        }
+        var marketValue = price * sh;
+        var sincePnl = marketValue + divCash - costAmount;
+        var sincePct = sincePnl / costAmount;
+        return {
+          costAmount: costAmount,
+          marketValue: marketValue,
+          sincePnl: sincePnl,
+          sincePct: sincePct
+        };
+      }
+
+      function computeHoldingSincePct(price, shares, cost, initialShares, dividendsCash, explicitCostAmount) {
+        return computeHoldingSinceMetrics(price, shares, cost, initialShares, dividendsCash, explicitCostAmount).sincePct;
       }
 
       function getRedBenchCode(paper) {
@@ -2502,8 +2630,12 @@
               name: h.name,
               shares: Number(h.shares),
               cost: Number(h.cost) || 0,
+              cost_amount: h.cost_amount,
               initial_shares: h.initial_shares,
               dividends_cash: h.dividends_cash,
+              industry: h.industry,
+              industry_code: h.industry_code,
+              industry_raw: h.industry_raw,
               isEtf: false
             });
           }
@@ -2514,8 +2646,12 @@
             name: paper.etf.name,
             shares: Number(paper.etf.shares),
             cost: Number(paper.etf.cost) || 0,
+            cost_amount: paper.etf.cost_amount,
             initial_shares: paper.etf.initial_shares,
             dividends_cash: paper.etf.dividends_cash,
+            industry: paper.etf.industry || '红利 ETF',
+            industry_code: '',
+            industry_raw: '',
             isEtf: true
           });
         }
@@ -3461,9 +3597,17 @@
           var mv = hasQuote ? (price * shares) : null;
           var prevMv = hasQuote ? (prevClose * shares) : null;
           var dayPct = hasQuote ? q.changePct : null;
-          var sincePct = hasQuote
-            ? computeHoldingSincePct(price, shares, cost, initialShares, dividendsCash)
-            : null;
+          var sinceMetrics = hasQuote
+            ? computeHoldingSinceMetrics(price, shares, cost, initialShares, dividendsCash, src.cost_amount)
+            : {
+              costAmount: resolveHoldingCostAmount(cost, initialShares, shares, src.cost_amount),
+              marketValue: null,
+              sincePnl: null,
+              sincePct: null
+            };
+          var industryName = src.isEtf
+            ? (String(src.industry || '').trim() || '红利 ETF')
+            : (String(src.industry || '').trim() || '未分类');
           return {
             code: src.code,
             secid: toTencentCode(src.code),
@@ -3472,8 +3616,12 @@
             initialShares: initialShares,
             dividendsCash: dividendsCash,
             cost: cost,
+            costAmount: sinceMetrics.costAmount,
             dilutedCost: diluted.dilutedCost,
             isDiluted: diluted.isDiluted,
+            industry: industryName,
+            industryCode: src.isEtf ? '' : String(src.industry_code || '').trim(),
+            industryRaw: src.isEtf ? '' : String(src.industry_raw || '').trim(),
             isEtf: Boolean(src.isEtf),
             hasQuote: hasQuote,
             price: price,
@@ -3481,7 +3629,8 @@
             marketValue: mv,
             prevMarketValue: prevMv,
             dayPct: dayPct,
-            sincePct: sincePct,
+            sincePnl: hasQuote ? sinceMetrics.sincePnl : null,
+            sincePct: hasQuote ? sinceMetrics.sincePct : null,
             timestamp: timestamp,
             quoteDate: quoteDate,
             weight: null,
@@ -3653,6 +3802,191 @@
           var diff = dir === 'asc' ? (va - vb) : (vb - va);
           if (diff !== 0) return diff;
           return a.code.localeCompare(b.code);
+        });
+        return etf ? stocks.concat([etf]) : stocks;
+      }
+
+      function aggregateHoldingsByIndustry(portfolio) {
+        var items = (portfolio && Array.isArray(portfolio.items)) ? portfolio.items : [];
+        if (items.length === 0) return [];
+
+        var groupsByKey = Object.create(null);
+        var stockKeys = [];
+        var etfGroup = null;
+
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          if (!it || !(Number(it.shares) > 0)) continue;
+          if (it.isEtf) {
+            if (!etfGroup) {
+              etfGroup = {
+                industry: String(it.industry || '').trim() || '红利 ETF',
+                industryCode: '',
+                isEtf: true,
+                items: []
+              };
+            }
+            etfGroup.items.push(it);
+          } else {
+            var ind = String(it.industry || '').trim() || '未分类';
+            if (!groupsByKey[ind]) {
+              groupsByKey[ind] = {
+                industry: ind,
+                industryCode: String(it.industryCode || '').trim(),
+                isEtf: false,
+                items: []
+              };
+              stockKeys.push(ind);
+            }
+            if (!groupsByKey[ind].industryCode && it.industryCode) {
+              groupsByKey[ind].industryCode = String(it.industryCode).trim();
+            }
+            groupsByKey[ind].items.push(it);
+          }
+        }
+
+        var portfolioTotalAsset = (portfolio && Number.isFinite(portfolio.totalAsset) && portfolio.totalAsset > 0)
+          ? portfolio.totalAsset
+          : null;
+        var portfolioWeightReady = Boolean(
+          portfolio &&
+          !portfolio.hasMissingQuotes &&
+          !hasMixedPortfolioQuoteDates(portfolio) &&
+          portfolioTotalAsset !== null
+        );
+        var totalMillis = portfolioWeightReady ? Math.round(portfolioTotalAsset * 1000) : 0;
+        var nearCapBps = Math.round(INDUSTRY_NEAR_CAP_WEIGHT * 10000);
+        var capBps = Math.round(INDUSTRY_CAP_WEIGHT * 10000);
+
+        function finalizeGroup(group) {
+          var members = group.items.slice();
+          members.sort(function (a, b) {
+            var aValid = Boolean(a.hasQuote && Number.isFinite(a.marketValue));
+            var bValid = Boolean(b.hasQuote && Number.isFinite(b.marketValue));
+            if (aValid && bValid) {
+              var diff = b.marketValue - a.marketValue;
+              if (diff !== 0) return diff;
+              return String(a.code || '').localeCompare(String(b.code || ''));
+            }
+            if (aValid) return -1;
+            if (bValid) return 1;
+            return String(a.code || '').localeCompare(String(b.code || ''));
+          });
+
+          var count = members.length;
+          var hasMissingQuotes = false;
+          var seenDate = '';
+          var hasUndated = false;
+          var hasMixedDates = false;
+          var mvSum = 0;
+          var prevMvSum = 0;
+          var costSum = 0;
+          var sincePnlSum = 0;
+          var allSinceValid = true;
+
+          for (var j = 0; j < count; j++) {
+            var m = members[j];
+            var mCost = Number.isFinite(m.costAmount)
+              ? m.costAmount
+              : resolveHoldingCostAmount(m.cost, m.initialShares, m.shares);
+            costSum += mCost;
+            if (!m.hasQuote || !Number.isFinite(m.marketValue) || !Number.isFinite(m.prevMarketValue)) {
+              hasMissingQuotes = true;
+              continue;
+            }
+            var qDate = m.quoteDate || extractQuoteDate(m.timestamp || m.date || '');
+            if (!qDate) {
+              hasUndated = true;
+            } else if (!seenDate) {
+              seenDate = qDate;
+            } else if (qDate !== seenDate) {
+              hasMixedDates = true;
+            }
+            mvSum += m.marketValue;
+            prevMvSum += m.prevMarketValue;
+            if (Number.isFinite(m.sincePnl)) {
+              sincePnlSum += m.sincePnl;
+            } else {
+              allSinceValid = false;
+            }
+          }
+          if (seenDate && hasUndated) {
+            hasMixedDates = true;
+          }
+
+          var isComplete = count > 0 && !hasMissingQuotes && !hasMixedDates;
+          var marketValue = isComplete ? mvSum : null;
+          var prevMarketValue = isComplete ? prevMvSum : null;
+          var dayPct = (isComplete && prevMvSum > 0) ? ((mvSum - prevMvSum) / prevMvSum) : null;
+          var sincePnl = (isComplete && allSinceValid) ? sincePnlSum : null;
+          var sincePct = (sincePnl !== null && costSum > 0) ? (sincePnl / costSum) : null;
+          var weight = (isComplete && portfolioWeightReady) ? (mvSum / portfolioTotalAsset) : null;
+
+          var countAtCap = Boolean(!group.isEtf && count >= INDUSTRY_MAX_COUNT);
+          var mvMillis = (isComplete && marketValue !== null) ? Math.round(marketValue * 1000) : 0;
+          var weightNearCap = Boolean(!group.isEtf && weight !== null && totalMillis > 0 && mvMillis * 10000 >= totalMillis * nearCapBps);
+          var weightOverCap = Boolean(!group.isEtf && weight !== null && totalMillis > 0 && mvMillis * 10000 >= totalMillis * capBps);
+          var needsCapReview = Boolean(!group.isEtf && (countAtCap || weightNearCap));
+          var isOverCap = Boolean(!group.isEtf && (countAtCap || weightOverCap));
+          var capReviewText = !needsCapReview
+            ? ''
+            : (isOverCap ? '已达行业上限，下次评价复核' : '接近行业上限，下次评价复核');
+
+          return {
+            industry: group.industry,
+            industryCode: group.industryCode,
+            isEtf: group.isEtf,
+            count: count,
+            items: members,
+            hasQuote: isComplete,
+            hasMissingQuotes: hasMissingQuotes,
+            hasMixedDates: hasMixedDates,
+            costAmount: costSum,
+            marketValue: marketValue,
+            prevMarketValue: prevMarketValue,
+            dayPct: dayPct,
+            sincePnl: sincePnl,
+            sincePct: sincePct,
+            weight: weight,
+            needsCapReview: needsCapReview,
+            isOverCap: isOverCap,
+            capReviewText: capReviewText
+          };
+        }
+
+        var rows = [];
+        for (var s = 0; s < stockKeys.length; s++) {
+          rows.push(finalizeGroup(groupsByKey[stockKeys[s]]));
+        }
+        if (etfGroup) {
+          rows.push(finalizeGroup(etfGroup));
+        }
+        return rows;
+      }
+
+      function buildIndustryRows(portfolio, sortKey, sortDir) {
+        var key = sortKey || 'weight';
+        var dir = sortDir === 'asc' ? 'asc' : 'desc';
+        var rows = aggregateHoldingsByIndustry(portfolio);
+        var stocks = [];
+        var etf = null;
+        for (var i = 0; i < rows.length; i++) {
+          if (rows[i].isEtf) etf = rows[i];
+          else stocks.push(rows[i]);
+        }
+        stocks.sort(function (a, b) {
+          var va = a[key];
+          var vb = b[key];
+          var aNull = !Number.isFinite(va);
+          var bNull = !Number.isFinite(vb);
+          if (aNull && bNull) {
+            return (b.count - a.count) || String(a.industry || '').localeCompare(String(b.industry || ''));
+          }
+          if (aNull) return 1;
+          if (bNull) return -1;
+          var diff = dir === 'asc' ? (va - vb) : (vb - va);
+          if (diff !== 0) return diff;
+          return (b.count - a.count) || String(a.industry || '').localeCompare(String(b.industry || ''));
         });
         return etf ? stocks.concat([etf]) : stocks;
       }
@@ -5981,6 +6315,9 @@
         STOCK_MAX_COUNT: STOCK_MAX_COUNT,
         STOCK_NEAR_CAP_WEIGHT: STOCK_NEAR_CAP_WEIGHT,
         STOCK_CAP_WEIGHT: STOCK_CAP_WEIGHT,
+        INDUSTRY_MAX_COUNT: INDUSTRY_MAX_COUNT,
+        INDUSTRY_NEAR_CAP_WEIGHT: INDUSTRY_NEAR_CAP_WEIGHT,
+        INDUSTRY_CAP_WEIGHT: INDUSTRY_CAP_WEIGHT,
         benchmarkLabel: benchmarkLabel,
         isDailyMode: isDailyMode,
         getRangeLabel: getRangeLabel,
@@ -6015,6 +6352,8 @@
         formatStatusText: formatStatusText,
         buildRibbonItems: buildRibbonItems,
         buildHoldingsRows: buildHoldingsRows,
+        aggregateHoldingsByIndustry: aggregateHoldingsByIndustry,
+        buildIndustryRows: buildIndustryRows,
         getShanghaiParts: getShanghaiParts,
         formatShanghaiDate: formatShanghaiDate,
         isAdjacentTradingDate: isAdjacentTradingDate,
@@ -6040,6 +6379,8 @@
         computeRangeMetrics: computeRangeMetrics,
         buildStockIntradaySeries: buildStockIntradaySeries,
         diffFormattedNumber: diffFormattedNumber,
+        resolveHoldingCostAmount: resolveHoldingCostAmount,
+        computeHoldingSinceMetrics: computeHoldingSinceMetrics,
         computeHoldingSincePct: computeHoldingSincePct,
         computeDilutedCost: computeDilutedCost,
         allocatePercentageBps: allocatePercentageBps,
@@ -6126,8 +6467,12 @@
         latestAppliedMinuteSeq: 0,
         inFlightMinuteCount: 0,
         activeTradeDate: '',
+        holdingsView: 'stocks',
         sortKey: 'weight',
         sortDir: 'desc',
+        industrySortKey: 'weight',
+        industrySortDir: 'desc',
+        expandedIndustries: Object.create(null),
         chartMode: Lib.getDefaultChartMode(new Date()),
         userSwitchedChartMode: false,
         chartModel: null,
@@ -6215,6 +6560,10 @@
         ribbonTooltip: document.getElementById('ribbon-tooltip'),
         allocationSummary: document.getElementById('allocation-summary'),
         evalWindow: document.getElementById('eval-window'),
+        holdingsViewTabsWrap: document.getElementById('holdings-view-tabs'),
+        holdingsViewTabs: document.querySelectorAll('.holdings-view-tab'),
+        holdingsTable: document.getElementById('holdings-table'),
+        thName: document.getElementById('th-name'),
         tbody: document.getElementById('holdings-body'),
         dividendsSummary: document.getElementById('dividends-summary'),
         dividendsContent: document.getElementById('dividends-content'),
@@ -8436,9 +8785,30 @@
         return '';
       }
 
+      function industryChevronSvg() {
+        return '<svg class="industry-chevron" width="8" height="8" viewBox="0 0 8 8" aria-hidden="true" focusable="false"><path d="M2.5 1.5L5.5 4L2.5 6.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      }
+
       function updateSortHeaders() {
+        var isIndustry = state.holdingsView === 'industry';
+        var activeSortKey = isIndustry ? state.industrySortKey : state.sortKey;
+        var activeSortDir = isIndustry ? state.industrySortDir : state.sortDir;
+        if (els.holdingsTable && els.holdingsTable.classList) {
+          els.holdingsTable.classList.toggle('is-industry-view', isIndustry);
+        }
+        if (els.thName) {
+          els.thName.textContent = isIndustry ? '行业' : '名称';
+        }
+        if (els.holdingsViewTabs) {
+          for (var v = 0; v < els.holdingsViewTabs.length; v++) {
+            var btn = els.holdingsViewTabs[v];
+            var view = btn.dataset && btn.dataset.holdingsView;
+            btn.setAttribute('aria-pressed', view === state.holdingsView ? 'true' : 'false');
+          }
+        }
         var map = {
           dayPct: document.getElementById('th-day'),
+          sincePnl: document.getElementById('th-pnl'),
           sincePct: document.getElementById('th-since'),
           marketValue: document.getElementById('th-mv'),
           weight: document.getElementById('th-weight')
@@ -8447,13 +8817,14 @@
         for (var i = 0; i < keys.length; i++) {
           var key = keys[i];
           var th = map[key];
-          var ind = th.querySelector('.sort-indicator');
-          if (state.sortKey === key) {
-            th.setAttribute('aria-sort', state.sortDir === 'asc' ? 'ascending' : 'descending');
-            ind.innerHTML = sortIndicatorSvg(state.sortDir);
+          if (!th) continue;
+          var ind = th.querySelector ? th.querySelector('.sort-indicator') : null;
+          if (activeSortKey === key) {
+            th.setAttribute('aria-sort', activeSortDir === 'asc' ? 'ascending' : 'descending');
+            if (ind) ind.innerHTML = sortIndicatorSvg(activeSortDir);
           } else {
             th.setAttribute('aria-sort', 'none');
-            ind.innerHTML = '';
+            if (ind) ind.innerHTML = '';
           }
         }
       }
@@ -8492,6 +8863,131 @@
         }
       }
 
+      function renderIndustryTable(portfolio, pendingByCode) {
+        var rows = Lib.buildIndustryRows(portfolio, state.industrySortKey, state.industrySortDir);
+        var linkedCode = getLinkedStockCode();
+        var html = [];
+
+        for (var i = 0; i < rows.length; i++) {
+          var row = rows[i];
+          var isExpanded = Boolean(state.expandedIndustries[row.industry]);
+          var dayReady = row.hasQuote && Number.isFinite(row.dayPct);
+          var pnlReady = row.hasQuote && Number.isFinite(row.sincePnl);
+          var sinceReady = row.hasQuote && Number.isFinite(row.sincePct);
+          var mvReady = row.hasQuote && Number.isFinite(row.marketValue);
+          var weightReady = row.hasQuote && Number.isFinite(row.weight);
+
+          var dayCell = dayReady
+            ? '<span class="' + Lib.trendClass(row.dayPct) + '">' + Lib.formatSignedPct(row.dayPct) + '</span>'
+            : '<span class="muted">--</span>';
+          var pnlText = pnlReady ? Lib.formatSignedMoney(row.sincePnl) : '--';
+          var pnlCls = pnlReady ? Lib.trendClass(row.sincePnl) : 'muted';
+          var pnlCell = '<span class="' + pnlCls + '">' + pnlText + '</span>';
+          var sinceMain = sinceReady
+            ? '<span class="' + Lib.trendClass(row.sincePct) + '">' + Lib.formatSignedPct(row.sincePct) + '</span>'
+            : '<span class="muted">--</span>';
+          var sinceCell = sinceMain + '<span class="sub-pnl ' + pnlCls + '">' + pnlText + '</span>';
+          var mvText = mvReady ? Lib.formatMoney(row.marketValue) : '--';
+          var mvCell = mvReady ? mvText : '<span class="muted">--</span>';
+          var weightText = weightReady ? ((row.weight * 100).toFixed(2) + '%') : '--';
+          var capSubHtml = row.needsCapReview
+            ? '<span class="stock-sub">' + Lib.escapeHtml(row.capReviewText) + '</span>'
+            : '';
+          var weightCell = (weightReady ? weightText : '<span class="muted">--</span>') + capSubHtml;
+
+          var subLabel = row.isEtf
+            ? ('红利 ETF ' + (row.items[0] ? row.items[0].code : ''))
+            : (row.count + ' 只');
+          var subMvParts = [];
+          if (mvReady) {
+            subMvParts.push('市值 ' + mvText + (weightReady ? ('（' + weightText + '）') : '（--）'));
+          }
+          if (row.needsCapReview) {
+            subMvParts.push(row.capReviewText);
+          }
+          var subMvText = subMvParts.length > 0 ? (' ' + subMvParts.join(' ')) : '';
+
+          var trClasses = ['industry-row'];
+          if (row.isEtf) trClasses.push('etf-row');
+
+          html.push(
+            '<tr class="' + trClasses.join(' ') + '" data-industry="' + Lib.escapeHtml(row.industry) +
+              '" aria-expanded="' + (isExpanded ? 'true' : 'false') + '" tabindex="0">' +
+              '<td>' +
+                '<span class="stock-name"><span class="industry-name-wrap">' + industryChevronSvg() +
+                  '<span>' + Lib.escapeHtml(row.industry) + '</span></span></span>' +
+                '<span class="stock-sub">' + Lib.escapeHtml(subLabel) +
+                  (subMvText ? '<span class="sub-mv">' + Lib.escapeHtml(subMvText) + '</span>' : '') +
+                '</span>' +
+              '</td>' +
+              '<td class="col-num col-shares col-stock-only"></td>' +
+              '<td class="col-num col-cost col-stock-only"></td>' +
+              '<td class="col-num col-price col-stock-only"></td>' +
+              '<td class="col-num">' + dayCell + '</td>' +
+              '<td class="col-num col-pnl">' + pnlCell + '</td>' +
+              '<td class="col-num">' + sinceCell + '</td>' +
+              '<td class="col-num col-mv">' + mvCell + '</td>' +
+              '<td class="col-num col-weight">' + weightCell + '</td>' +
+              '<td class="col-spark col-stock-only"></td>' +
+            '</tr>'
+          );
+
+          if (isExpanded) {
+            for (var m = 0; m < row.items.length; m++) {
+              var item = row.items[m];
+              var mDayCell = item.hasQuote
+                ? '<span class="' + Lib.trendClass(item.dayPct) + '">' + Lib.formatSignedPct(item.dayPct) + '</span>'
+                : '<span class="muted">--</span>';
+              var mPnlReady = item.hasQuote && Number.isFinite(item.sincePnl);
+              var mPnlText = mPnlReady ? Lib.formatSignedMoney(item.sincePnl) : '--';
+              var mPnlCls = mPnlReady ? Lib.trendClass(item.sincePnl) : 'muted';
+              var mPnlCell = '<span class="' + mPnlCls + '">' + mPnlText + '</span>';
+              var mSinceMain = item.hasQuote && Number.isFinite(item.sincePct)
+                ? '<span class="' + Lib.trendClass(item.sincePct) + '">' + Lib.formatSignedPct(item.sincePct) + '</span>'
+                : '<span class="muted">--</span>';
+              var mSinceCell = mSinceMain + '<span class="sub-pnl ' + mPnlCls + '">' + mPnlText + '</span>';
+              var mMvReady = item.hasQuote && Number.isFinite(item.marketValue);
+              var mWeightReady = item.hasQuote && Number.isFinite(item.weight);
+              var mMvText = mMvReady ? Lib.formatMoney(item.marketValue) : '--';
+              var mMvCell = mMvReady ? mMvText : '<span class="muted">--</span>';
+              var mWeightText = mWeightReady ? ((item.weight * 100).toFixed(2) + '%') : '--';
+              var mWeightCell = mWeightReady
+                ? mWeightText + (item.needsCapReview ? '<span class="stock-sub">下次评价时复核</span>' : '')
+                : '<span class="muted">--</span>';
+              var mSubMvText = mMvReady
+                ? (' 市值 ' + mMvText + (mWeightReady ? ('（' + mWeightText + '）') : '（--）'))
+                : '';
+              var mPendingHtml = pendingByCode[item.code]
+                ? '<span class="stock-sub">今日除息待入账</span>'
+                : '';
+              var mCls = ['industry-member-row'];
+              if (linkedCode === item.code) mCls.push('is-linked');
+              html.push(
+                '<tr class="' + mCls.join(' ') + '" data-member-industry="' + Lib.escapeHtml(row.industry) +
+                  '" data-code="' + Lib.escapeHtml(item.code) + '">' +
+                  '<td><span class="stock-name">' + Lib.escapeHtml(item.name) + '</span>' +
+                    '<span class="stock-sub">' + Lib.escapeHtml(item.code) +
+                      (mSubMvText ? '<span class="sub-mv">' + Lib.escapeHtml(mSubMvText) + '</span>' : '') +
+                    '</span>' +
+                    mPendingHtml +
+                  '</td>' +
+                  '<td class="col-num col-shares col-stock-only"></td>' +
+                  '<td class="col-num col-cost col-stock-only"></td>' +
+                  '<td class="col-num col-price col-stock-only"></td>' +
+                  '<td class="col-num">' + mDayCell + '</td>' +
+                  '<td class="col-num col-pnl">' + mPnlCell + '</td>' +
+                  '<td class="col-num">' + mSinceCell + '</td>' +
+                  '<td class="col-num col-mv">' + mMvCell + '</td>' +
+                  '<td class="col-num col-weight">' + mWeightCell + '</td>' +
+                  '<td class="col-spark col-stock-only"></td>' +
+                '</tr>'
+              );
+            }
+          }
+        }
+        els.tbody.innerHTML = html.join('');
+      }
+
       function renderTable(portfolio, activePending, now) {
         updateSortHeaders();
         var refNow = now instanceof Date ? now : new Date();
@@ -8501,6 +8997,10 @@
         var pendingByCode = Object.create(null);
         for (var p = 0; p < pendingList.length; p++) {
           pendingByCode[pendingList[p].code] = pendingList[p];
+        }
+        if (state.holdingsView === 'industry') {
+          renderIndustryTable(portfolio, pendingByCode);
+          return;
         }
         var ordered = Lib.buildHoldingsRows(portfolio, state.sortKey, state.sortDir);
 
@@ -8523,9 +9023,14 @@
           var dayCell = item.hasQuote
             ? '<span class="' + Lib.trendClass(item.dayPct) + '">' + Lib.formatSignedPct(item.dayPct) + '</span>'
             : '<span class="muted">--</span>';
-          var sinceCell = item.hasQuote && Number.isFinite(item.sincePct)
+          var pnlReady = item.hasQuote && Number.isFinite(item.sincePnl);
+          var pnlText = pnlReady ? Lib.formatSignedMoney(item.sincePnl) : '--';
+          var pnlCls = pnlReady ? Lib.trendClass(item.sincePnl) : 'muted';
+          var pnlCell = '<span class="' + pnlCls + '">' + pnlText + '</span>';
+          var sinceMain = item.hasQuote && Number.isFinite(item.sincePct)
             ? '<span class="' + Lib.trendClass(item.sincePct) + '">' + Lib.formatSignedPct(item.sincePct) + '</span>'
             : '<span class="muted">--</span>';
+          var sinceCell = sinceMain + '<span class="sub-pnl ' + pnlCls + '">' + pnlText + '</span>';
           var mvReady = item.hasQuote && Number.isFinite(item.marketValue);
           var weightReady = item.hasQuote && Number.isFinite(item.weight);
           var mvText = mvReady ? Lib.formatMoney(item.marketValue) : '--';
@@ -8560,14 +9065,15 @@
                 '</span>' +
                 pendingSubHtml +
               '</td>' +
-              '<td class="col-num col-shares">' + sharesCell + '</td>' +
-              '<td class="col-num"' + costTitleAttr + '>' + costCellInfo.html + '</td>' +
-              '<td class="col-num">' + priceCell + '</td>' +
+              '<td class="col-num col-shares col-stock-only">' + sharesCell + '</td>' +
+              '<td class="col-num col-cost col-stock-only"' + costTitleAttr + '>' + costCellInfo.html + '</td>' +
+              '<td class="col-num col-price col-stock-only">' + priceCell + '</td>' +
               '<td class="col-num">' + dayCell + '</td>' +
+              '<td class="col-num col-pnl">' + pnlCell + '</td>' +
               '<td class="col-num">' + sinceCell + '</td>' +
               '<td class="col-num col-mv">' + mvCell + '</td>' +
               '<td class="col-num col-weight">' + weightCell + '</td>' +
-              '<td class="col-spark">' + sparkCell + '</td>' +
+              '<td class="col-spark col-stock-only">' + sparkCell + '</td>' +
             '</tr>'
           );
         }
@@ -8671,24 +9177,47 @@
         }
       }
 
+      function findAncestorRow(node, attrName) {
+        var cur = node;
+        while (cur && cur !== els.tbody) {
+          if (cur.tagName === 'TR' && cur.getAttribute && cur.getAttribute(attrName) !== null) {
+            return cur;
+          }
+          cur = cur.parentNode;
+        }
+        return null;
+      }
+
       function bindTableLinkage() {
-        els.tbody.addEventListener('click', function (e) {
-          var tr = e.target && e.target.closest ? e.target.closest('tr[data-code]') : null;
-          if (!tr || !tr.dataset.code) return;
+        function handleRowActivate(e, isKeyboard) {
+          if (state.holdingsView === 'industry') {
+            var indTr = findAncestorRow(e.target, 'data-industry');
+            if (!indTr) return;
+            var indName = indTr.getAttribute('data-industry');
+            if (!indName) return;
+            if (isKeyboard) e.preventDefault();
+            e.stopPropagation();
+            state.expandedIndustries[indName] = !state.expandedIndustries[indName];
+            renderTable(state.latestPortfolio || computeCurrentPortfolio());
+            return;
+          }
+          var tr = findAncestorRow(e.target, 'data-code');
+          if (!tr) return;
+          var code = tr.getAttribute('data-code');
+          if (!code) return;
+          if (isKeyboard) e.preventDefault();
           e.stopPropagation();
-          var code = tr.dataset.code;
           state.pinnedStockCode = state.pinnedStockCode === code ? null : code;
           updateLinkedStockVisuals();
+        }
+
+        els.tbody.addEventListener('click', function (e) {
+          handleRowActivate(e, false);
         });
 
         els.tbody.addEventListener('keydown', function (e) {
           if (e.key !== 'Enter' && e.key !== ' ') return;
-          var tr = e.target && e.target.closest ? e.target.closest('tr[data-code]') : null;
-          if (!tr || !tr.dataset.code) return;
-          e.preventDefault();
-          var code = tr.dataset.code;
-          state.pinnedStockCode = state.pinnedStockCode === code ? null : code;
-          updateLinkedStockVisuals();
+          handleRowActivate(e, true);
         });
       }
 
@@ -8738,11 +9267,32 @@
       }
 
       function bindEvents() {
+        if (els.holdingsViewTabs) {
+          for (var v = 0; v < els.holdingsViewTabs.length; v++) {
+            els.holdingsViewTabs[v].addEventListener('click', function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              var nextView = this.dataset && this.dataset.holdingsView === 'industry' ? 'industry' : 'stocks';
+              if (state.holdingsView === nextView) return;
+              state.holdingsView = nextView;
+              renderTable(state.latestPortfolio || computeCurrentPortfolio());
+              updateLinkedStockVisuals();
+            });
+          }
+        }
+
         var sortButtons = document.querySelectorAll('.sort-btn');
         for (var i = 0; i < sortButtons.length; i++) {
-          sortButtons[i].addEventListener('click', function () {
+          sortButtons[i].addEventListener('click', function (e) {
+            if (e && e.stopPropagation) e.stopPropagation();
             var key = this.dataset.sort;
-            if (state.sortKey === key) {
+            if (state.holdingsView === 'industry') {
+              if (state.industrySortKey === key) {
+                state.industrySortDir = state.industrySortDir === 'desc' ? 'asc' : 'desc';
+              } else {
+                state.industrySortKey = key;
+                state.industrySortDir = 'desc';
+              }
+            } else if (state.sortKey === key) {
               state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
             } else {
               state.sortKey = key;
@@ -8807,7 +9357,15 @@
           )) {
             clearChartSelection(true);
           }
-          if (state.pinnedStockCode && (!target || (!els.tbody.contains(target) && !els.ribbon.contains(target)))) {
+          var insideHoldingsControls = Boolean(
+            target && (
+              (els.tbody && els.tbody.contains(target)) ||
+              (els.ribbon && els.ribbon.contains(target)) ||
+              (els.holdingsTable && els.holdingsTable.contains(target)) ||
+              (els.holdingsViewTabsWrap && els.holdingsViewTabsWrap.contains(target))
+            )
+          );
+          if (state.pinnedStockCode && !insideHoldingsControls) {
             state.pinnedStockCode = null;
             hideRibbonTooltip();
             updateLinkedStockVisuals();
