@@ -12,7 +12,8 @@ window.PAPER = {
     "cost": 1.5672,
     "cost_amount": 105470.85,
     "initial_shares": 67300,
-    "dividends_cash": 1346.0
+    "dividends_cash": 1346.0,
+    "industry": "红利 ETF"
   },
   "holdings": [
     {
@@ -25,6 +26,9 @@ window.PAPER = {
       "cost_amount": 48987.72,
       "initial_shares": 2700,
       "dividends_cash": 0.0,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "水上运输业",
@@ -57,6 +61,9 @@ window.PAPER = {
       "cost_amount": 48636.45,
       "initial_shares": 1500,
       "dividends_cash": 0.0,
+      "industry": "医药制造业",
+      "industry_code": "C27",
+      "industry_raw": "C27医药制造业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "医药制造业",
@@ -87,6 +94,9 @@ window.PAPER = {
       "cost_amount": 49864.37,
       "initial_shares": 1700,
       "dividends_cash": 0.0,
+      "industry": "批发业",
+      "industry_code": "F51",
+      "industry_raw": "F51批发业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "批发业",
@@ -117,6 +127,9 @@ window.PAPER = {
       "cost_amount": 48520.36,
       "initial_shares": 1700,
       "dividends_cash": 0.0,
+      "industry": "煤炭开采和洗选业",
+      "industry_code": "B06",
+      "industry_raw": "B06煤炭开采和洗选业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "煤炭开采和洗选业",
@@ -147,6 +160,9 @@ window.PAPER = {
       "cost_amount": 49124.81,
       "initial_shares": 3200,
       "dividends_cash": 0.0,
+      "industry": "汽车制造业",
+      "industry_code": "C36",
+      "industry_raw": "C36汽车制造业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "汽车制造业",
@@ -177,6 +193,9 @@ window.PAPER = {
       "cost_amount": 48492.34,
       "initial_shares": 1800,
       "dividends_cash": 0.0,
+      "industry": "家具制造业",
+      "industry_code": "C21",
+      "industry_raw": "C21家具制造业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "家具制造业",
@@ -207,6 +226,9 @@ window.PAPER = {
       "cost_amount": 49305.95,
       "initial_shares": 3300,
       "dividends_cash": 0.0,
+      "industry": "黑色金属冶炼和压延加工业",
+      "industry_code": "C31",
+      "industry_raw": "C31黑色金属冶炼和压延加工业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "黑色金属冶炼和压延加工业",
@@ -239,6 +261,9 @@ window.PAPER = {
       "cost_amount": 49475.08,
       "initial_shares": 3800,
       "dividends_cash": 0.0,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "水上运输业",
@@ -271,6 +296,9 @@ window.PAPER = {
       "cost_amount": 49279.93,
       "initial_shares": 2300,
       "dividends_cash": 0.0,
+      "industry": "燃气生产和供应业",
+      "industry_code": "D45",
+      "industry_raw": "D45燃气生产和供应业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "燃气生产和供应业",
@@ -301,6 +329,9 @@ window.PAPER = {
       "cost_amount": 49654.21,
       "initial_shares": 11100,
       "dividends_cash": 0.0,
+      "industry": "开采专业及辅助性活动",
+      "industry_code": "B11",
+      "industry_raw": "B11开采专业及辅助性活动",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "开采专业及辅助性活动",
@@ -333,6 +364,9 @@ window.PAPER = {
       "cost_amount": 49162.84,
       "initial_shares": 1400,
       "dividends_cash": 0.0,
+      "industry": "计算机、通信和其他电子设备制造业",
+      "industry_code": "C39",
+      "industry_raw": "C39计算机、通信和其他电子设备制造业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "计算机、通信和其他电子设备制造业",
@@ -363,6 +397,9 @@ window.PAPER = {
       "cost_amount": 49196.87,
       "initial_shares": 2000,
       "dividends_cash": 0.0,
+      "industry": "软件和信息技术服务业",
+      "industry_code": "I65",
+      "industry_raw": "I65软件和信息技术服务业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "软件和信息技术服务业",
@@ -393,6 +430,9 @@ window.PAPER = {
       "cost_amount": 48798.57,
       "initial_shares": 900,
       "dividends_cash": 0.0,
+      "industry": "非金属矿物制品业",
+      "industry_code": "C30",
+      "industry_raw": "C30非金属矿物制品业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "非金属矿物制品业",
@@ -425,6 +465,9 @@ window.PAPER = {
       "cost_amount": 49763.29,
       "initial_shares": 9400,
       "dividends_cash": 0.0,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "水上运输业",
@@ -455,6 +498,9 @@ window.PAPER = {
       "cost_amount": 48906.66,
       "initial_shares": 1800,
       "dividends_cash": 0.0,
+      "industry": "煤炭开采和洗选业",
+      "industry_code": "B06",
+      "industry_raw": "B06煤炭开采和洗选业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "煤炭开采和洗选业",
@@ -485,6 +531,9 @@ window.PAPER = {
       "cost_amount": 49001.72,
       "initial_shares": 3500,
       "dividends_cash": 0.0,
+      "industry": "道路运输业",
+      "industry_code": "G54",
+      "industry_raw": "G54道路运输业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "道路运输业",
@@ -517,6 +566,9 @@ window.PAPER = {
       "cost_amount": 49387.02,
       "initial_shares": 4700,
       "dividends_cash": 0.0,
+      "industry": "水上运输业",
+      "industry_code": "G55",
+      "industry_raw": "G55水上运输业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "水上运输业",
@@ -547,6 +599,9 @@ window.PAPER = {
       "cost_amount": 49667.23,
       "initial_shares": 7000,
       "dividends_cash": 1176.0,
+      "industry": "煤炭开采和洗选业",
+      "industry_code": "B06",
+      "industry_raw": "B06煤炭开采和洗选业",
       "selection": {
         "snapshot_date": "2026-12-08",
         "industry": "煤炭开采和洗选业",
@@ -819,5 +874,5 @@ window.PAPER = {
     "bench300_nav": 0.9729,
     "excess300": 0.06585
   },
-  "content_hash": "88ce1f4eccb46695a3bfd9c1fdd6b5d72e139ae79e77580024a36dcf418d2e02"
+  "content_hash": "a68d6d4737335feedc7462f18f166d6f463a571857b06a2c625ace11f3f3054d"
 };
