@@ -1705,11 +1705,11 @@
         var date = '';
         if (payload && payload.data && secid && payload.data[secid]) {
           var node = payload.data[secid];
-          if (node.data && typeof node.data.date === 'string') {
-            date = extractQuoteDate(node.data.date);
+          if (node.data && (typeof node.data.date === 'string' || typeof node.data.date === 'number')) {
+            date = extractQuoteDate(String(node.data.date));
           }
-          if (!date && node.qt && Array.isArray(node.qt[secid]) && typeof node.qt[secid][30] === 'string') {
-            date = extractQuoteDate(node.qt[secid][30]);
+          if (!date && node.qt && Array.isArray(node.qt[secid]) && node.qt[secid][30] != null) {
+            date = extractQuoteDate(String(node.qt[secid][30]));
           }
         }
         return { date: date, points: points };
@@ -2173,7 +2173,8 @@
       }
 
       function getDefaultChartMode(date, quoteCtx) {
-        return isTradingTime(date, quoteCtx) ? 'today' : 'since';
+        var phase = getMarketPhase(date, quoteCtx);
+        return (phase === 'trading' || phase === 'lunch') ? 'today' : 'since';
       }
 
       function formatStatusText(opts) {
@@ -6854,6 +6855,13 @@
       var DATA_RELOAD_OPEN_MS = 600000;
       var DATA_RELOAD_CLOSED_MS = 1800000;
       var SCRIPT_TIMEOUT_MS = 10000;
+      var MINUTE_SCRIPT_TIMEOUT_MS = 3500;
+      var MINUTE_PROGRESSIVE_COMMIT_MS = 180;
+      var MINUTE_QUERY_ENDPOINTS = [
+        'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/minute/query',
+        'https://web.ifzq.gtimg.cn/appstock/app/minute/query',
+        'https://ifzq.gtimg.cn/appstock/app/minute/query'
+      ];
       var DRAW_ANIM_MS = 700;
       var RETURN_LIVE_MS = 300;
       var ODO_ANIM_MS = 400;
@@ -6877,6 +6885,7 @@
         minuteRequestSeq: 0,
         latestAppliedMinuteSeq: 0,
         inFlightMinuteCount: 0,
+        preferredMinuteEndpoint: 0,
         activeTradeDate: '',
         holdingsView: 'stocks',
         sortKey: 'weight',
@@ -7038,13 +7047,14 @@
         }
       }
 
-      function loadScript(url, charset) {
+      function loadScript(url, charset, timeoutMs) {
+        var limitMs = (Number.isFinite(timeoutMs) && timeoutMs > 0) ? timeoutMs : SCRIPT_TIMEOUT_MS;
         return new Promise(function (resolve, reject) {
           var script = document.createElement('script');
           var settled = false;
           var timer = setTimeout(function () {
             finish(false);
-          }, SCRIPT_TIMEOUT_MS);
+          }, limitMs);
 
           function finish(ok) {
             if (settled) return;
@@ -7291,14 +7301,17 @@
 
       function fetchSingleMinute(sym, expectedDate) {
         var varName = 'min_' + sym.secid;
-        var retryDelays = [400, 1000];
+        var retryDelays = [200, 500];
         var expected = expectedDate ? Lib.extractQuoteDate(expectedDate) : '';
+        var startHostIdx = state.preferredMinuteEndpoint || 0;
 
         function attempt(idx) {
-          var url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?_var=' +
+          var hostIdx = (startHostIdx + idx) % MINUTE_QUERY_ENDPOINTS.length;
+          var baseUrl = MINUTE_QUERY_ENDPOINTS[hostIdx];
+          var url = baseUrl + '?_var=' +
             encodeURIComponent(varName) + '&code=' + encodeURIComponent(sym.secid) +
             '&_t=' + Date.now() + '_' + idx;
-          return loadScript(url, 'utf-8').then(function () {
+          return loadScript(url, 'utf-8', MINUTE_SCRIPT_TIMEOUT_MS).then(function () {
             var payload = root[varName];
             clearGlobal(varName);
             var parsed = Lib.parseMinutePayload(payload, sym.secid);
@@ -7308,6 +7321,7 @@
                   setTimeout(function () { resolve(attempt(idx + 1)); }, retryDelays[idx]);
                 });
               }
+              state.preferredMinuteEndpoint = hostIdx;
               return { code: sym.code, date: parsed.date, points: parsed.points };
             }
             if (idx < retryDelays.length) {
@@ -7353,26 +7367,12 @@
         var symbols = getAllSymbols();
         var expectedDate = Lib.getActiveQuoteDate(state.quotes);
         var batchItems = [];
+        var progressiveTimer = null;
+        var settledAll = false;
         var concurrency = 5;
         var index = 0;
 
-        function worker() {
-          if (index >= symbols.length) {
-            return Promise.resolve();
-          }
-          var sym = symbols[index++];
-          return fetchSingleMinute(sym, expectedDate).then(function (item) {
-            if (item) batchItems.push(item);
-            return worker();
-          });
-        }
-
-        var runners = [];
-        for (var i = 0; i < concurrency; i++) {
-          runners.push(worker());
-        }
-        return Promise.all(runners).then(function () {
-          state.inFlightMinuteCount = Math.max(0, state.inFlightMinuteCount - 1);
+        function applyBatchAndRender() {
           var currentAllowedCodes = getAllSymbols().map(function (s) { return s.code; });
           var commitRes = Lib.commitMinuteBatch(
             state.minuteCache,
@@ -7382,7 +7382,7 @@
             currentAllowedCodes
           );
           if (!commitRes.applied) {
-            return;
+            return false;
           }
           state.latestAppliedMinuteSeq = commitRes.latestAppliedSeq;
           syncActiveMinutes();
@@ -7398,6 +7398,47 @@
           }
           renderTable(portfolio);
           updateLinkedStockVisuals();
+          return true;
+        }
+
+        function scheduleProgressiveCommit() {
+          if (settledAll || progressiveTimer !== null || batchItems.length === 0) {
+            return;
+          }
+          progressiveTimer = setTimeout(function () {
+            progressiveTimer = null;
+            if (!settledAll && batchItems.length > 0) {
+              applyBatchAndRender();
+            }
+          }, MINUTE_PROGRESSIVE_COMMIT_MS);
+        }
+
+        function worker() {
+          if (index >= symbols.length) {
+            return Promise.resolve();
+          }
+          var sym = symbols[index++];
+          return fetchSingleMinute(sym, expectedDate).then(function (item) {
+            if (item) {
+              batchItems.push(item);
+              scheduleProgressiveCommit();
+            }
+            return worker();
+          });
+        }
+
+        var runners = [];
+        for (var i = 0; i < concurrency; i++) {
+          runners.push(worker());
+        }
+        return Promise.all(runners).then(function () {
+          settledAll = true;
+          if (progressiveTimer !== null) {
+            clearTimeout(progressiveTimer);
+            progressiveTimer = null;
+          }
+          state.inFlightMinuteCount = Math.max(0, state.inFlightMinuteCount - 1);
+          applyBatchAndRender();
         });
       }
 
@@ -8959,7 +9000,15 @@
         els.legendBenchName.textContent = model.benchLabel;
         els.legendBench300.hidden = !model.hasBench300;
         els.legendBench300Name.textContent = model.bench300Label;
-        els.chartNotice.textContent = model.notice;
+        var effectiveNotice = model.notice;
+        if (!effectiveNotice && state.chartMode === 'today' && model.points.length === 0) {
+          if (!state.hasLoadedQuotes || state.inFlightMinuteCount > 0) {
+            effectiveNotice = '今日分时数据加载中';
+          } else if (portfolio && !portfolio.allFailed && !portfolio.hasMissingQuotes) {
+            effectiveNotice = '分时线路连接超时，点「今日」可重新拉取';
+          }
+        }
+        els.chartNotice.textContent = effectiveNotice;
         els.chartSvgHost.innerHTML = model.svgHtml;
         els.chartDataWrap.innerHTML = model.tableHtml;
         bindSvgInteractions();
@@ -9020,7 +9069,13 @@
 
       function switchChartMode(mode) {
         if (Lib.CHART_MODES.indexOf(mode) === -1) return;
-        if (state.chartMode === mode) return;
+        if (state.chartMode === mode) {
+          if (mode === 'today' && state.hasLoadedQuotes && hasMissingActiveMinutes()) {
+            fetchAllMinutes();
+            renderChart(state.latestPortfolio || computeCurrentPortfolio());
+          }
+          return;
+        }
         state.userSwitchedChartMode = true;
         state.chartMode = mode;
         state.baseYAxisExpanded = false;

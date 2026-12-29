@@ -1097,8 +1097,8 @@ async function run() {
     ['2026-12-09T09:30:00+08:00', 'trading', true, 'today'],
     ['2026-12-09T10:45:12+08:00', 'trading', true, 'today'],
     ['2026-12-09T11:30:00+08:00', 'trading', true, 'today'],
-    ['2026-12-09T11:30:01+08:00', 'lunch', false, 'since'],
-    ['2026-12-09T12:59:59+08:00', 'lunch', false, 'since'],
+    ['2026-12-09T11:30:01+08:00', 'lunch', false, 'today'],
+    ['2026-12-09T12:59:59+08:00', 'lunch', false, 'today'],
     ['2026-12-09T13:00:00+08:00', 'trading', true, 'today'],
     ['2026-12-09T15:00:00+08:00', 'trading', true, 'today'],
     ['2026-12-09T15:00:01+08:00', 'closed', false, 'since'],
@@ -2895,6 +2895,7 @@ async function run() {
   assert.strictEqual(Lib.getMarketPhase(holiday1200, holidayQuoteCtx), 'closed', 'holiday 12:00 must resolve to closed');
   assert.strictEqual(Lib.isTradingTime(holiday1030, holidayQuoteCtx), false, 'holiday 10:30 is not trading');
   assert.strictEqual(Lib.getDefaultChartMode(holiday1030, holidayQuoteCtx), 'since', 'holiday defaults to since');
+  assert.strictEqual(Lib.getDefaultChartMode(holiday1200, holidayQuoteCtx), 'since', 'holiday lunch defaults to since');
 
   for (const hTime of [holiday1030, holiday1200]) {
     const bMain = Lib.computeBenchmarkSummary(holidayPaper, holidayPort, hTime, false);
@@ -5812,7 +5813,8 @@ async function testInteractiveDomController(html, basePaper) {
   assert.strictEqual(heroMetrics.hidden, false, 'range endpoint sliding out of window must clear selection to live');
   assertAllOverlayLayersHidden(svgHost.querySelector('svg'), 'after out-of-window range clear');
 
-  // K. Minute cache-buster (_t=), stale-date retry, and lunch-break tab switch backfill
+  // K. Multi-host minute failover (proxy.finance.qq.com -> web.ifzq.gtimg.cn -> ifzq.gtimg.cn),
+  //    cache-buster (_t=), stale-date retry, trading-day lunch default 'today', and today re-click backfill
   const lunchPaper = {
     ...testPaper,
     holdings: [
@@ -5834,13 +5836,17 @@ async function testInteractiveDomController(html, basePaper) {
     }
     if (src.includes('minute/query')) {
       minuteUrlsSeen.push(src);
+      // Simulate primary host blocked on attempt 0 for 601919 so failover to secondary host is exercised
       const mVar = /_var=([^&]+)/.exec(src)[1];
       const mCode = /code=([^&]+)/.exec(src)[1];
       if (mCode === 'sh601919') {
         retryCount601919 += 1;
-        // First response returns stale Friday date (20261225); retry returns fresh 20261228
-        const dt = retryCount601919 === 1 ? '20261225' : '20261228';
-        sb[mVar] = { data: { [mCode]: { data: { date: dt, data: ['0930 18.42', '1130 18.72'] } } } };
+        if (retryCount601919 === 1 && src.includes('proxy.finance.qq.com')) {
+          return false;
+        }
+        // Second response returns stale Friday date (20261225); third host returns fresh 20261228
+        const dt = retryCount601919 === 2 ? '20261225' : '20261228';
+        sb[mVar] = { data: { [mCode]: { data: { date: Number(dt), data: ['0930 18.42', '1130 18.72'] } } } };
         return true;
       }
       if (mCode === 'sh600566') {
@@ -5855,22 +5861,29 @@ async function testInteractiveDomController(html, basePaper) {
     return false;
   });
   await hl.boot();
-  for (let step = 0; step < 6; step++) {
+  for (let step = 0; step < 8; step++) {
     await hl.settle();
     hl.flushTimers();
   }
   await hl.settle();
+  assert.strictEqual(hl.byId.get('tab-today').getAttribute('aria-pressed'), 'true',
+    'trading-day lunch break must default directly to today view');
   assert(minuteUrlsSeen.length > 0 && minuteUrlsSeen.every((u) => /[?&]_t=\d+_\d+/.test(u)),
     'minute/query URLs must include _t= cache-buster');
-  assert(retryCount601919 >= 2, 'stale Friday minute response must trigger retry');
+  assert(
+    minuteUrlsSeen.some((u) => u.includes('proxy.finance.qq.com')) &&
+    minuteUrlsSeen.some((u) => u.includes('web.ifzq.gtimg.cn')),
+    'minute fetcher must fail over across distinct hosts when one host fails'
+  );
+  assert(retryCount601919 >= 3, 'host failure + stale date must rotate across hosts');
 
-  // Switch to today tab during lunch while 600566 is still missing -> chart still renders with notice, and triggers backfill
-  fail600566 = false;
-  hl.byId.get('tab-today').dispatch('click');
+  // Re-click today tab during lunch while 600566 was missing -> chart already rendered with notice, and re-click triggers backfill
   const svgPartialLunch = hl.byId.get('chart-svg-host').innerHTML;
   assert(!svgPartialLunch.includes('暂无今日分时数据'), 'lunch today view must not blank out when 1 holding minute is missing');
   assert(hl.byId.get('chart-notice').textContent.includes('缺 1 只分时'), 'lunch today view must display missing-minute notice');
-  for (let step = 0; step < 4; step++) {
+  fail600566 = false;
+  hl.byId.get('tab-today').dispatch('click');
+  for (let step = 0; step < 6; step++) {
     await hl.settle();
     hl.flushTimers();
   }
