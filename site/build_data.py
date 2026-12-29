@@ -177,19 +177,20 @@ def load_holdings(path: Path) -> dict:
             "missed_main_count": int(item.get("missed_main_count") or 0),
         }
         if item.get("cost_amount") is not None:
-            entry["_explicit_cost_amount"] = Decimal(str(item["cost_amount"]))
+            entry["cost_amount"] = _money_float(Decimal(str(item["cost_amount"])))
         holdings.append(entry)
+    etf_cost_raw = raw.get("etf_cost") if raw.get("etf_cost") is not None else raw["etf_price"]
     etf = {
         "code": str(raw["etf_code"]),
         "name": str(raw["etf_name"]),
         "shares": int(raw["etf_shares"]),
-        "cost": float(raw["etf_price"]),
+        "cost": float(etf_cost_raw),
     }
     raw_etf_cost_amount = raw.get("etf_cost_amount")
     if raw_etf_cost_amount is None and isinstance(raw.get("etf"), dict):
         raw_etf_cost_amount = raw["etf"].get("cost_amount")
     if raw_etf_cost_amount is not None:
-        etf["_explicit_cost_amount"] = Decimal(str(raw_etf_cost_amount))
+        etf["cost_amount"] = _money_float(Decimal(str(raw_etf_cost_amount)))
     source_result = raw.get("source_result")
     return {
         "as_of": str(raw.get("as_of", "")),
@@ -198,6 +199,22 @@ def load_holdings(path: Path) -> dict:
         "etf": etf,
         "holdings": holdings,
     }
+
+
+def load_trade_names(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    names: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        item = json.loads(line)
+        code = str(item.get("code") or "").strip()
+        name = str(item.get("name") or "").strip()
+        if code and name:
+            names[code] = name
+    return names
 
 
 def load_nav(path: Path) -> list[dict]:
@@ -229,8 +246,11 @@ def load_events(path: Path, name_map: dict[str, str], etf_code: str) -> list[dic
             continue
         item = json.loads(line)
         code = str(item["code"]).strip()
+        explicit_name = str(item.get("name") or "").strip()
         if code == etf_code:
             name = "红利 ETF"
+        elif explicit_name:
+            name = explicit_name
         else:
             name = name_map.get(code, code)
         events.append({
@@ -647,7 +667,8 @@ def build_payload(
     h = load_holdings(holdings_path)
     nav_rows = load_nav(nav_path)
     etf_code = h["etf"]["code"]
-    name_map = {item["code"]: item["name"] for item in h["holdings"]}
+    name_map = load_trade_names(holdings_path.parent / "trades.jsonl")
+    name_map.update({item["code"]: item["name"] for item in h["holdings"]})
     events = load_events(events_path, name_map, etf_code)
     booked_keys = {(ev["code"], ev["ex_date"]) for ev in events}
     if pending_path is not None:
@@ -689,13 +710,13 @@ def build_payload(
         code = item["code"]
         item["initial_shares"] = item["shares"] - extra_shares_by_code.get(code, 0)
         item["dividends_cash"] = _money_float(dividends_cash_by_code.get(code, Decimal("0")))
-        explicit_ca = item.pop("_explicit_cost_amount", None)
-        if explicit_ca is not None:
-            item["cost_amount"] = _money_float(explicit_ca)
-        elif item["initial_shares"] > 0 and item["cost"] > 0:
-            item["cost_amount"] = _money_float(Decimal(str(item["cost"])) * Decimal(item["initial_shares"]))
-        else:
-            item["cost_amount"] = 0.0
+        if "cost_amount" not in item:
+            if item["initial_shares"] > 0 and item["cost"] > 0:
+                item["cost_amount"] = _money_float(
+                    Decimal(str(item["cost"])) * Decimal(item["initial_shares"])
+                )
+            else:
+                item["cost_amount"] = 0.0
         ind_name, ind_code, ind_raw = industry_map.get(code, ("未分类", "", ""))
         item["industry"] = ind_name
         item["industry_code"] = ind_code
@@ -704,15 +725,13 @@ def build_payload(
 
     h["etf"]["initial_shares"] = h["etf"]["shares"] - extra_shares_by_code.get(etf_code, 0)
     h["etf"]["dividends_cash"] = _money_float(dividends_cash_by_code.get(etf_code, Decimal("0")))
-    explicit_etf_ca = h["etf"].pop("_explicit_cost_amount", None)
-    if explicit_etf_ca is not None:
-        h["etf"]["cost_amount"] = _money_float(explicit_etf_ca)
-    elif h["etf"]["initial_shares"] > 0 and h["etf"]["cost"] > 0:
-        h["etf"]["cost_amount"] = _money_float(
-            Decimal(str(h["etf"]["cost"])) * Decimal(h["etf"]["initial_shares"])
-        )
-    else:
-        h["etf"]["cost_amount"] = 0.0
+    if "cost_amount" not in h["etf"]:
+        if h["etf"]["initial_shares"] > 0 and h["etf"]["cost"] > 0:
+            h["etf"]["cost_amount"] = _money_float(
+                Decimal(str(h["etf"]["cost"])) * Decimal(h["etf"]["initial_shares"])
+            )
+        else:
+            h["etf"]["cost_amount"] = 0.0
     h["etf"]["industry"] = "红利 ETF"
 
     latest_nav = nav_rows[-1] if nav_rows else None

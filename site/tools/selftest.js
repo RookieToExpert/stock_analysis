@@ -484,6 +484,58 @@ function testBuildDataPython() {
     assert.strictEqual(payloadF4.holdings[0].industry_code, '');
     assert.strictEqual(payloadF4.holdings[0].industry_raw, '');
 
+    // Case F5: etf_cost/cost_amount and cleared dividend-paying stock retains Chinese name via event/trades.jsonl
+    const clearedDir = path.join(tmpDir, 'cleared');
+    fs.mkdirSync(clearedDir);
+    const clearedHoldings = path.join(clearedDir, 'holdings.json');
+    const clearedEvents = path.join(clearedDir, 'events.jsonl');
+    const clearedTrades = path.join(clearedDir, 'trades.jsonl');
+    fs.writeFileSync(
+      clearedHoldings,
+      JSON.stringify({
+        as_of: '2026-12-28',
+        cash: 50000.0,
+        etf_code: '515080',
+        etf_name: '中证红利ETF',
+        etf_shares: 10000,
+        etf_price: 1.566,
+        etf_cost: 1.5672,
+        etf_cost_amount: 15672.0,
+        holdings: [
+          { code: '601919', name: '中远海控', shares: 1000, cost: 18.1436, cost_amount: 18143.6, buy_date: '2026-12-08' },
+        ],
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      clearedTrades,
+      JSON.stringify({ date: '2026-12-08', code: '600256', name: '广汇能源', asset_type: 'stock', action: 'buy', shares: 7000, price: 7.09, net_amount: 49667.22 }) + '\n' +
+      JSON.stringify({ date: '2026-12-28', code: '600256', name: '广汇能源', asset_type: 'stock', action: 'sell', shares: 7000, price: 7.2, net_amount: 50337.0 }) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      clearedEvents,
+      JSON.stringify({ code: '515080', name: '中证红利ETF', ex_date: '2026-12-21', booked_on: '2026-12-21', cash_per_share: 0.02, tax_rate: 0.0, net_cash: 200.0, extra_shares: 0 }) + '\n' +
+      JSON.stringify({ code: '600256', ex_date: '2026-12-25', booked_on: '2026-12-25', cash_per_share: 0.21, tax_rate: 0.2, net_cash: 1176.0, extra_shares: 0 }) + '\n' +
+      JSON.stringify({ code: '600566', name: '济川药业', ex_date: '2026-12-26', booked_on: '2026-12-26', cash_per_share: 0.5, tax_rate: 0.2, net_cash: 600.0, extra_shares: 0 }) + '\n',
+      'utf8'
+    );
+    const clearedOut = path.join(clearedDir, 'payload.json');
+    const fdCleared = fs.openSync(clearedOut, 'w');
+    try {
+      execFileSync('python3', ['-I', '-c', pyCode, BUILD_PY_PATH, clearedHoldings, navFile, clearedEvents],
+        { stdio: ['ignore', fdCleared, 'inherit'] });
+    } finally {
+      fs.closeSync(fdCleared);
+    }
+    const payloadCleared = JSON.parse(fs.readFileSync(clearedOut, 'utf8'));
+    approxEqual(payloadCleared.etf.cost, 1.5672, 1e-6, 'etf.cost must prefer etf_cost');
+    approxEqual(payloadCleared.etf.cost_amount, 15672.0, 1e-6, 'etf.cost_amount');
+    approxEqual(payloadCleared.holdings[0].cost_amount, 18143.6, 1e-6, 'holdings[0].cost_amount');
+    assert.strictEqual(payloadCleared.events[0].name, '红利 ETF', 'ETF event name must remain 红利 ETF');
+    assert.strictEqual(payloadCleared.events[1].name, '广汇能源', 'Cleared stock without event name must resolve via trades.jsonl');
+    assert.strictEqual(payloadCleared.events[2].name, '济川药业', 'Cleared stock with event name must keep Chinese name');
+
     // Case G: selection snapshot offline extraction (ignores raw.jsonl, strips industry prefix,
     // Decimal half-up quantization, cycle_peak warning dedup, journal_note extraction, path traversal safety)
     const snapResultsDir = path.join(tmpDir, 'snap_results');
@@ -710,9 +762,14 @@ function assertProductionPaperContract(Lib, paper, holdingsRaw, eventsRaw, label
     1e-6,
     `[${label}] etf dividends_cash`
   );
-  approxEqual(paper.etf.cost, holdingsRaw.etf_price, 1e-6, `[${label}] etf cost`);
+  const expectedEtfCost = holdingsRaw.etf_cost != null ? holdingsRaw.etf_cost : holdingsRaw.etf_price;
+  approxEqual(paper.etf.cost, expectedEtfCost, 1e-6, `[${label}] etf cost`);
   assert.strictEqual(paper.etf.industry, '红利 ETF', `[${label}] etf industry must be 红利 ETF`);
   assert.strictEqual(typeof paper.etf.cost_amount, 'number', `[${label}] etf cost_amount must be number`);
+  const expectedEtfCostAmount = holdingsRaw.etf_cost_amount != null
+    ? holdingsRaw.etf_cost_amount
+    : Math.round(expectedEtfCost * paper.etf.initial_shares * 100) / 100;
+  approxEqual(paper.etf.cost_amount, expectedEtfCostAmount, 1e-6, `[${label}] etf cost_amount`);
   for (let i = 0; i < holdingsRaw.holdings.length; i++) {
     const code = holdingsRaw.holdings[i].code;
     assert.strictEqual(paper.holdings[i].code, code, `[${label}] holdings[${i}].code`);
@@ -730,6 +787,10 @@ function assertProductionPaperContract(Lib, paper, holdingsRaw, eventsRaw, label
     );
     approxEqual(paper.holdings[i].cost, holdingsRaw.holdings[i].cost, 1e-6, `[${label}] cost[${i}]`);
     assert.strictEqual(typeof paper.holdings[i].cost_amount, 'number', `[${label}] cost_amount[${i}]`);
+    const expectedCostAmount = holdingsRaw.holdings[i].cost_amount != null
+      ? holdingsRaw.holdings[i].cost_amount
+      : Math.round(holdingsRaw.holdings[i].cost * paper.holdings[i].initial_shares * 100) / 100;
+    approxEqual(paper.holdings[i].cost_amount, expectedCostAmount, 1e-6, `[${label}] cost_amount[${i}]`);
     assert(typeof paper.holdings[i].industry === 'string' && paper.holdings[i].industry.length > 0, `[${label}] industry[${i}]`);
     assert.strictEqual(typeof paper.holdings[i].industry_code, 'string', `[${label}] industry_code[${i}]`);
     assert.strictEqual(typeof paper.holdings[i].industry_raw, 'string', `[${label}] industry_raw[${i}]`);
@@ -4412,6 +4473,7 @@ async function run() {
           name: '贵州茅台',
           shares: 100,
           cost: 1500.0,
+          cost_amount: 150000.0,
           buy_date: '2026-12-28',
           initial_shares: 100,
           dividends_cash: 0.0,

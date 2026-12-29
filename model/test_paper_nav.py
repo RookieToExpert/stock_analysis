@@ -510,6 +510,104 @@ class PaperNavTests(unittest.TestCase):
         self.assertEqual(self.rows()[-1]["cash"], "140.00")
         self.assertFalse((self.paper / ".paper-nav.pending").exists())
 
+    def test_multi_lot_dividend_tax_brackets_bonus_and_clean_decimal(self):
+        ex_day = "2028-06-15"
+        paper_nav.exchange_cutoff.return_value = ex_day
+        # 3 eligible lots covering 0% (>365d), 10% (31..365d), 20% (<=30d), plus 1 ineligible lot bought on ex_day
+        multi_state = {
+            "as_of": "2028-06-15",
+            "cash": 1000.0,
+            "etf_code": ETF,
+            "etf_name": "中证红利ETF",
+            "etf_shares": 300,
+            "etf_price": 2.0,
+            "etf_cost": 2.0,
+            "etf_cost_amount": 600.0,
+            "etf_buy_date": BASE,
+            "etf_lots": [{"buy_date": BASE, "shares": 300, "cost_amount": 600.0}],
+            "holdings": [
+                {
+                    "code": A,
+                    "name": "测试甲股",
+                    "shares": 4000,
+                    "cost": 10.0,
+                    "cost_amount": 40000.0,
+                    "buy_date": "2027-01-05",
+                    "missed_main_count": 0,
+                    "lots": [
+                        {"buy_date": "2027-01-05", "shares": 1000, "cost_amount": 10000.0},  # >365d -> 0%
+                        {"buy_date": "2028-01-10", "shares": 1000, "cost_amount": 10000.0},  # 157d -> 10%
+                        {"buy_date": "2028-06-01", "shares": 1000, "cost_amount": 10000.0},  # 14d -> 20%
+                        {"buy_date": ex_day, "shares": 1000, "cost_amount": 10000.0},        # bought on ex_day -> excluded
+                    ],
+                },
+            ],
+        }
+        self.holdings_path.write_text(json.dumps(multi_state, ensure_ascii=False), encoding="utf-8")
+        self.raw[A].append((ex_day, 12, 12))
+        self.raw[ETF].append((ex_day, 2.2, 2.2))
+        self.adjusted.append((ex_day, 2.2, 2.2))
+        self.levels[ex_day] = Decimal("1150")
+        self.levels300[ex_day] = Decimal("2150")
+        # 10送1转1派2.1元 -> per_share=0.21 (no binary float tail), bonus=0.2
+        self.add_dividend(A, ex_day, "10送1转1派2.1元")
+
+        self.run_nav(ex_day)
+        raw_events_text = (self.paper / "events.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("0.21000000000000002", raw_events_text)
+        events = self.events()
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        # lot1: 1000*0.21*(1-0)=210.00, lot2: 1000*0.21*0.9=189.00, lot3: 1000*0.21*0.8=168.00 -> sum=567.00
+        # weighted tax_rate: (0 + 0.1 + 0.2) / 3 = 0.1
+        # bonus: 200 + 200 + 200 = 600 (lot4 excluded)
+        self.assertEqual(ev["code"], A)
+        self.assertEqual(ev["name"], "测试甲股")
+        self.assertEqual(ev["ex_date"], ex_day)
+        self.assertEqual(ev["cash_per_share"], 0.21)
+        self.assertEqual(ev["tax_rate"], 0.1)
+        self.assertEqual(ev["net_cash"], 567.0)
+        self.assertEqual(ev["extra_shares"], 600)
+
+        updated = json.loads(self.holdings_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated["cash"], 1567.0)
+        h = updated["holdings"][0]
+        self.assertEqual(h["shares"], 4600)
+        self.assertEqual(h["cost_amount"], 40000.0)
+        self.assertEqual([lot["shares"] for lot in h["lots"]], [1200, 1200, 1200, 1000])
+
+    def test_production_paper_ledger_identity(self):
+        repo_paper = Path(__file__).resolve().parents[1] / "portfolio" / "paper"
+        trades = [
+            json.loads(line)
+            for line in (repo_paper / "trades.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(trades), 19)
+        self.assertTrue(all(t["date"] == "2026-12-08" and t["action"] == "buy" for t in trades))
+        stock_net = sum((Decimal(str(t["net_amount"])) for t in trades if t["asset_type"] == "stock"), Decimal(0))
+        etf_net = sum((Decimal(str(t["net_amount"])) for t in trades if t["asset_type"] == "etf"), Decimal(0))
+        self.assertEqual(stock_net, Decimal("885225.42"))
+        self.assertEqual(etf_net, Decimal("105470.85"))
+        self.assertEqual(stock_net + etf_net, Decimal("990696.27"))
+        self.assertEqual(stock_net + etf_net + Decimal("9303.73"), Decimal("1000000.00"))
+
+        holdings = json.loads((repo_paper / "holdings.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(holdings["holdings"]), 18)
+        stock_cost_amt = sum((Decimal(str(h["cost_amount"])) for h in holdings["holdings"]), Decimal(0))
+        self.assertEqual(stock_cost_amt + Decimal(str(holdings["etf_cost_amount"])), Decimal("990696.27"))
+        self.assertEqual(holdings["etf_cost"], 1.5672)
+        self.assertEqual(holdings["etf_price"], 1.566)
+        self.assertEqual(holdings["cash"], 11825.73)
+
+        events_text = (repo_paper / "events.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("0.21000000000000002", events_text)
+        events = [json.loads(line) for line in events_text.splitlines() if line.strip()]
+        self.assertEqual([(e["code"], e["name"], e["cash_per_share"], e["net_cash"]) for e in events], [
+            ("515080", "中证红利ETF", 0.02, 1346.0),
+            ("600256", "广汇能源", 0.21, 1176.0),
+        ])
+
     def test_pending_dividends_single_and_multi_lot_etf_filtering_and_idempotency(self):
         # 含中文名称、单批持仓、多批次 lots 差别化持有期税率、零股标的及红利 ETF
         c_code = "600002"
