@@ -57,26 +57,49 @@ def load_holdings(path: Path) -> dict:
     raw = json.loads(path.read_text(encoding="utf-8"))
     holdings = []
     for item in raw["holdings"]:
-        holdings.append({
+        entry = {
             "code": str(item["code"]),
             "name": str(item["name"]),
             "shares": int(item["shares"]),
             "cost": float(item["cost"]),
             "buy_date": str(item["buy_date"]),
             "missed_main_count": int(item.get("missed_main_count") or 0),
-        })
+        }
+        if item.get("cost_amount") is not None:
+            entry["cost_amount"] = _money_float(Decimal(str(item["cost_amount"])))
+        holdings.append(entry)
+    etf_cost_raw = raw.get("etf_cost") if raw.get("etf_cost") is not None else raw["etf_price"]
+    etf = {
+        "code": str(raw["etf_code"]),
+        "name": str(raw["etf_name"]),
+        "shares": int(raw["etf_shares"]),
+        "cost": float(etf_cost_raw),
+    }
+    if raw.get("etf_cost_amount") is not None:
+        etf["cost_amount"] = _money_float(Decimal(str(raw["etf_cost_amount"])))
     return {
         "as_of": str(raw.get("as_of", "")),
         "source_result": str(raw.get("source_result") or "").strip(),
         "cash": float(raw["cash"]),
-        "etf": {
-            "code": str(raw["etf_code"]),
-            "name": str(raw["etf_name"]),
-            "shares": int(raw["etf_shares"]),
-            "cost": float(raw["etf_price"]),
-        },
+        "etf": etf,
         "holdings": holdings,
     }
+
+
+def load_trade_names(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    names: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        item = json.loads(line)
+        code = str(item.get("code") or "").strip()
+        name = str(item.get("name") or "").strip()
+        if code and name:
+            names[code] = name
+    return names
 
 
 def load_nav(path: Path) -> list[dict]:
@@ -108,8 +131,11 @@ def load_events(path: Path, name_map: dict[str, str], etf_code: str) -> list[dic
             continue
         item = json.loads(line)
         code = str(item["code"]).strip()
+        explicit_name = str(item.get("name") or "").strip()
         if code == etf_code:
             name = "红利 ETF"
+        elif explicit_name:
+            name = explicit_name
         else:
             name = name_map.get(code, code)
         events.append({
@@ -526,7 +552,8 @@ def build_payload(
     h = load_holdings(holdings_path)
     nav_rows = load_nav(nav_path)
     etf_code = h["etf"]["code"]
-    name_map = {item["code"]: item["name"] for item in h["holdings"]}
+    name_map = load_trade_names(holdings_path.parent / "trades.jsonl")
+    name_map.update({item["code"]: item["name"] for item in h["holdings"]})
     events = load_events(events_path, name_map, etf_code)
     booked_keys = {(ev["code"], ev["ex_date"]) for ev in events}
     if pending_path is not None:
@@ -561,10 +588,18 @@ def build_payload(
         code = item["code"]
         item["initial_shares"] = item["shares"] - extra_shares_by_code.get(code, 0)
         item["dividends_cash"] = _money_float(dividends_cash_by_code.get(code, Decimal("0")))
+        if "cost_amount" not in item:
+            item["cost_amount"] = _money_float(
+                Decimal(str(item["cost"])) * Decimal(item["initial_shares"])
+            )
         item["selection"] = snapshots.get(code)
 
     h["etf"]["initial_shares"] = h["etf"]["shares"] - extra_shares_by_code.get(etf_code, 0)
     h["etf"]["dividends_cash"] = _money_float(dividends_cash_by_code.get(etf_code, Decimal("0")))
+    if "cost_amount" not in h["etf"]:
+        h["etf"]["cost_amount"] = _money_float(
+            Decimal(str(h["etf"]["cost"])) * Decimal(h["etf"]["initial_shares"])
+        )
 
     latest_nav = nav_rows[-1] if nav_rows else None
     inception_date = nav_rows[0]["date"] if nav_rows else h["as_of"]

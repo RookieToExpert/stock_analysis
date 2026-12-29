@@ -120,6 +120,25 @@ def _trim_decimal(value):
     return Decimal(text)
 
 
+def _clean_float(value, places=None):
+    dec = number(value)
+    if places is not None:
+        dec = dec.quantize(Decimal("1").scaleb(-places), rounding=ROUND_HALF_UP)
+    return float(_trim_decimal(dec))
+
+
+def _decimal_plan_terms(text):
+    """用 Decimal 解析 '10送1转2派3元' -> (每股现金 Decimal, 每股送转 Decimal)，避免二进制浮点尾数。"""
+    m = score.PLAN.match(text or "")
+    if not m or not any(m.group(i) for i in (2, 3, 4)):
+        return None
+    base = number(m.group(1))
+    if base <= 0:
+        return None
+    send, conv, cash = (number(m.group(i) or 0) for i in (2, 3, 4))
+    return _trim_decimal(cash / base), _trim_decimal((send + conv) / base)
+
+
 class _TableParser(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -372,16 +391,81 @@ def equity_distributions(code, buy, day, *, dividend_cache=None):
         if dividend_cache is not None:
             dividend_cache[code] = rows
     terms_by_day = defaultdict(set)
-    for ex, cash, bonus in score.ex_events(rows):
-        if max(BASE, buy) < ex <= day:
-            terms_by_day[ex].add((number(cash), number(bonus)))
     for row in rows:
         ex = (row.get("EX_DIVIDEND_DATE") or "")[:10]
-        if (max(BASE, buy) < ex <= day and row.get("ASSIGN_PROGRESS") == "实施方案"
-                and not score.plan_terms(row.get("IMPL_PLAN_PROFILE"))):
-            raise ValueError(f"{code} {ex} 的分红方案无法解析")
+        if row.get("ASSIGN_PROGRESS") != "实施方案" or len(ex) != 10:
+            continue
+        if max(BASE, buy) < ex <= day:
+            terms = _decimal_plan_terms(row.get("IMPL_PLAN_PROFILE"))
+            if terms is None:
+                raise ValueError(f"{code} {ex} 的分红方案无法解析")
+            terms_by_day[ex].add(terms)
     for ex, terms in sorted(terms_by_day.items()):
-        yield ex, sum(cash for cash, _ in terms), sum(bonus for _, bonus in terms)
+        yield (
+            ex,
+            _trim_decimal(sum((cash for cash, _ in terms), Decimal(0))),
+            _trim_decimal(sum((bonus for _, bonus in terms), Decimal(0))),
+        )
+
+
+def _entry_lots(entry):
+    if isinstance(entry.get("lots"), list):
+        return entry["lots"]
+    return [entry]
+
+
+def _sync_entry_shares(entry):
+    if isinstance(entry.get("lots"), list):
+        entry["shares"] = sum(int(lot["shares"]) for lot in entry["lots"])
+
+
+def _distribute_extra_shares(lots, extra, ex_date):
+    if extra <= 0:
+        return
+    eligible = [
+        lot for lot in lots
+        if int(lot["shares"]) > 0 and max(BASE, lot["buy_date"]) < ex_date
+    ]
+    total = sum(int(lot["shares"]) for lot in eligible)
+    if total <= 0:
+        return
+    quotas = [Decimal(extra) * Decimal(int(lot["shares"])) / Decimal(total) for lot in eligible]
+    floors = [int(q) for q in quotas]
+    rem = extra - sum(floors)
+    order = sorted(range(len(eligible)), key=lambda i: (quotas[i] - floors[i], -i), reverse=True)
+    for idx in order[:rem]:
+        floors[idx] += 1
+    for lot, add in zip(eligible, floors):
+        lot["shares"] = int(lot["shares"]) + add
+
+
+def _fifo_deduct_lots(lots, sell_shares, label):
+    remaining = int(sell_shares)
+    if remaining <= 0:
+        raise ValueError(f"{label} 卖出股数必须为正整数")
+    total_avail = sum(int(lot["shares"]) for lot in lots)
+    if remaining > total_avail:
+        raise ValueError(f"{label} 卖出 {remaining} 超过当前持仓 {total_avail}")
+    updated = []
+    for lot in lots:
+        lot_shares = int(lot["shares"])
+        if lot_shares <= 0:
+            continue
+        if remaining == 0:
+            updated.append(dict(lot))
+            continue
+        if remaining >= lot_shares:
+            remaining -= lot_shares
+            continue
+        kept_shares = lot_shares - remaining
+        kept_cost = money(number(lot["cost_amount"]) * Decimal(kept_shares) / Decimal(lot_shares))
+        updated.append({
+            "buy_date": lot["buy_date"],
+            "shares": kept_shares,
+            "cost_amount": float(kept_cost),
+        })
+        remaining = 0
+    return updated
 
 
 def apply_distributions(
@@ -398,27 +482,69 @@ def apply_distributions(
     recorded = {(event["code"], event["ex_date"]) for event in history}
     events = []
 
-    def book(code, ex, per_share, shares, bonus, tax):
-        key = code, ex
-        if key in recorded:
-            return 0
-        net = money(shares * per_share * (1 - tax))
-        extra = int(shares * bonus)
-        events.append({"code": code, "ex_date": ex, "booked_on": day,
-                       "cash_per_share": float(per_share), "tax_rate": float(tax),
-                       "net_cash": float(net), "extra_shares": extra})
-        recorded.add(key)
-        return extra
+    by_code = {}
+    for entry in state["holdings"]:
+        by_code.setdefault(entry["code"], []).append(entry)
 
-    for lot in state["holdings"]:
-        buy = lot["buy_date"]
+    for code, entries in by_code.items():
+        lot_refs = []
+        for entry in entries:
+            for lot in _entry_lots(entry):
+                if int(lot["shares"]) > 0:
+                    lot_refs.append((entry, lot))
+        if not lot_refs:
+            continue
+        min_buy = min(lot["buy_date"] for _, lot in lot_refs)
+        name = next((str(e.get("name") or "").strip() for e in entries if str(e.get("name") or "").strip()), code)
         for ex, per_share, bonus in equity_distributions(
-            lot["code"], buy, day, dividend_cache=dividend_cache
+            code, min_buy, day, dividend_cache=dividend_cache
         ):
-            tax = number(dividend_tax_rate(date.fromisoformat(buy), date.fromisoformat(ex)))
-            lot["shares"] += book(lot["code"], ex, per_share, lot["shares"], bonus, tax)
+            key = (code, ex)
+            if key in recorded:
+                continue
+            eligible = [
+                (entry, lot)
+                for entry, lot in lot_refs
+                if int(lot["shares"]) > 0 and max(BASE, lot["buy_date"]) < ex
+            ]
+            if not eligible:
+                continue
+            ex_day = date.fromisoformat(ex)
+            total_pre_shares = 0
+            total_net = Decimal(0)
+            total_extra = 0
+            weighted_tax_num = Decimal(0)
+            pending_extra = []
+            for entry, lot in eligible:
+                shares = int(lot["shares"])
+                buy_day = date.fromisoformat(lot["buy_date"])
+                lot_tax = number(dividend_tax_rate(buy_day, ex_day))
+                lot_net = money(Decimal(shares) * per_share * (Decimal(1) - lot_tax))
+                lot_extra = int(Decimal(shares) * bonus)
+                total_pre_shares += shares
+                total_net += lot_net
+                total_extra += lot_extra
+                weighted_tax_num += Decimal(shares) * lot_tax
+                pending_extra.append((entry, lot, lot_extra))
+            for entry, lot, lot_extra in pending_extra:
+                if lot_extra:
+                    lot["shares"] = int(lot["shares"]) + lot_extra
+                    _sync_entry_shares(entry)
+            weighted_tax = _clean_float(weighted_tax_num / Decimal(total_pre_shares), places=6)
+            events.append({
+                "code": code,
+                "name": name,
+                "ex_date": ex,
+                "booked_on": day,
+                "cash_per_share": _clean_float(per_share),
+                "tax_rate": weighted_tax,
+                "net_cash": float(money(total_net)),
+                "extra_shares": total_extra,
+            })
+            recorded.add(key)
 
     etf = state["etf_code"]
+    etf_name = str(state.get("etf_name") or "").strip() or etf
     if official_cache is not None and etf in official_cache:
         official_rows = official_cache[etf]
     else:
@@ -431,7 +557,32 @@ def apply_distributions(
         if BASE < ex <= day:
             official_by_day[ex] += amount
     for ex, amount in sorted(official_by_day.items()):
-        book(etf, ex, amount, state["etf_shares"], 0, 0)
+        key = (etf, ex)
+        if key in recorded:
+            continue
+        if isinstance(state.get("etf_lots"), list):
+            eligible_etf_shares = sum(
+                int(lot["shares"])
+                for lot in state["etf_lots"]
+                if int(lot["shares"]) > 0 and max(BASE, lot["buy_date"]) < ex
+            )
+        else:
+            etf_buy = state.get("etf_buy_date") or BASE
+            eligible_etf_shares = int(state["etf_shares"]) if max(BASE, etf_buy) < ex else 0
+        if eligible_etf_shares <= 0:
+            continue
+        net = money(Decimal(eligible_etf_shares) * amount)
+        events.append({
+            "code": etf,
+            "name": etf_name,
+            "ex_date": ex,
+            "booked_on": day,
+            "cash_per_share": _clean_float(amount),
+            "tax_rate": 0.0,
+            "net_cash": float(net),
+            "extra_shares": 0,
+        })
+        recorded.add(key)
     _compare_etf_distribution(etf, etf_bars, day, official_by_day.get(day), adjusted_cache)
 
     if events:
@@ -445,11 +596,158 @@ def rewind_distributions(state, history, day):
     later = [event for event in history if event["ex_date"] > day]
     shares = defaultdict(int)
     for event in later:
-        shares[event["code"]] += event["extra_shares"]
-    for lot in state["holdings"]:
-        lot["shares"] -= shares[lot["code"]]
+        shares[event["code"]] += int(event["extra_shares"])
+    for entry in state["holdings"]:
+        delta = shares[entry["code"]]
+        if not delta:
+            continue
+        if isinstance(entry.get("lots"), list):
+            remaining = delta
+            for lot in reversed(entry["lots"]):
+                take = min(int(lot["shares"]), remaining)
+                lot["shares"] = int(lot["shares"]) - take
+                remaining -= take
+                if remaining == 0:
+                    break
+            _sync_entry_shares(entry)
+        else:
+            entry["shares"] -= delta
     state["cash"] = float(money(number(state["cash"]) - sum(
         number(event["net_cash"]) for event in later)))
+
+
+def read_trades(path):
+    if not path.exists():
+        return []
+    trades = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line:
+            trades.append(json.loads(line))
+    return trades
+
+
+def reconstruct_state(current_state, trades, history, target_day):
+    """结合 trades.jsonl 与 events.jsonl，按时间序确定性正向重放至 target_day 收盘后的持仓与现金。"""
+    trade_cash_delta = Decimal(0)
+    for tr in trades:
+        net = money(tr["net_amount"])
+        if tr["action"] == "buy":
+            trade_cash_delta -= net
+        elif tr["action"] == "sell":
+            trade_cash_delta += net
+        else:
+            raise ValueError(f"未知交易动作: {tr['action']}")
+    event_cash_delta = sum((money(ev["net_cash"]) for ev in history), Decimal(0))
+    cash = money(number(current_state["cash"]) - trade_cash_delta - event_cash_delta)
+
+    etf_code = current_state["etf_code"]
+    etf_name = current_state.get("etf_name") or etf_code
+    etf_price = current_state.get("etf_price", 0.0)
+    etf_lots = []
+    stock_positions = {}
+
+    events_by_day = defaultdict(list)
+    for ev in history:
+        if ev["ex_date"] <= target_day:
+            events_by_day[ev["ex_date"]].append(ev)
+
+    trades_by_day = defaultdict(list)
+    for tr in trades:
+        if tr["date"] <= target_day:
+            trades_by_day[tr["date"]].append(tr)
+
+    all_days = sorted(set(events_by_day.keys()) | set(trades_by_day.keys()))
+    for d in all_days:
+        # 1. 同日先执行开盘除权分红送转（仅作用于 buy_date < d 的有效批次）
+        for ev in events_by_day.get(d, ()):
+            cash = money(cash + number(ev["net_cash"]))
+            extra = int(ev.get("extra_shares") or 0)
+            if extra > 0:
+                code = ev["code"]
+                if code == etf_code:
+                    _distribute_extra_shares(etf_lots, extra, d)
+                elif code in stock_positions:
+                    _distribute_extra_shares(stock_positions[code]["lots"], extra, d)
+
+        # 2. 同日后执行盘中买卖成交
+        for tr in trades_by_day.get(d, ()):
+            action = tr["action"]
+            code = tr["code"]
+            asset_type = tr.get("asset_type") or ("etf" if code == etf_code else "stock")
+            shares = int(tr["shares"])
+            net = money(tr["net_amount"])
+            if action == "buy":
+                cash = money(cash - net)
+                lot = {"buy_date": d, "shares": shares, "cost_amount": float(net)}
+                if asset_type == "etf":
+                    etf_lots.append(lot)
+                    etf_price = float(tr["price"])
+                else:
+                    pos = stock_positions.setdefault(
+                        code,
+                        {"code": code, "name": tr.get("name") or code, "lots": []},
+                    )
+                    if tr.get("name"):
+                        pos["name"] = tr["name"]
+                    pos["lots"].append(lot)
+            elif action == "sell":
+                cash = money(cash + net)
+                if asset_type == "etf":
+                    etf_lots = _fifo_deduct_lots(etf_lots, shares, f"ETF {code}")
+                    etf_price = float(tr["price"])
+                else:
+                    if code not in stock_positions:
+                        raise ValueError(f"回放时缺少卖出标的持仓: {code}")
+                    stock_positions[code]["lots"] = _fifo_deduct_lots(
+                        stock_positions[code]["lots"], shares, f"股票 {code}"
+                    )
+                    if not stock_positions[code]["lots"]:
+                        del stock_positions[code]
+
+    holdings = []
+    for pos in stock_positions.values():
+        lots = pos["lots"]
+        total_shares = sum(int(lot["shares"]) for lot in lots)
+        if total_shares <= 0:
+            continue
+        total_cost = money(sum((number(lot["cost_amount"]) for lot in lots), Decimal(0)))
+        avg_cost = float((total_cost / Decimal(total_shares)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+        holdings.append({
+            "code": pos["code"],
+            "name": pos["name"],
+            "shares": total_shares,
+            "cost": avg_cost,
+            "cost_amount": float(total_cost),
+            "buy_date": min(lot["buy_date"] for lot in lots),
+            "missed_main_count": 0,
+            "lots": lots,
+        })
+
+    etf_shares = sum(int(lot["shares"]) for lot in etf_lots)
+    if etf_shares > 0:
+        etf_cost_amount = money(sum((number(lot["cost_amount"]) for lot in etf_lots), Decimal(0)))
+        etf_cost = float((etf_cost_amount / Decimal(etf_shares)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+        etf_buy_date = min(lot["buy_date"] for lot in etf_lots)
+    else:
+        etf_cost_amount = Decimal("0.00")
+        etf_cost = 0.0
+        etf_buy_date = ""
+
+    rebuilt = dict(current_state)
+    rebuilt.update({
+        "cash": float(cash),
+        "etf_code": etf_code,
+        "etf_name": etf_name,
+        "etf_shares": etf_shares,
+        "etf_price": etf_price,
+        "etf_cost": etf_cost,
+        "etf_cost_amount": float(etf_cost_amount),
+        "etf_buy_date": etf_buy_date,
+        "etf_lots": etf_lots,
+        "holdings": holdings,
+    })
+    return rebuilt
 
 
 def bench300_columns(level, base_level, nav):
@@ -461,8 +759,8 @@ def nav_row(day, state, bars, level, level300, base=None):
     def price(code):
         return close_on(bars[code], code, day, exact=day == BASE)
 
-    stock = money(sum(lot["shares"] * price(lot["code"]) for lot in state["holdings"]))
-    etf = money(state["etf_shares"] * price(state["etf_code"]))
+    stock = money(sum((lot["shares"] * price(lot["code"]) for lot in state["holdings"] if lot["shares"] > 0), Decimal(0)))
+    etf = money(state["etf_shares"] * price(state["etf_code"])) if state["etf_shares"] > 0 else Decimal("0.00")
     cash = money(state["cash"])
     total = positive(stock + etf + cash, "模拟盘总资产")
     nav = total / number(base["total"]) if base else Decimal(1)
@@ -602,10 +900,27 @@ class PartialUpdateError(RuntimeError):
         self.last_written = last_written
 
 
-def load_bars(state):
-    codes = [state["etf_code"], *(lot["code"] for lot in state["holdings"])]
+def _active_codes(state):
+    codes = []
+    if int(state.get("etf_shares") or 0) > 0:
+        codes.append(state["etf_code"])
+    for lot in state["holdings"]:
+        if int(lot["shares"]) > 0:
+            codes.append(lot["code"])
+    return list(dict.fromkeys(codes))
+
+
+def load_bars(state, *, extra_codes=()):
+    codes = [state["etf_code"], *(lot["code"] for lot in state["holdings"] if int(lot["shares"]) > 0), *extra_codes]
     return {code: {day: close for day, close, _ in tencent.daily(code)}
             for code in dict.fromkeys(codes)}
+
+
+def _ensure_bars(bars, codes):
+    for code in dict.fromkeys(codes):
+        if code not in bars:
+            bars[code] = {day: close for day, close, _ in tencent.daily(code)}
+    return bars
 
 
 def _clean_plan_decimal(value):
@@ -922,6 +1237,7 @@ def update(
         finish_update(journal, directory_fd)
     nav_file = paper / "nav.csv"
     event_file = paper / "events.jsonl"
+    trade_file = paper / "trades.jsonl"
     state = json.loads((paper / "holdings.json").read_bytes())
     fields, rows = read_nav(nav_file)
     if requested in rows:
@@ -932,18 +1248,47 @@ def update(
         raise ValueError(f"{requested} 尚无完整收盘行情")
     if requested < BASE:
         raise ValueError(f"估值日早于建仓日 {BASE}")
-    if bars is None:
-        bars = load_bars(state)
     day = requested
     if rows and BASE not in rows:
         raise ValueError("净值流水缺少建仓行")
 
+    history = read_events(event_file)
+    if not rows and history:
+        raise ValueError("事件流水已有入账记录，缺少建仓净值")
+    trades = read_trades(trade_file)
+    backfill = bool(rows and day < max(rows))
+    has_future_trades = any(tr["date"] > day for tr in trades)
+    historical = backfill or has_future_trades
+
+    if trades and historical:
+        eval_state = reconstruct_state(state, trades, history, day)
+    else:
+        eval_state = state
+    if not rows:
+        if trades and any(tr["date"] > BASE for tr in trades):
+            base_state = reconstruct_state(state, trades, history, BASE)
+        else:
+            base_state = state
+    else:
+        base_state = None
+
+    needed_codes = _active_codes(eval_state)
+    if base_state is not None:
+        needed_codes = list(dict.fromkeys([*needed_codes, *_active_codes(base_state)]))
+    if day != BASE and eval_state["etf_code"] not in needed_codes and int(eval_state.get("etf_shares") or 0) > 0:
+        needed_codes.insert(0, eval_state["etf_code"])
+
+    if bars is None:
+        bars = _ensure_bars({}, needed_codes)
+    else:
+        _ensure_bars(bars, needed_codes)
+
     etf_official_cache = official_cache if official_cache is not None else {}
     target_covered_day = covered_day or day
     if day != BASE:
-        for code, prices in bars.items():
-            close_on(prices, code, day)
-        etf_code = state["etf_code"]
+        for code in _active_codes(eval_state):
+            close_on(bars[code], code, day)
+        etf_code = eval_state["etf_code"]
         if etf_code not in etf_official_cache:
             etf_official_cache[etf_code] = official_etf_dividends(
                 etf_code, covered_day=target_covered_day
@@ -956,22 +1301,19 @@ def update(
     if missing:
         fill_bench300(rows, missing, levels300)
     base = rows.get(BASE)
-    initial = None if base else nav_row(BASE, state, bars, levels[BASE], levels300[BASE])
-    history = read_events(event_file)
-    if not rows and history:
-        raise ValueError("事件流水已有入账记录，缺少建仓净值")
-    backfill = bool(rows and day < max(rows))
-    if backfill:
-        rewind_distributions(state, history, day)
+    initial = None if base else nav_row(BASE, base_state, bars, levels[BASE], levels300[BASE])
+    if backfill and not trades:
+        rewind_distributions(eval_state, history, day)
+    etf_bars = bars.get(eval_state["etf_code"], {})
     events = [] if day == BASE else apply_distributions(
-        state, bars[state["etf_code"]], day, history,
+        eval_state, etf_bars, day, history,
         official_cache=etf_official_cache, adjusted_cache=adjusted_cache,
         dividend_cache=dividend_cache,
         covered_day=target_covered_day,
     )
-    if backfill and events:
+    if historical and events:
         raise ValueError("历史估值发现未入账分红，现有流水无法还原该日持仓")
-    latest = initial if day == BASE else nav_row(day, state, bars, levels[day], levels300[day], base or initial)
+    latest = initial if day == BASE else nav_row(day, eval_state, bars, levels[day], levels300[day], base or initial)
 
     new_rows = []
     if initial and day != BASE:
@@ -992,7 +1334,7 @@ def update(
             "offset": event_size,
             "text": "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events),
         }
-        updates["holdings.json"] = {"text": dump(state)}
+        updates["holdings.json"] = {"text": dump(eval_state)}
     write_update(journal, updates, directory_fd)
     return day
 
