@@ -8,6 +8,7 @@ on:
       - 'portfolio/paper/holdings.json'
       - 'portfolio/paper/nav.csv'
       - 'portfolio/paper/events.jsonl'
+      - 'portfolio/paper/trades.jsonl'
       - 'portfolio/paper/pending_dividends.json'
       - '.github/workflows/site.yml'
   workflow_dispatch:

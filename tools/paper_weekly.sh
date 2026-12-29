@@ -6,7 +6,9 @@ mkdir -p "$log_dir"
 exec >> "$log_dir/weekly.log" 2>&1
 printf '\n[%s] 更新模拟盘周净值\n' "$(date -u +'%FT%TZ')"
 
-cd /home/ecs-user/stock_analysis
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT"
 git pull --rebase
 # 追赶模式中途失败（例如基准点位还没发布）仍会写入前面的交易日，
 # 此时照样提交已写入的部分，否则下一次 git pull --rebase 会撞上未提交改动而整体失败。
@@ -19,15 +21,27 @@ if [[ -z "$nav_date" ]]; then
 fi
 printf '估值日 %s（退出码 %s）\n' "$nav_date" "$nav_status"
 python3 -I site/build_data.py
-git add -- portfolio/paper site/data.js
-if git diff --cached --quiet -- portfolio/paper site/data.js; then
+stage_files=(
+    portfolio/paper/holdings.json
+    portfolio/paper/nav.csv
+    portfolio/paper/events.jsonl
+    portfolio/paper/weekly.md
+    site/data.js
+)
+for opt_file in portfolio/paper/trades.jsonl portfolio/paper/pending_dividends.json; do
+    if [[ -e "$opt_file" ]] || git ls-files --error-unmatch -- "$opt_file" >/dev/null 2>&1; then
+        stage_files+=("$opt_file")
+    fi
+done
+git add -- "${stage_files[@]}"
+if git diff --cached --quiet -- "${stage_files[@]}"; then
     :
 else
     diff_status=$?
     if [[ "$diff_status" -ne 1 ]]; then
         exit "$diff_status"
     fi
-    git commit --only -m "paper: daily NAV $nav_date" -- portfolio/paper site/data.js
+    git commit --only -m "paper: daily NAV $nav_date" -- "${stage_files[@]}"
 fi
 git push
 exit "$nav_status"

@@ -7,3 +7,5 @@ results/2026-11-05/
 results/*/inputs.jsonl
 data/
 results/*/universe_tencent_pages.jsonl
+.paper-nav.pending
+.paper-nav.tmp

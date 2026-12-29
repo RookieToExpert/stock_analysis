@@ -9,7 +9,8 @@ window.PAPER = {
     "code": "515080",
     "name": "中证红利ETF",
     "shares": 67300,
-    "cost": 1.566,
+    "cost": 1.5672,
+    "cost_amount": 105470.85,
     "initial_shares": 67300,
     "dividends_cash": 1346.0
   },
@@ -20,6 +21,7 @@ window.PAPER = {
       "shares": 2700,
       "cost": 18.1436,
       "buy_date": "2026-12-08",
+      "cost_amount": 48987.72,
       "initial_shares": 2700,
       "dividends_cash": 0.0
     },
@@ -29,6 +31,7 @@ window.PAPER = {
       "shares": 1500,
       "cost": 32.4243,
       "buy_date": "2026-12-08",
+      "cost_amount": 48636.45,
       "initial_shares": 1500,
       "dividends_cash": 0.0
     },
@@ -38,6 +41,7 @@ window.PAPER = {
       "shares": 1700,
       "cost": 29.332,
       "buy_date": "2026-12-08",
+      "cost_amount": 49864.37,
       "initial_shares": 1700,
       "dividends_cash": 0.0
     },
@@ -47,6 +51,7 @@ window.PAPER = {
       "shares": 1700,
       "cost": 28.5414,
       "buy_date": "2026-12-08",
+      "cost_amount": 48520.36,
       "initial_shares": 1700,
       "dividends_cash": 0.0
     },
@@ -56,6 +61,7 @@ window.PAPER = {
       "shares": 3200,
       "cost": 15.3515,
       "buy_date": "2026-12-08",
+      "cost_amount": 49124.81,
       "initial_shares": 3200,
       "dividends_cash": 0.0
     },
@@ -65,6 +71,7 @@ window.PAPER = {
       "shares": 1800,
       "cost": 26.9402,
       "buy_date": "2026-12-08",
+      "cost_amount": 48492.34,
       "initial_shares": 1800,
       "dividends_cash": 0.0
     },
@@ -74,6 +81,7 @@ window.PAPER = {
       "shares": 3300,
       "cost": 14.9412,
       "buy_date": "2026-12-08",
+      "cost_amount": 49305.95,
       "initial_shares": 3300,
       "dividends_cash": 0.0
     },
@@ -83,6 +91,7 @@ window.PAPER = {
       "shares": 3800,
       "cost": 13.0198,
       "buy_date": "2026-12-08",
+      "cost_amount": 49475.08,
       "initial_shares": 3800,
       "dividends_cash": 0.0
     },
@@ -92,6 +101,7 @@ window.PAPER = {
       "shares": 2300,
       "cost": 21.4261,
       "buy_date": "2026-12-08",
+      "cost_amount": 49279.93,
       "initial_shares": 2300,
       "dividends_cash": 0.0
     },
@@ -101,6 +111,7 @@ window.PAPER = {
       "shares": 11100,
       "cost": 4.4734,
       "buy_date": "2026-12-08",
+      "cost_amount": 49654.21,
       "initial_shares": 11100,
       "dividends_cash": 0.0
     },
@@ -110,6 +121,7 @@ window.PAPER = {
       "shares": 1400,
       "cost": 35.1163,
       "buy_date": "2026-12-08",
+      "cost_amount": 49162.84,
       "initial_shares": 1400,
       "dividends_cash": 0.0
     },
@@ -119,6 +131,7 @@ window.PAPER = {
       "shares": 2000,
       "cost": 24.5984,
       "buy_date": "2026-12-08",
+      "cost_amount": 49196.87,
       "initial_shares": 2000,
       "dividends_cash": 0.0
     },
@@ -128,6 +141,7 @@ window.PAPER = {
       "shares": 900,
       "cost": 54.2206,
       "buy_date": "2026-12-08",
+      "cost_amount": 48798.57,
       "initial_shares": 900,
       "dividends_cash": 0.0
     },
@@ -137,6 +151,7 @@ window.PAPER = {
       "shares": 9400,
       "cost": 5.294,
       "buy_date": "2026-12-08",
+      "cost_amount": 49763.29,
       "initial_shares": 9400,
       "dividends_cash": 0.0
     },
@@ -146,6 +161,7 @@ window.PAPER = {
       "shares": 1800,
       "cost": 27.1704,
       "buy_date": "2026-12-08",
+      "cost_amount": 48906.66,
       "initial_shares": 1800,
       "dividends_cash": 0.0
     },
@@ -155,6 +171,7 @@ window.PAPER = {
       "shares": 3500,
       "cost": 14.0005,
       "buy_date": "2026-12-08",
+      "cost_amount": 49001.72,
       "initial_shares": 3500,
       "dividends_cash": 0.0
     },
@@ -164,6 +181,7 @@ window.PAPER = {
       "shares": 4700,
       "cost": 10.5079,
       "buy_date": "2026-12-08",
+      "cost_amount": 49387.02,
       "initial_shares": 4700,
       "dividends_cash": 0.0
     },
@@ -173,6 +191,7 @@ window.PAPER = {
       "shares": 7000,
       "cost": 7.0953,
       "buy_date": "2026-12-08",
+      "cost_amount": 49667.23,
       "initial_shares": 7000,
       "dividends_cash": 1176.0
     }
@@ -405,7 +424,7 @@ window.PAPER = {
       "name": "广汇能源",
       "ex_date": "2026-12-25",
       "booked_on": "2026-12-25",
-      "cash_per_share": 0.21000000000000002,
+      "cash_per_share": 0.21,
       "tax_rate": 0.2,
       "net_cash": 1176.0,
       "extra_shares": 0
@@ -426,5 +445,5 @@ window.PAPER = {
     "bench300_nav": 0.9729,
     "excess300": 0.06585
   },
-  "content_hash": "c4abdf786fd5c2194998b64ff272d9f46d570a402dd840d1c4bd16d0b08cf27d"
+  "content_hash": "39a45205f219cd26abf2c2e00ae35a3aff28410fd3547c72aec303d79e5c3185"
 };
