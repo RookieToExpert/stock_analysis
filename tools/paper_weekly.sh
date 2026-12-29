@@ -14,10 +14,16 @@ nav_status=0
 nav_date=$(env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
     -u ALL_PROXY -u all_proxy -u STOCK_PROXY python3 model/paper_nav.py) || nav_status=$?
 if [[ -z "$nav_date" ]]; then
-    printf '本次未写入任何估值日，退出码 %s\n' "$nav_status"
+    printf '本次未写入任何估值日，退出码 %s，尝试独立刷新待除息预告\n' "$nav_status"
+    env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+        -u ALL_PROXY -u all_proxy -u STOCK_PROXY python3 model/paper_nav.py --refresh-pending || true
+else
+    printf '估值日 %s（退出码 %s）\n' "$nav_date" "$nav_status"
+fi
+changed_files=$(git status --porcelain -- portfolio/paper/nav.csv portfolio/paper/pending_dividends.json)
+if [[ -z "$nav_date" && -z "$changed_files" ]]; then
     exit "$nav_status"
 fi
-printf '估值日 %s（退出码 %s）\n' "$nav_date" "$nav_status"
 python3 -I site/build_data.py
 git add -- portfolio/paper site/data.js
 if git diff --cached --quiet -- portfolio/paper site/data.js; then
@@ -27,7 +33,12 @@ else
     if [[ "$diff_status" -ne 1 ]]; then
         exit "$diff_status"
     fi
-    git commit --only -m "paper: daily NAV $nav_date" -- portfolio/paper site/data.js
+    if git diff --cached --quiet -- portfolio/paper/nav.csv; then
+        commit_msg="paper: refresh pending dividends"
+    else
+        commit_msg="paper: daily NAV ${nav_date:-update}"
+    fi
+    git commit --only -m "$commit_msg" -- portfolio/paper site/data.js
 fi
 git push
 exit "$nav_status"

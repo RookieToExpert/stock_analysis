@@ -4303,6 +4303,115 @@ async function run() {
     assert.strictEqual(ddBooked.paperEstimated, true);
   }
 
+  // 34. Upcoming dividends (ex_date > todayStr): resolveUpcomingDividends, section rendering,
+  // strict isolation from today's ex-div gap protection, and full lifecycle transition
+  {
+    const dayBefore = new Date('2026-12-27T10:30:00+08:00');
+    const exDivToday = new Date('2026-12-28T10:30:00+08:00');
+    const upcomingPaper = {
+      initial_capital: 1000000,
+      cash: 20000,
+      etf: { code: '515080', name: '中证红利ETF', shares: 100000, cost: 1.60, initial_shares: 100000, dividends_cash: 0 },
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 50000, cost: 15.6, buy_date: '2026-12-08', initial_shares: 50000, dividends_cash: 0 },
+        { code: '600566', name: '济川药业', shares: 0, cost: 32.0, buy_date: '2026-12-08', initial_shares: 0, dividends_cash: 0 },
+      ],
+      nav: [
+        { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, bench300_nav: 1.0 },
+        { date: '2026-12-24', total: 1050000, nav: 1.05, bench_nav: 1.02, bench300_nav: 1.01 },
+        { date: '2026-12-25', total: 1040000, nav: 1.04, bench_nav: 1.015, bench300_nav: 1.005 },
+      ],
+      events: [],
+      pending_events: [
+        // Unsorted order to verify (ex_date, code) ascending sort
+        { code: '515080', name: '红利 ETF', ex_date: '2026-12-30', cash_per_share: 0.02, tax_rate: 0.0, net_cash: 2000, extra_shares: 0 },
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 5000 },
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 5000 }, // duplicate
+        { code: '600566', name: '济川药业', ex_date: '2026-12-29', cash_per_share: 0.5, tax_rate: 0.2, net_cash: 0, extra_shares: 0 }, // cleared (shares=0)
+        { code: '999999', name: '非持仓', ex_date: '2026-12-29', cash_per_share: 1.0, tax_rate: 0.2, net_cash: 100, extra_shares: 0 }, // not held
+      ],
+    };
+
+    // (1) On 2026-12-27 (ex_date > todayStr): resolved as upcoming, sorted by (ex_date, code) asc
+    const upcomingList = Lib.resolveUpcomingDividends(upcomingPaper, dayBefore);
+    assert.strictEqual(upcomingList.length, 2, 'resolveUpcomingDividends must return held unbooked future events');
+    assert.strictEqual(upcomingList[0].code, '601919');
+    assert.strictEqual(upcomingList[0].ex_date, '2026-12-28');
+    assert.strictEqual(upcomingList[1].code, '515080');
+    assert.strictEqual(upcomingList[1].ex_date, '2026-12-30');
+
+    // Render upcoming section with empty booked events & non-empty booked events
+    const divUpcomingOnly = Lib.renderDividendsSection([], { pendingEvents: [], upcomingEvents: upcomingList });
+    assert.strictEqual(divUpcomingOnly.isEmpty, true, 'upcoming dividends must not make booked isEmpty false');
+    assert(divUpcomingOnly.html.includes('dividends-upcoming'), 'must render .dividends-upcoming container');
+    assert(divUpcomingOnly.html.includes('近期分红预告'), 'must include 近期分红预告 heading');
+    assert(divUpcomingOnly.html.includes('按当前持仓测算，除息日收盘后自动入账'), 'must include upcoming disclaimer note');
+    assert(divUpcomingOnly.html.includes('+5,000'), 'must format positive bonus shares');
+    assert(divUpcomingOnly.html.includes('<td class="col-num">--</td>'), 'must render -- when extra_shares is 0');
+    assert(divUpcomingOnly.html.indexOf('601919') < divUpcomingOnly.html.indexOf('515080'), 'upcoming rows must be ordered by (ex_date, code) asc');
+
+    const divNoUpcoming = Lib.renderDividendsSection([], { pendingEvents: [], upcomingEvents: [] });
+    assert(!divNoUpcoming.html.includes('dividends-upcoming'), 'must not render empty upcoming container when none');
+
+    // (2) Future pending_events must NOT trigger today's ex-div banner or block daily estimate / drawdown
+    assert.strictEqual(Lib.resolvePendingEvents(upcomingPaper, dayBefore).length, 0,
+      'future pending_events must not trigger resolvePendingEvents');
+    const preDayQuotes = {
+      '601919': { code: '601919', name: '中远海控', price: 14.0, prevClose: 15.6, changePct: 14.0 / 15.6 - 1, timestamp: '20261227103000' },
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.60, prevClose: 1.60, changePct: 0, timestamp: '20261227103000' },
+      '510300': { code: '510300', name: '沪深300ETF', price: 4.05, prevClose: 4.05, changePct: 0, timestamp: '20261227103000' },
+    };
+    const preDayPort = Lib.computePortfolio(upcomingPaper, preDayQuotes, dayBefore);
+    const sinceBeforeEx = Lib.buildSinceSeries(upcomingPaper, preDayPort, dayBefore);
+    assert.strictEqual(sinceBeforeEx.points.length, 4, 'future pending_events must not block buildSinceSeries estimate');
+    assert.strictEqual(sinceBeforeEx.points[3].isEstimated, true);
+    for (const mode of ['1w', '1m', '1y', 'since']) {
+      const sMode = Lib.buildDailySeries(upcomingPaper, preDayPort, dayBefore, mode);
+      assert.strictEqual(sMode.points.some((p) => p.isEstimated), true, `${mode} estimate must not be blocked by future pending_events`);
+    }
+    const ddBeforeEx = Lib.computeDrawdownSummary(upcomingPaper, preDayPort, dayBefore, 'since');
+    assert.strictEqual(ddBeforeEx.includesEstimate, true, 'future pending_events must not block intraday drawdown estimate');
+    assert.strictEqual(ddBeforeEx.paperEstimated, true);
+
+    // (3) Clock advances to 2026-12-28 (ex_date === todayStr, unbooked):
+    // 601919 moves from upcoming -> active pending protection; 515080 (2026-12-30) stays upcoming
+    const upcomingOnExDay = Lib.resolveUpcomingDividends(upcomingPaper, exDivToday);
+    assert.strictEqual(upcomingOnExDay.length, 1);
+    assert.strictEqual(upcomingOnExDay[0].code, '515080');
+    const activeOnExDay = Lib.resolvePendingEvents(upcomingPaper, exDivToday);
+    assert.strictEqual(activeOnExDay.length, 1);
+    assert.strictEqual(activeOnExDay[0].code, '601919');
+
+    const exDayQuotes = {
+      '601919': { code: '601919', name: '中远海控', price: 14.0, prevClose: 15.6, changePct: 14.0 / 15.6 - 1, timestamp: '20261228103000' },
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.60, prevClose: 1.60, changePct: 0, timestamp: '20261228103000' },
+      '510300': { code: '510300', name: '沪深300ETF', price: 4.05, prevClose: 4.05, changePct: 0, timestamp: '20261228103000' },
+    };
+    const exDayPort = Lib.computePortfolio(upcomingPaper, exDayQuotes, exDivToday);
+    const sinceOnExDay = Lib.buildSinceSeries(upcomingPaper, exDayPort, exDivToday);
+    assert.strictEqual(sinceOnExDay.points.some((p) => p.isEstimated), false,
+      'on ex_date === todayStr, daily estimate must be paused');
+
+    // Once 601919 is booked into PAPER.events, it disappears from both upcoming & active pending and shows in booked table
+    const bookedPaper = {
+      ...upcomingPaper,
+      events: [
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', booked_on: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 5000 },
+      ],
+    };
+    assert.strictEqual(Lib.resolvePendingEvents(bookedPaper, exDivToday).length, 0);
+    assert.strictEqual(Lib.resolveUpcomingDividends(bookedPaper, exDivToday).length, 1);
+    assert.strictEqual(Lib.resolveUpcomingDividends(bookedPaper, exDivToday)[0].code, '515080');
+    const divAfterBooked = Lib.renderDividendsSection(bookedPaper.events, {
+      pendingEvents: Lib.resolvePendingEvents(bookedPaper, exDivToday),
+      upcomingEvents: Lib.resolveUpcomingDividends(bookedPaper, exDivToday),
+    });
+    assert.strictEqual(divAfterBooked.isEmpty, false);
+    assert(!divAfterBooked.html.includes('dividends-pending-notice'));
+    assert(divAfterBooked.html.includes('dividends-upcoming') && divAfterBooked.html.includes('515080'));
+    assert(divAfterBooked.html.includes('aria-label="分红入账记录"') && divAfterBooked.html.includes('72,000.00'));
+  }
+
   console.log('selftest passed: all assertions succeeded.');
 }
 
