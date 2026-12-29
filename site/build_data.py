@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""从本地模拟盘持仓、净值与分红流水生成静态页数据 site/data.js。不联网。"""
+"""从本地模拟盘持仓、净值、分红流水与筛选快照生成静态页数据 site/data.js。不联网。"""
 import argparse
 import csv
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 PAPER_DIR = ROOT / "portfolio" / "paper"
+RESULTS_DIR = ROOT / "results"
+JOURNAL_DIR = ROOT / "journal"
 HOLDINGS_PATH = PAPER_DIR / "holdings.json"
 NAV_PATH = PAPER_DIR / "nav.csv"
 EVENTS_PATH = PAPER_DIR / "events.jsonl"
@@ -20,6 +25,16 @@ PENDING_EVENTS_PATH = PAPER_DIR / "pending_events.jsonl"
 OUT_PATH = ROOT / "site" / "data.js"
 INITIAL_CAPITAL = 1_000_000.0
 CENT = Decimal("0.01")
+TENTH = Decimal("0.1")
+UNIT = Decimal("1")
+
+INDUSTRY_PREFIX_RE = re.compile(r"^[A-Za-z]\d+\s*")
+DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+JOURNAL_DECISION_RE = re.compile(r"(结论|定位|决定)")
+MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+TABLE_SEP_RE = re.compile(r"^\|?[\s:\-]+\|[\s:\-|]*$")
+HR_RE = re.compile(r"^[-*_]{3,}$")
+JOURNAL_MAX_LEN = 80
 
 NAV_FLOAT_FIELDS = (
     "stock_value",
@@ -48,6 +63,7 @@ def load_holdings(path: Path) -> dict:
             "shares": int(item["shares"]),
             "cost": float(item["cost"]),
             "buy_date": str(item["buy_date"]),
+            "missed_main_count": int(item.get("missed_main_count") or 0),
         }
         if item.get("cost_amount") is not None:
             entry["cost_amount"] = _money_float(Decimal(str(item["cost_amount"])))
@@ -63,6 +79,7 @@ def load_holdings(path: Path) -> dict:
         etf["cost_amount"] = _money_float(Decimal(str(raw["etf_cost_amount"])))
     return {
         "as_of": str(raw.get("as_of", "")),
+        "source_result": str(raw.get("source_result") or "").strip(),
         "cash": float(raw["cash"]),
         "etf": etf,
         "holdings": holdings,
@@ -211,6 +228,317 @@ def load_pending_events(
     return pending
 
 
+def _get_git_tracked_files(root: Path, subpaths: tuple[str, ...]) -> set[Path] | None:
+    if not (root / ".git").exists():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", *subpaths],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    tracked: set[Path] = set()
+    for rel in proc.stdout.decode("utf-8", errors="replace").split("\0"):
+        if rel:
+            tracked.add((root / rel).resolve())
+    return tracked
+
+
+def _is_allowed_file(path: Path, tracked_files: set[Path] | None) -> bool:
+    if not path.is_file():
+        return False
+    if tracked_files is not None:
+        return path.resolve() in tracked_files
+    return True
+
+
+def _resolve_result_dir(
+    results_root: Path,
+    as_of: str,
+    source_result: str,
+    tracked_files: set[Path] | None,
+) -> Path | None:
+    if not results_root.exists() or not results_root.is_dir():
+        return None
+    resolved_root = results_root.resolve()
+
+    def _has_result_files(d: Path) -> bool:
+        return (
+            _is_allowed_file(d / "list.csv", tracked_files)
+            or _is_allowed_file(d / "raw.jsonl.gz", tracked_files)
+        )
+
+    if source_result:
+        rel = source_result.strip()
+        if rel.startswith("results/"):
+            rel = rel[len("results/"):]
+        if not rel:
+            return None
+        candidate = (results_root / rel).resolve()
+        try:
+            candidate.relative_to(resolved_root)
+        except ValueError:
+            return None
+        if candidate == resolved_root or not candidate.is_dir():
+            return None
+        return candidate if _has_result_files(candidate) else None
+
+    if not as_of:
+        return None
+    matches = [
+        d for d in results_root.iterdir()
+        if d.is_dir() and d.name.startswith(as_of) and _has_result_files(d)
+    ]
+    if not matches:
+        return None
+    matches.sort(key=lambda d: d.name)
+    return matches[-1]
+
+
+def _clean_industry(raw_industry: str) -> str:
+    return INDUSTRY_PREFIX_RE.sub("", str(raw_industry or "")).strip()
+
+
+def _parse_int_score(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        return int(Decimal(s).quantize(UNIT, rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        return None
+
+
+def _quantize_metric(value, quantum: Decimal, *, as_int: bool = False):
+    if value is None or isinstance(value, bool):
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        q = Decimal(s).quantize(quantum, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    return int(q) if as_int else float(q)
+
+
+def _parse_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in ("true", "1", "yes")
+
+
+def _normalize_str_list(value, *, split_sep: bool = False) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        raw_items = [str(x).strip() for x in value]
+    else:
+        s = str(value).strip()
+        if not s:
+            return []
+        raw_items = [p.strip() for p in re.split(r"[；;]", s)] if split_sep else [s]
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw_items:
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _clean_markdown_line(line: str) -> str:
+    text = line.strip()
+    text = re.sub(r"^[>#\s]+", "", text)
+    text = re.sub(r"^(?:[-*+]|\d+\.)\s+", "", text)
+    text = MD_LINK_RE.sub(r"\1", text)
+    text = text.replace("**", "").replace("__", "").replace("`", "").replace("*", "")
+    text = text.replace("|", " ").replace("·", " ").replace("→", "/")
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _extract_journal_note(
+    code: str,
+    journal_root: Path,
+    tracked_files: set[Path] | None,
+) -> str | None:
+    if not journal_root.exists() or not journal_root.is_dir():
+        return None
+    candidates = sorted(
+        p for p in journal_root.glob(f"{code}-*.md")
+        if p.name != "TEMPLATE.md" and _is_allowed_file(p, tracked_files)
+    )
+    if not candidates:
+        return None
+    text = candidates[0].read_text(encoding="utf-8")
+    decision_lines: list[str] = []
+    body_lines: list[str] = []
+    heading_lines: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or TABLE_SEP_RE.match(stripped) or HR_RE.match(stripped):
+            continue
+        is_heading = stripped.startswith("#")
+        is_table = stripped.startswith("|")
+        is_quote = stripped.startswith(">")
+        cleaned = _clean_markdown_line(stripped)
+        if not cleaned:
+            continue
+        if is_heading:
+            heading_lines.append(cleaned)
+            continue
+        if not is_table:
+            if JOURNAL_DECISION_RE.search(cleaned):
+                decision_lines.append(cleaned)
+            if not is_quote:
+                body_lines.append(cleaned)
+    summary = (
+        decision_lines[-1]
+        if decision_lines
+        else (body_lines[0] if body_lines else (heading_lines[0] if heading_lines else ""))
+    )
+    if not summary:
+        return None
+    if len(summary) > JOURNAL_MAX_LEN:
+        summary = summary[: JOURNAL_MAX_LEN - 1].rstrip() + "…"
+    return summary
+
+
+def load_selection_snapshots(
+    holdings: list[dict],
+    as_of: str,
+    source_result: str,
+    results_root: Path,
+    journal_root: Path,
+) -> dict[str, dict | None]:
+    default_results = (ROOT / "results").resolve()
+    default_journal = (ROOT / "journal").resolve()
+    need_results_git = results_root.resolve() == default_results
+    need_journal_git = journal_root.resolve() == default_journal
+    tracked_files: set[Path] | None = None
+    if need_results_git or need_journal_git:
+        subpaths = tuple(
+            p for p, needed in (("results", need_results_git), ("journal", need_journal_git)) if needed
+        )
+        tracked_files = _get_git_tracked_files(ROOT, subpaths)
+
+    results_tracked = tracked_files if need_results_git else None
+    journal_tracked = tracked_files if need_journal_git else None
+    result_dir = _resolve_result_dir(results_root, as_of, source_result, results_tracked)
+    if result_dir is None:
+        return {item["code"]: None for item in holdings}
+
+    date_match = DATE_PREFIX_RE.match(result_dir.name)
+    snapshot_date = date_match.group(1) if date_match else as_of
+
+    codes = {item["code"] for item in holdings}
+    csv_by_code: dict[str, dict] = {}
+    csv_path = result_dir / "list.csv"
+    if _is_allowed_file(csv_path, results_tracked):
+        with csv_path.open(encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                code = str(row.get("code") or "").strip()
+                if code in codes:
+                    csv_by_code[code] = row
+
+    raw_by_code: dict[str, dict] = {}
+    raw_gz_path = result_dir / "raw.jsonl.gz"
+    if _is_allowed_file(raw_gz_path, results_tracked):
+        with gzip.open(raw_gz_path, "rt", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                obj = json.loads(s)
+                code = str(obj.get("code") or "").strip()
+                if code in codes:
+                    raw_by_code[code] = obj
+
+    snapshots: dict[str, dict | None] = {}
+    for item in holdings:
+        code = item["code"]
+        csv_row = csv_by_code.get(code)
+        raw_row = raw_by_code.get(code)
+        if csv_row is None and raw_row is None:
+            snapshots[code] = None
+            continue
+
+        raw_industry = (csv_row or {}).get("industry") or (raw_row or {}).get("industry") or ""
+        industry = _clean_industry(raw_industry)
+
+        def _score(field: str) -> int | None:
+            val = (csv_row or {}).get(field)
+            if val is None or str(val).strip() == "":
+                val = (raw_row or {}).get(field)
+            return _parse_int_score(val)
+
+        metrics = (raw_row or {}).get("metrics") or {}
+        if raw_row is not None and "cycle_peak" in raw_row:
+            cycle_peak = _parse_bool(raw_row.get("cycle_peak"))
+        else:
+            cycle_peak = _parse_bool((csv_row or {}).get("cycle_peak"))
+
+        if raw_row is not None and "cycle_peak_reasons" in raw_row:
+            cycle_peak_reasons = _normalize_str_list(raw_row.get("cycle_peak_reasons"))
+        else:
+            cycle_peak_reasons = _normalize_str_list(
+                (csv_row or {}).get("cycle_peak_reasons"), split_sep=True
+            )
+
+        raw_warnings: list[str] = []
+        if raw_row is not None:
+            raw_warnings.extend(_normalize_str_list(raw_row.get("人工警示"), split_sep=True))
+            raw_warnings.extend(_normalize_str_list(raw_row.get("排雷"), split_sep=True))
+        elif csv_row is not None:
+            raw_warnings.extend(_normalize_str_list(csv_row.get("人工警示"), split_sep=True))
+
+        warnings: list[str] = []
+        seen_warn: set[str] = set()
+        for w in raw_warnings:
+            if cycle_peak and w == "周期高点警示":
+                continue
+            if w not in seen_warn:
+                seen_warn.add(w)
+                warnings.append(w)
+
+        if raw_row is not None and "近期状态" in raw_row:
+            recent_status = _normalize_str_list(raw_row.get("近期状态"), split_sep=True)
+        else:
+            recent_status = _normalize_str_list((csv_row or {}).get("近期状态"), split_sep=True)
+
+        journal_note = _extract_journal_note(code, journal_root, journal_tracked)
+
+        snapshots[code] = {
+            "snapshot_date": snapshot_date,
+            "industry": industry,
+            "total_score": _score("总分"),
+            "quality": _score("质量"),
+            "valuation": _score("估值"),
+            "payout_score": _score("回报"),
+            "safety": _score("安全"),
+            "roe_med": _quantize_metric(metrics.get("roe_med"), TENTH),
+            "ep": _quantize_metric(metrics.get("ep"), TENTH),
+            "sust_yield": _quantize_metric(metrics.get("sust_yield"), TENTH),
+            "payout": _quantize_metric(metrics.get("payout"), UNIT, as_int=True),
+            "cycle_peak": cycle_peak,
+            "cycle_peak_reasons": cycle_peak_reasons,
+            "warnings": warnings,
+            "recent_status": recent_status,
+            "missed_main_count": int(item.get("missed_main_count") or 0),
+            "journal_note": journal_note,
+        }
+    return snapshots
+
+
 def build_payload(
     holdings_path: Path = HOLDINGS_PATH,
     nav_path: Path = NAV_PATH,
@@ -218,6 +546,8 @@ def build_payload(
     pending_path: Path | None = None,
     *,
     pending_events_path: Path | None = None,
+    results_dir: Path | None = None,
+    journal_dir: Path | None = None,
 ) -> dict:
     h = load_holdings(holdings_path)
     nav_rows = load_nav(nav_path)
@@ -239,6 +569,12 @@ def build_payload(
         pending_sources, name_map, etf_code, booked_keys
     )
 
+    results_root = results_dir if results_dir is not None else RESULTS_DIR
+    journal_root = journal_dir if journal_dir is not None else JOURNAL_DIR
+    snapshots = load_selection_snapshots(
+        h["holdings"], h["as_of"], h["source_result"], results_root, journal_root
+    )
+
     extra_shares_by_code: dict[str, int] = {}
     dividends_cash_by_code: dict[str, Decimal] = {}
     for ev in events:
@@ -256,6 +592,7 @@ def build_payload(
             item["cost_amount"] = _money_float(
                 Decimal(str(item["cost"])) * Decimal(item["initial_shares"])
             )
+        item["selection"] = snapshots.get(code)
 
     h["etf"]["initial_shares"] = h["etf"]["shares"] - extra_shares_by_code.get(etf_code, 0)
     h["etf"]["dividends_cash"] = _money_float(dividends_cash_by_code.get(etf_code, Decimal("0")))

@@ -33,6 +33,7 @@ BENCH_CACHE = ROOT / "data/cache/csindex"
 ETF_DIVIDEND_CACHE = ROOT / "data/cache/etf_dividends"
 BENCH_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
 ETF_DIVIDEND_URL = "https://fundf10.eastmoney.com/fhsp_{code}.html"
+PENDING_DIVIDENDS_FILE = "pending_dividends.json"
 BASE = "2026-12-08"
 FIELDS = ("date", "stock_value", "etf_value", "cash", "total", "nav",
           "h00922", "bench_nav", "excess", "h00300", "bench300_nav", "excess300")
@@ -382,8 +383,13 @@ def _compare_etf_distribution(etf, etf_bars, day, official_today, adjusted_cache
         )
 
 
-def equity_distributions(code, buy, day):
-    rows = score.dividend_rows(code)
+def equity_distributions(code, buy, day, *, dividend_cache=None):
+    if dividend_cache is not None and code in dividend_cache:
+        rows = dividend_cache[code]
+    else:
+        rows = score.dividend_rows(code)
+        if dividend_cache is not None:
+            dividend_cache[code] = rows
     terms_by_day = defaultdict(set)
     for row in rows:
         ex = (row.get("EX_DIVIDEND_DATE") or "")[:10]
@@ -470,6 +476,7 @@ def apply_distributions(
     *,
     official_cache=None,
     adjusted_cache=None,
+    dividend_cache=None,
     covered_day=None,
 ):
     recorded = {(event["code"], event["ex_date"]) for event in history}
@@ -489,7 +496,9 @@ def apply_distributions(
             continue
         min_buy = min(lot["buy_date"] for _, lot in lot_refs)
         name = next((str(e.get("name") or "").strip() for e in entries if str(e.get("name") or "").strip()), code)
-        for ex, per_share, bonus in equity_distributions(code, min_buy, day):
+        for ex, per_share, bonus in equity_distributions(
+            code, min_buy, day, dividend_cache=dividend_cache
+        ):
             key = (code, ex)
             if key in recorded:
                 continue
@@ -914,6 +923,240 @@ def _ensure_bars(bars, codes):
     return bars
 
 
+def _clean_plan_decimal(value):
+    return _trim_decimal(Decimal(str(round(float(value), 8))))
+
+
+def _extract_stock_lots(state):
+    """解析持仓股票批次，兼容单批次字段、内嵌 lots 列表及同代码多条目。"""
+    lots_by_code = defaultdict(list)
+    names_by_code = {}
+    for item in state.get("holdings") or []:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code") or "").strip()
+        if not code:
+            continue
+        name = str(item.get("name") or "").strip()
+        if name and code not in names_by_code:
+            names_by_code[code] = name
+        raw_lots = item.get("lots")
+        default_buy = str(item.get("buy_date") or item.get("buy_day") or BASE).strip()[:10]
+        if isinstance(raw_lots, list) and raw_lots:
+            for sub in raw_lots:
+                if not isinstance(sub, dict):
+                    continue
+                shares = int(sub.get("shares") or 0)
+                if shares <= 0:
+                    continue
+                buy_raw = str(sub.get("buy_date") or sub.get("buy_day") or default_buy).strip()[:10]
+                buy_iso = date.fromisoformat(buy_raw).isoformat()
+                lots_by_code[code].append((shares, buy_iso))
+        else:
+            shares = int(item.get("shares") or 0)
+            if shares <= 0:
+                continue
+            buy_iso = date.fromisoformat(default_buy).isoformat()
+            lots_by_code[code].append((shares, buy_iso))
+    active_lots = {code: lots for code, lots in lots_by_code.items() if lots}
+    return active_lots, names_by_code
+
+
+def _load_fallback_pending(pending_path, active_codes, stock_lots, is_eligible):
+    fallback_by_code = defaultdict(list)
+    if not pending_path.exists():
+        return fallback_by_code
+    try:
+        raw = json.loads(pending_path.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            items = raw
+        elif isinstance(raw, dict) and isinstance(raw.get("pending_events"), list):
+            items = raw["pending_events"]
+        else:
+            return fallback_by_code
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"警告：读取既有待除息预告失败，忽略旧文件（{exc}）", file=sys.stderr)
+        return fallback_by_code
+
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            code = str(item.get("code") or "").strip()
+            ex_date = date.fromisoformat(str(item.get("ex_date") or "").strip()).isoformat()
+            if not code or code not in active_codes or not is_eligible(code, ex_date):
+                continue
+            if code in stock_lots and not any(ex_date > max(BASE, buy) for _, buy in stock_lots[code]):
+                continue
+            key = (code, ex_date)
+            if key in seen:
+                continue
+            seen.add(key)
+            record = {
+                "code": code,
+                "name": str(item.get("name") or code).strip() or code,
+                "ex_date": ex_date,
+                "cash_per_share": float(item.get("cash_per_share") or 0.0),
+                "tax_rate": float(item.get("tax_rate") or 0.0),
+                "net_cash": float(money(item.get("net_cash") or 0.0)),
+                "extra_shares": int(item.get("extra_shares") or 0),
+            }
+            fallback_by_code[code].append(record)
+        except (ValueError, TypeError, ArithmeticError):
+            continue
+    return fallback_by_code
+
+
+def refresh_pending_dividends(
+    paper,
+    *,
+    cutoff=None,
+    official_cache=None,
+    dividend_cache=None,
+):
+    """扫描有效持仓已披露除息日的未入账分红方案，幂等写入 pending_dividends.json。"""
+    state = json.loads((paper / "holdings.json").read_bytes())
+    _, nav_rows = read_nav(paper / "nav.csv")
+    last_nav_date = max(nav_rows) if nav_rows else None
+    history = read_events(paper / "events.jsonl")
+    recorded = {(event["code"], event["ex_date"]) for event in history}
+    effective_cutoff = (
+        date.fromisoformat(cutoff).isoformat()
+        if cutoff is not None
+        else exchange_cutoff()
+    )
+
+    def is_eligible(code, ex_date):
+        if ex_date <= BASE:
+            return False
+        if (code, ex_date) in recorded:
+            return False
+        if ex_date < effective_cutoff:
+            return False
+        if last_nav_date is not None and ex_date <= last_nav_date:
+            return False
+        return True
+
+    stock_lots, stock_names = _extract_stock_lots(state)
+    etf_code = str(state.get("etf_code") or "").strip()
+    etf_shares = int(state.get("etf_shares") or 0)
+    has_active_etf = bool(etf_code and etf_shares > 0)
+    active_codes = set(stock_lots) | ({etf_code} if has_active_etf else set())
+
+    pending_path = paper / PENDING_DIVIDENDS_FILE
+    fallback_by_code = _load_fallback_pending(pending_path, active_codes, stock_lots, is_eligible)
+    records = []
+
+    for code, lots in stock_lots.items():
+        name = stock_names.get(code) or code
+        try:
+            if dividend_cache is not None and code in dividend_cache:
+                rows = dividend_cache[code]
+            else:
+                rows = score.dividend_rows(code)
+                if dividend_cache is not None:
+                    dividend_cache[code] = rows
+
+            terms_by_day = defaultdict(set)
+            for ex_raw, cash, bonus in score.ex_events(rows):
+                try:
+                    ex = date.fromisoformat(ex_raw).isoformat()
+                except ValueError:
+                    continue
+                if is_eligible(code, ex):
+                    terms_by_day[ex].add((_clean_plan_decimal(cash), _clean_plan_decimal(bonus)))
+
+            unparsed_days = set()
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                ex_raw = (row.get("EX_DIVIDEND_DATE") or "")[:10]
+                if len(ex_raw) != 10 or row.get("ASSIGN_PROGRESS") != "实施方案":
+                    continue
+                try:
+                    ex = date.fromisoformat(ex_raw).isoformat()
+                except ValueError:
+                    continue
+                if is_eligible(code, ex) and not score.plan_terms(row.get("IMPL_PLAN_PROFILE")):
+                    print(
+                        f"警告：{code} {ex} 的待除息分红方案无法解析：{row.get('IMPL_PLAN_PROFILE')!r}",
+                        file=sys.stderr,
+                    )
+                    unparsed_days.add(ex)
+
+            for ex, terms in sorted(terms_by_day.items()):
+                eligible_lots = [(s, buy) for s, buy in lots if ex > max(BASE, buy)]
+                if not eligible_lots:
+                    continue
+                per_share = sum((c for c, _ in terms), Decimal(0))
+                bonus = sum((b for _, b in terms), Decimal(0))
+                ex_date_obj = date.fromisoformat(ex)
+                total_shares = sum(s for s, _ in eligible_lots)
+                net_cash_raw = Decimal(0)
+                weighted_tax = Decimal(0)
+                extra_shares = 0
+                for lot_shares, lot_buy in eligible_lots:
+                    lot_tax = number(dividend_tax_rate(date.fromisoformat(lot_buy), ex_date_obj))
+                    lot_s = Decimal(lot_shares)
+                    net_cash_raw += lot_s * per_share * (Decimal(1) - lot_tax)
+                    weighted_tax += lot_s * lot_tax
+                    extra_shares += int(lot_s * bonus)
+                avg_tax = weighted_tax / Decimal(total_shares)
+                records.append({
+                    "code": code,
+                    "name": name,
+                    "ex_date": ex,
+                    "cash_per_share": float(_trim_decimal(per_share)),
+                    "tax_rate": float(round(avg_tax, 6)),
+                    "net_cash": float(money(net_cash_raw)),
+                    "extra_shares": extra_shares,
+                })
+
+            if unparsed_days:
+                for fb in fallback_by_code.get(code, []):
+                    if fb["ex_date"] in unparsed_days and fb["ex_date"] not in terms_by_day:
+                        records.append(fb)
+        except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError, HTTPException) as exc:
+            print(f"警告：获取 {code} 待除息分红失败，保留既有预告（{exc}）", file=sys.stderr)
+            records.extend(fallback_by_code.get(code, []))
+
+    if has_active_etf:
+        try:
+            if official_cache is not None and etf_code in official_cache:
+                official_rows = official_cache[etf_code]
+            else:
+                official_rows = official_etf_dividends(etf_code, covered_day=effective_cutoff)
+                if official_cache is not None:
+                    official_cache[etf_code] = official_rows
+
+            official_by_day = defaultdict(Decimal)
+            for ex_raw, amount in official_rows:
+                ex = date.fromisoformat(str(ex_raw)).isoformat()
+                if is_eligible(etf_code, ex):
+                    official_by_day[ex] += number(amount)
+
+            for ex, amount in sorted(official_by_day.items()):
+                records.append({
+                    "code": etf_code,
+                    "name": "红利 ETF",
+                    "ex_date": ex,
+                    "cash_per_share": float(_trim_decimal(amount)),
+                    "tax_rate": 0.0,
+                    "net_cash": float(money(Decimal(etf_shares) * amount)),
+                    "extra_shares": 0,
+                })
+        except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError, HTTPException) as exc:
+            print(f"警告：获取 ETF {etf_code} 待除息分红失败，保留既有预告（{exc}）", file=sys.stderr)
+            records.extend(fallback_by_code.get(etf_code, []))
+
+    records.sort(key=lambda item: (item["ex_date"], item["code"]))
+    payload = dump(records).encode("utf-8")
+    if not pending_path.exists() or pending_path.read_bytes() != payload:
+        atomic_write(pending_path, payload)
+    return records
+
+
 def catch_up(paper, directory_fd):
     journal = paper / ".paper-nav.pending"
     if journal.exists():
@@ -928,18 +1171,25 @@ def catch_up(paper, directory_fd):
         raise ValueError(f"估值日早于建仓日 {BASE}")
     bars = load_bars(state)
     trading_days = sorted({d for prices in bars.values() for d in prices if BASE <= d <= cutoff})
+    official_cache = {}
+    adjusted_cache = {}
+    dividend_cache = {}
     if rows:
         last_recorded = max(rows)
         pending = [d for d in trading_days if d > last_recorded]
         if not pending:
+            refresh_pending_dividends(
+                paper,
+                cutoff=cutoff,
+                official_cache=official_cache,
+                dividend_cache=dividend_cache,
+            )
             return last_recorded
     else:
         if not trading_days:
             raise ValueError("找不到建仓以来的交易日收盘价")
         pending = trading_days
 
-    official_cache = {}
-    adjusted_cache = {}
     batch_covered_day = pending[-1]
     last_written = None
     for day in pending:
@@ -947,12 +1197,25 @@ def catch_up(paper, directory_fd):
             last_written = update(
                 paper, day, directory_fd, bars=bars,
                 official_cache=official_cache, adjusted_cache=adjusted_cache,
+                dividend_cache=dividend_cache,
                 covered_day=batch_covered_day,
             )
         except (OSError, ValueError, ArithmeticError, RuntimeError, KeyError, TypeError) as exc:
             if last_written is not None:
+                refresh_pending_dividends(
+                    paper,
+                    cutoff=cutoff,
+                    official_cache=official_cache,
+                    dividend_cache=dividend_cache,
+                )
                 raise PartialUpdateError(exc, last_written) from exc
             raise
+    refresh_pending_dividends(
+        paper,
+        cutoff=cutoff,
+        official_cache=official_cache,
+        dividend_cache=dividend_cache,
+    )
     return last_written
 
 
@@ -964,6 +1227,7 @@ def update(
     bars=None,
     official_cache=None,
     adjusted_cache=None,
+    dividend_cache=None,
     covered_day=None,
 ):
     if requested is None:
@@ -1044,6 +1308,7 @@ def update(
     events = [] if day == BASE else apply_distributions(
         eval_state, etf_bars, day, history,
         official_cache=etf_official_cache, adjusted_cache=adjusted_cache,
+        dividend_cache=dividend_cache,
         covered_day=target_covered_day,
     )
     if historical and events:
@@ -1080,6 +1345,7 @@ def main(argv=None):
     mode.add_argument("--date", type=lambda value: date.fromisoformat(value).isoformat(),
                       metavar="YYYY-MM-DD")
     mode.add_argument("--backfill-bench300", action="store_true", help="补齐既有净值的沪深300列")
+    mode.add_argument("--refresh-pending", action="store_true", help="独立刷新待除息分红预告")
     args = parser.parse_args(argv)
     try:
         directory_fd = os.open(PAPER, os.O_RDONLY | os.O_DIRECTORY)
@@ -1087,6 +1353,11 @@ def main(argv=None):
             fcntl.flock(directory_fd, fcntl.LOCK_EX)
             if args.backfill_bench300:
                 print(backfill_bench300(PAPER, directory_fd))
+            elif args.refresh_pending:
+                journal = PAPER / ".paper-nav.pending"
+                if journal.exists():
+                    finish_update(journal, directory_fd)
+                refresh_pending_dividends(PAPER)
             else:
                 print(update(PAPER, args.date, directory_fd))
         finally:

@@ -386,6 +386,150 @@ function testBuildDataPython() {
     assert.strictEqual(payloadCleared.events[0].name, '红利 ETF', 'ETF event name must remain 红利 ETF');
     assert.strictEqual(payloadCleared.events[1].name, '广汇能源', 'Cleared stock without event name must resolve via trades.jsonl');
     assert.strictEqual(payloadCleared.events[2].name, '济川药业', 'Cleared stock with event name must keep Chinese name');
+
+    // Case G: selection snapshot offline extraction (ignores raw.jsonl, strips industry prefix,
+    // Decimal half-up quantization, cycle_peak warning dedup, journal_note extraction, path traversal safety)
+    const snapResultsDir = path.join(tmpDir, 'results');
+    const snapRunDir = path.join(snapResultsDir, '2026-12-08-v0.3');
+    const snapJournalDir = path.join(tmpDir, 'journal');
+    fs.mkdirSync(snapRunDir, { recursive: true });
+    fs.mkdirSync(snapJournalDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(snapRunDir, 'list.csv'),
+      '\ufeff层级,code,name,industry,price,mv,总分,质量,估值,回报,安全,动作,share_growth_5y,近期状态,人工警示,cycle_peak,cycle_peak_reasons,cycle_peak_missing\n' +
+        '主名单,601919,中远海控,G55水上运输业,18.13,275908000000,90,23,30,20,17,人工补查,26.35,,周期高点警示,True,5 年归母净利润最大值/最小值>3,\n' +
+        '主名单,601000,唐山港,G55水上运输业,5.29,31348000000,77,15,22,20,20,人工排雷,0.0,,,False,,\n',
+      'utf8'
+    );
+    // Decoy uncompressed raw.jsonl that MUST be ignored
+    fs.writeFileSync(
+      path.join(snapRunDir, 'raw.jsonl'),
+      JSON.stringify({ code: '601919', industry: 'Z99伪造行业', 总分: 1, metrics: { roe_med: 1.0, ep: 1.0, sust_yield: 1.0, payout: 1.0 } }) + '\n',
+      'utf8'
+    );
+    const snapRawLines = [
+      JSON.stringify({
+        code: '601919',
+        industry: 'G55水上运输业',
+        总分: 90, 质量: 23, 估值: 30, 回报: 20, 安全: 17,
+        cycle_peak: true,
+        cycle_peak_reasons: ['5 年归母净利润最大值/最小值>3'],
+        人工警示: ['周期高点警示', '存贷双高'],
+        排雷: ['存贷双高'],
+        近期状态: ['运价波动'],
+        metrics: { roe_med: 22.6, ep: 12.4426, sust_yield: 8.1829, payout: 39.7098 },
+      }),
+      JSON.stringify({
+        code: '601000',
+        industry: 'G55水上运输业',
+        总分: 77, 质量: 15, 估值: 22, 回报: 20, 安全: 20,
+        cycle_peak: false,
+        cycle_peak_reasons: [],
+        人工警示: [],
+        排雷: [],
+        近期状态: [],
+        metrics: { roe_med: 9.76, ep: 6.590076, sust_yield: 4.3478486, payout: 70.397047 },
+      }),
+    ].join('\n') + '\n';
+    const snapPy = [
+      'import gzip, importlib.util, json, pathlib, sys',
+      'gz_path = pathlib.Path(sys.argv[2])',
+      'with gzip.open(gz_path, "wt", encoding="utf-8") as f: f.write(sys.argv[3])',
+      'spec = importlib.util.spec_from_file_location("build_data", sys.argv[1])',
+      'mod = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(mod)',
+      'p1 = mod.build_payload(pathlib.Path(sys.argv[4]), pathlib.Path(sys.argv[5]), pathlib.Path(sys.argv[6]), results_dir=pathlib.Path(sys.argv[7]), journal_dir=pathlib.Path(sys.argv[8]))',
+      'p2 = mod.build_payload(pathlib.Path(sys.argv[9]), pathlib.Path(sys.argv[5]), pathlib.Path(sys.argv[6]), results_dir=pathlib.Path(sys.argv[7]), journal_dir=pathlib.Path(sys.argv[8]))',
+      'print(json.dumps({"normal": p1, "traversal": p2}, ensure_ascii=False))',
+    ].join('\n');
+
+    fs.writeFileSync(
+      path.join(snapJournalDir, '601919-中远海控.md'),
+      '# 601919 中远海控\n\n**结论（初版）：观察运价。**\n\n**定位：周期高点仓 · 控仓 → 严守卖出线，持续跟踪长协运价与分红兑现情况，超过八十字的部分需要自动截断以保持卡片紧凑显示效果。**\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(snapJournalDir, 'TEMPLATE.md'), '# 模板\n\n**结论：不应被读取**\n', 'utf8');
+
+    const snapHoldingsFile = path.join(tmpDir, 'holdings_snap.json');
+    fs.writeFileSync(
+      snapHoldingsFile,
+      JSON.stringify({
+        as_of: '2026-12-08',
+        cash: 10000.0,
+        etf_code: '515080',
+        etf_name: '中证红利ETF',
+        etf_shares: 10000,
+        etf_price: 1.5,
+        holdings: [
+          { code: '601919', name: '中远海控', shares: 1200, cost: 18.0, buy_date: '2026-12-08', missed_main_count: 2 },
+          { code: '601000', name: '唐山港', shares: 5000, cost: 5.29, buy_date: '2026-12-08', missed_main_count: 0 },
+          { code: '999999', name: '缺失样本', shares: 300, cost: 10.0, buy_date: '2026-12-08', missed_main_count: 1 },
+        ],
+      }),
+      'utf8'
+    );
+    const traversalHoldingsFile = path.join(tmpDir, 'holdings_traversal.json');
+    fs.writeFileSync(
+      traversalHoldingsFile,
+      JSON.stringify({
+        as_of: '2026-12-08',
+        source_result: '../outside',
+        cash: 10000.0,
+        etf_code: '515080',
+        etf_name: '中证红利ETF',
+        etf_shares: 10000,
+        etf_price: 1.5,
+        holdings: [
+          { code: '601919', name: '中远海控', shares: 1200, cost: 18.0, buy_date: '2026-12-08' },
+        ],
+      }),
+      'utf8'
+    );
+    const snapOutFile = path.join(tmpDir, 'snap_out.json');
+    const fdSnap = fs.openSync(snapOutFile, 'w');
+    try {
+      execFileSync(
+        'python3',
+        [
+          '-I', '-c', snapPy, BUILD_PY_PATH,
+          path.join(snapRunDir, 'raw.jsonl.gz'), snapRawLines,
+          snapHoldingsFile, navFile, path.join(tmpDir, 'no_events.jsonl'),
+          snapResultsDir, snapJournalDir, traversalHoldingsFile,
+        ],
+        { stdio: ['ignore', fdSnap, 'inherit'] }
+      );
+    } finally {
+      fs.closeSync(fdSnap);
+    }
+    const snapRes = JSON.parse(fs.readFileSync(snapOutFile, 'utf8'));
+    const h601919 = snapRes.normal.holdings.find((h) => h.code === '601919');
+    const h601000 = snapRes.normal.holdings.find((h) => h.code === '601000');
+    const h999999 = snapRes.normal.holdings.find((h) => h.code === '999999');
+    assert(h601919 && h601919.selection, '601919 must have selection snapshot');
+    assert.strictEqual(h601919.selection.snapshot_date, '2026-12-08');
+    assert.strictEqual(h601919.selection.industry, '水上运输业', 'must strip industry prefix and ignore raw.jsonl decoy');
+    assert.strictEqual(h601919.selection.total_score, 90, 'must read raw.jsonl.gz/list.csv and ignore raw.jsonl');
+    assert.strictEqual(h601919.selection.cycle_peak, true);
+    assert.deepStrictEqual(h601919.selection.warnings, ['存贷双高'], 'must dedup warnings and strip 周期高点警示 when cycle_peak is true');
+    assert.deepStrictEqual(h601919.selection.recent_status, ['运价波动']);
+    assert.strictEqual(h601919.selection.missed_main_count, 2);
+    assert.strictEqual(h601919.missed_main_count, 2);
+    assert(typeof h601919.selection.journal_note === 'string' && h601919.selection.journal_note.startsWith('定位：'), 'must extract last decision line');
+    assert(h601919.selection.journal_note.length <= 80, 'journal_note must be truncated to <= 80 chars');
+    assert(!h601919.selection.journal_note.includes('·') && !h601919.selection.journal_note.includes('→'), 'journal_note must strip forbidden symbols');
+
+    assert(h601000 && h601000.selection, '601000 must have selection snapshot');
+    assert.strictEqual(h601000.selection.roe_med, 9.8);
+    assert.strictEqual(h601000.selection.ep, 6.6);
+    assert.strictEqual(h601000.selection.sust_yield, 4.3, 'Decimal ROUND_HALF_UP must keep 4.3478 -> 4.3');
+    assert.strictEqual(h601000.selection.payout, 70);
+    assert.strictEqual(h601000.selection.journal_note, null, 'missing journal file must yield null');
+
+    assert.strictEqual(h999999.selection, null, 'unmatched holding must degrade to selection: null');
+    assert.strictEqual(h999999.missed_main_count, 1);
+
+    assert.strictEqual(snapRes.traversal.holdings[0].selection, null, 'path traversal source_result must be rejected safely');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -597,6 +741,117 @@ async function run() {
 
   // 1. Production data.js contract against holdings.json, nav.csv, events.jsonl (dynamic active holdings)
   assertProductionPaperContract(Lib, PROD_PAPER, holdingsRaw, eventsRaw, 'production');
+
+  // 1a. Production 2026-12-08 selection snapshot contract (independent of 39a synthetic mutation tests)
+  assert.strictEqual(PROD_PAPER.holdings.length, 18, 'production ledger must have 18 holdings');
+  const prodByCode = Object.fromEntries(PROD_PAPER.holdings.map((h) => [h.code, h]));
+  for (const h of PROD_PAPER.holdings) {
+    assert(h.selection && typeof h.selection === 'object', `prod holding ${h.code} must have selection snapshot`);
+    assert.strictEqual(h.selection.snapshot_date, '2026-12-08', `${h.code} snapshot_date must be 2026-12-08`);
+    assert(h.selection.industry && !/^[A-Za-z]\d+/.test(h.selection.industry), `${h.code} industry must strip code prefix`);
+    for (const k of ['total_score', 'quality', 'valuation', 'payout_score', 'safety']) {
+      assert.strictEqual(typeof h.selection[k], 'number', `${h.code} ${k} must be number`);
+    }
+    for (const k of ['roe_med', 'ep', 'sust_yield', 'payout']) {
+      assert.strictEqual(typeof h.selection[k], 'number', `${h.code} ${k} must be number`);
+    }
+    assert.strictEqual(h.selection.journal_note, null, `${h.code} has no journal file so journal_note must be null`);
+  }
+  for (const cpCode of ['601919', '600295', '600968', '600256']) {
+    assert.strictEqual(prodByCode[cpCode].selection.cycle_peak, true, `${cpCode} must have cycle_peak: true`);
+    assert(!prodByCode[cpCode].selection.warnings.includes('周期高点警示'), `${cpCode} warnings must not duplicate 周期高点警示`);
+  }
+  for (const warnCode of ['603565', '600660', '000429']) {
+    assert(prodByCode[warnCode].selection.warnings.includes('存贷双高'), `${warnCode} warnings must include 存贷双高`);
+  }
+  assert.strictEqual(prodByCode['601000'].selection.sust_yield, 4.3, '601000 唐山港 sust_yield must be 4.3');
+
+  // 1b. Pure unit tests for PaperLib.renderHoldingDetailPanel
+  {
+    const htmlRich = Lib.renderHoldingDetailPanel({
+      code: '601919',
+      name: '中远海控',
+      isEtf: false,
+      missedMainCount: 2,
+      selection: {
+        snapshot_date: '2026-12-08',
+        industry: '水上运输业<script>x</script>',
+        total_score: 90,
+        quality: 23,
+        valuation: 30,
+        payout_score: 20,
+        safety: 17,
+        roe_med: 22.6,
+        ep: 12.4,
+        sust_yield: 8.2,
+        payout: 40,
+        cycle_peak: true,
+        cycle_peak_reasons: ['5 年归母净利润最大值/最小值>3'],
+        warnings: ['周期高点警示', '存贷双高', '存贷双高'],
+        recent_status: ['扣非下滑<img src=x>'],
+        missed_main_count: 2,
+        journal_note: '定位：<b>学习仓</b>，严守规则',
+      },
+    });
+    assert(htmlRich.includes('入选快照 2026-12-08'), 'panel must show snapshot date');
+    assert(htmlRich.includes('总分 90') && htmlRich.includes('质量 23 / 估值 30 / 回报 20 / 安全 17'), 'panel must show scores');
+    assert(htmlRich.includes('ROE中位 22.6%') && htmlRich.includes('可持续股息率 8.2%') && htmlRich.includes('5年分红率 40%'), 'panel must show core metrics');
+    assert(htmlRich.includes('周期高点警示：5 年归母净利润最大值/最小值&gt;3'), 'panel must show cycle peak reason');
+    assert.strictEqual((htmlRich.match(/周期高点警示/g) || []).length, 1, 'panel must not duplicate 周期高点警示');
+    assert.strictEqual((htmlRich.match(/存贷双高/g) || []).length, 1, 'panel must dedup warnings');
+    assert(htmlRich.includes('观察期：已连续 2 次未入主名单'), 'panel must show missed_main_count watch tag');
+    assert(htmlRich.includes('研究笔记：定位：&lt;b&gt;学习仓&lt;/b&gt;，严守规则'), 'panel must escape journal_note HTML');
+    assert(!htmlRich.includes('<script>') && !htmlRich.includes('<img'), 'panel must escape all dynamic HTML');
+    assert(htmlRich.includes('查看今日分时对比') && htmlRich.includes('data-intraday-code="601919"'), 'panel must include intraday compare button');
+    assert(!htmlRich.includes('·') && !htmlRich.includes('→'), 'panel HTML must not contain forbidden symbols');
+
+    const htmlCleanNoNote = Lib.renderHoldingDetailPanel({
+      code: '601000',
+      name: '唐山港',
+      isEtf: false,
+      missedMainCount: 0,
+      selection: {
+        snapshot_date: '2026-12-08',
+        industry: '水上运输业',
+        total_score: 77,
+        quality: 15,
+        valuation: 22,
+        payout_score: 20,
+        safety: 20,
+        roe_med: 9.8,
+        ep: 6.6,
+        sust_yield: 4.3,
+        payout: 70,
+        cycle_peak: false,
+        cycle_peak_reasons: [],
+        warnings: [],
+        recent_status: [],
+        missed_main_count: 0,
+        journal_note: null,
+      },
+    });
+    assert(htmlCleanNoNote.includes('入选排雷无异常'), 'clean stock panel must show 入选排雷无异常');
+    assert(!htmlCleanNoNote.includes('暂无笔记') && !htmlCleanNoNote.includes('研究笔记'), 'null journal_note must never render 暂无笔记');
+
+    const htmlFallback = Lib.renderHoldingDetailPanel({
+      code: '999999',
+      name: '缺失样本',
+      isEtf: false,
+      missedMainCount: 1,
+      selection: null,
+    });
+    assert(htmlFallback.includes('暂无入选快照'), 'null selection must degrade safely');
+    assert(htmlFallback.includes('观察期：已连续 1 次未入主名单'), 'null selection must still show missedMainCount watch tag');
+
+    const htmlEtf = Lib.renderHoldingDetailPanel({
+      code: '515080',
+      name: '中证红利ETF',
+      isEtf: true,
+      selection: null,
+    });
+    assert(htmlEtf.includes('红利 ETF 缓冲池配置'), 'ETF row must show buffer pool description');
+    assert(!htmlEtf.includes('暂无笔记'), 'ETF row must not render 暂无笔记');
+  }
 
   // Static frozen fixture paper for all algorithm/component/DOM unit tests (decoupled from production rebalances)
   const PAPER = createStaticFixturePaper();
@@ -4366,6 +4621,115 @@ async function run() {
     assert.strictEqual(ddBooked.paperEstimated, true);
   }
 
+  // 34. Upcoming dividends (ex_date > todayStr): resolveUpcomingDividends, section rendering,
+  // strict isolation from today's ex-div gap protection, and full lifecycle transition
+  {
+    const dayBefore = new Date('2026-12-27T10:30:00+08:00');
+    const exDivToday = new Date('2026-12-28T10:30:00+08:00');
+    const upcomingPaper = {
+      initial_capital: 1000000,
+      cash: 20000,
+      etf: { code: '515080', name: '中证红利ETF', shares: 100000, cost: 1.60, initial_shares: 100000, dividends_cash: 0 },
+      holdings: [
+        { code: '601919', name: '中远海控', shares: 50000, cost: 15.6, buy_date: '2026-12-08', initial_shares: 50000, dividends_cash: 0 },
+        { code: '600566', name: '济川药业', shares: 0, cost: 32.0, buy_date: '2026-12-08', initial_shares: 0, dividends_cash: 0 },
+      ],
+      nav: [
+        { date: '2026-12-08', total: 1000000, nav: 1.0, bench_nav: 1.0, bench300_nav: 1.0 },
+        { date: '2026-12-24', total: 1050000, nav: 1.05, bench_nav: 1.02, bench300_nav: 1.01 },
+        { date: '2026-12-25', total: 1040000, nav: 1.04, bench_nav: 1.015, bench300_nav: 1.005 },
+      ],
+      events: [],
+      pending_events: [
+        // Unsorted order to verify (ex_date, code) ascending sort
+        { code: '515080', name: '红利 ETF', ex_date: '2026-12-30', cash_per_share: 0.02, tax_rate: 0.0, net_cash: 2000, extra_shares: 0 },
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 5000 },
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 5000 }, // duplicate
+        { code: '600566', name: '济川药业', ex_date: '2026-12-29', cash_per_share: 0.5, tax_rate: 0.2, net_cash: 0, extra_shares: 0 }, // cleared (shares=0)
+        { code: '999999', name: '非持仓', ex_date: '2026-12-29', cash_per_share: 1.0, tax_rate: 0.2, net_cash: 100, extra_shares: 0 }, // not held
+      ],
+    };
+
+    // (1) On 2026-12-27 (ex_date > todayStr): resolved as upcoming, sorted by (ex_date, code) asc
+    const upcomingList = Lib.resolveUpcomingDividends(upcomingPaper, dayBefore);
+    assert.strictEqual(upcomingList.length, 2, 'resolveUpcomingDividends must return held unbooked future events');
+    assert.strictEqual(upcomingList[0].code, '601919');
+    assert.strictEqual(upcomingList[0].ex_date, '2026-12-28');
+    assert.strictEqual(upcomingList[1].code, '515080');
+    assert.strictEqual(upcomingList[1].ex_date, '2026-12-30');
+
+    // Render upcoming section with empty booked events & non-empty booked events
+    const divUpcomingOnly = Lib.renderDividendsSection([], { pendingEvents: [], upcomingEvents: upcomingList });
+    assert.strictEqual(divUpcomingOnly.isEmpty, true, 'upcoming dividends must not make booked isEmpty false');
+    assert(divUpcomingOnly.html.includes('dividends-upcoming'), 'must render .dividends-upcoming container');
+    assert(divUpcomingOnly.html.includes('近期分红预告'), 'must include 近期分红预告 heading');
+    assert(divUpcomingOnly.html.includes('按当前持仓测算，除息日收盘后自动入账'), 'must include upcoming disclaimer note');
+    assert(divUpcomingOnly.html.includes('+5,000'), 'must format positive bonus shares');
+    assert(divUpcomingOnly.html.includes('<td class="col-num">--</td>'), 'must render -- when extra_shares is 0');
+    assert(divUpcomingOnly.html.indexOf('601919') < divUpcomingOnly.html.indexOf('515080'), 'upcoming rows must be ordered by (ex_date, code) asc');
+
+    const divNoUpcoming = Lib.renderDividendsSection([], { pendingEvents: [], upcomingEvents: [] });
+    assert(!divNoUpcoming.html.includes('dividends-upcoming'), 'must not render empty upcoming container when none');
+
+    // (2) Future pending_events must NOT trigger today's ex-div banner or block daily estimate / drawdown
+    assert.strictEqual(Lib.resolvePendingEvents(upcomingPaper, dayBefore).length, 0,
+      'future pending_events must not trigger resolvePendingEvents');
+    const preDayQuotes = {
+      '601919': { code: '601919', name: '中远海控', price: 14.0, prevClose: 15.6, changePct: 14.0 / 15.6 - 1, timestamp: '20261227103000' },
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.60, prevClose: 1.60, changePct: 0, timestamp: '20261227103000' },
+      '510300': { code: '510300', name: '沪深300ETF', price: 4.05, prevClose: 4.05, changePct: 0, timestamp: '20261227103000' },
+    };
+    const preDayPort = Lib.computePortfolio(upcomingPaper, preDayQuotes, dayBefore);
+    const sinceBeforeEx = Lib.buildSinceSeries(upcomingPaper, preDayPort, dayBefore);
+    assert.strictEqual(sinceBeforeEx.points.length, 4, 'future pending_events must not block buildSinceSeries estimate');
+    assert.strictEqual(sinceBeforeEx.points[3].isEstimated, true);
+    for (const mode of ['1w', '1m', '1y', 'since']) {
+      const sMode = Lib.buildDailySeries(upcomingPaper, preDayPort, dayBefore, mode);
+      assert.strictEqual(sMode.points.some((p) => p.isEstimated), true, `${mode} estimate must not be blocked by future pending_events`);
+    }
+    const ddBeforeEx = Lib.computeDrawdownSummary(upcomingPaper, preDayPort, dayBefore, 'since');
+    assert.strictEqual(ddBeforeEx.includesEstimate, true, 'future pending_events must not block intraday drawdown estimate');
+    assert.strictEqual(ddBeforeEx.paperEstimated, true);
+
+    // (3) Clock advances to 2026-12-28 (ex_date === todayStr, unbooked):
+    // 601919 moves from upcoming -> active pending protection; 515080 (2026-12-30) stays upcoming
+    const upcomingOnExDay = Lib.resolveUpcomingDividends(upcomingPaper, exDivToday);
+    assert.strictEqual(upcomingOnExDay.length, 1);
+    assert.strictEqual(upcomingOnExDay[0].code, '515080');
+    const activeOnExDay = Lib.resolvePendingEvents(upcomingPaper, exDivToday);
+    assert.strictEqual(activeOnExDay.length, 1);
+    assert.strictEqual(activeOnExDay[0].code, '601919');
+
+    const exDayQuotes = {
+      '601919': { code: '601919', name: '中远海控', price: 14.0, prevClose: 15.6, changePct: 14.0 / 15.6 - 1, timestamp: '20261228103000' },
+      '515080': { code: '515080', name: '中证红利ETF', price: 1.60, prevClose: 1.60, changePct: 0, timestamp: '20261228103000' },
+      '510300': { code: '510300', name: '沪深300ETF', price: 4.05, prevClose: 4.05, changePct: 0, timestamp: '20261228103000' },
+    };
+    const exDayPort = Lib.computePortfolio(upcomingPaper, exDayQuotes, exDivToday);
+    const sinceOnExDay = Lib.buildSinceSeries(upcomingPaper, exDayPort, exDivToday);
+    assert.strictEqual(sinceOnExDay.points.some((p) => p.isEstimated), false,
+      'on ex_date === todayStr, daily estimate must be paused');
+
+    // Once 601919 is booked into PAPER.events, it disappears from both upcoming & active pending and shows in booked table
+    const bookedPaper = {
+      ...upcomingPaper,
+      events: [
+        { code: '601919', name: '中远海控', ex_date: '2026-12-28', booked_on: '2026-12-28', cash_per_share: 1.6, tax_rate: 0.1, net_cash: 72000, extra_shares: 5000 },
+      ],
+    };
+    assert.strictEqual(Lib.resolvePendingEvents(bookedPaper, exDivToday).length, 0);
+    assert.strictEqual(Lib.resolveUpcomingDividends(bookedPaper, exDivToday).length, 1);
+    assert.strictEqual(Lib.resolveUpcomingDividends(bookedPaper, exDivToday)[0].code, '515080');
+    const divAfterBooked = Lib.renderDividendsSection(bookedPaper.events, {
+      pendingEvents: Lib.resolvePendingEvents(bookedPaper, exDivToday),
+      upcomingEvents: Lib.resolveUpcomingDividends(bookedPaper, exDivToday),
+    });
+    assert.strictEqual(divAfterBooked.isEmpty, false);
+    assert(!divAfterBooked.html.includes('dividends-pending-notice'));
+    assert(divAfterBooked.html.includes('dividends-upcoming') && divAfterBooked.html.includes('515080'));
+    assert(divAfterBooked.html.includes('aria-label="分红入账记录"') && divAfterBooked.html.includes('72,000.00'));
+  }
+
   console.log('selftest passed: all assertions succeeded.');
 }
 
@@ -4412,6 +4776,12 @@ function createDomHarness(html, initialPaper, initialNowIso) {
     }
     if (sel === 'tr[data-code]') {
       return node.tagName === 'TR' && Boolean(node.dataset.code);
+    }
+    if (sel === 'tr[data-detail-for]') {
+      return node.tagName === 'TR' && Boolean(node.dataset.detailFor);
+    }
+    if (sel === '[data-intraday-code]') {
+      return Boolean(node.dataset.intradayCode);
     }
     return node.tagName === sel.toUpperCase();
   }
@@ -4495,6 +4865,14 @@ function createDomHarness(html, initialPaper, initialNowIso) {
         }
         return false;
       },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (matchesSelector(cur, sel)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
       querySelector(sel) {
         for (const ch of this.children) {
           if (matchesSelector(ch, sel)) return ch;
@@ -4529,8 +4907,12 @@ function createDomHarness(html, initialPaper, initialNowIso) {
         };
         const list = (this.listeners[type] || []).slice();
         for (const fn of list) fn.call(this, ev);
-        if (!ev.propagationStopped && this.parentNode && type === 'click') {
-          this.parentNode.dispatch(type, ev);
+        if (!ev.propagationStopped && (type === 'click' || type === 'keydown')) {
+          if (this.parentNode) {
+            this.parentNode.dispatch(type, ev);
+          } else if (this === rootBody && doc) {
+            doc.dispatch(type, ev);
+          }
         }
         return ev;
       },
@@ -5132,6 +5514,202 @@ async function testInteractiveDomController(html, basePaper) {
   }
   await hl.settle();
   assert.strictEqual(hl.byId.get('chart-notice').textContent, '', 'backfill on clicking today tab must clear missing-minute notice');
+
+  // L. Inline holding detail panel: daily click/keyboard expand & collapse, accordion switch,
+  // sort & poll persistence, focus retention, jump to today intraday compare, and today linkage regression
+  const detailPaper = {
+    ...testPaper,
+    holdings: [
+      {
+        code: '601919',
+        name: '中远海控',
+        shares: 3000,
+        cost: 15.0,
+        initial_shares: 3000,
+        dividends_cash: 0,
+        missed_main_count: 0,
+        selection: {
+          snapshot_date: '2026-12-08',
+          industry: '水上运输业',
+          total_score: 90,
+          quality: 23,
+          valuation: 30,
+          payout_score: 20,
+          safety: 17,
+          roe_med: 22.6,
+          ep: 12.4,
+          sust_yield: 8.2,
+          payout: 40,
+          cycle_peak: true,
+          cycle_peak_reasons: ['5 年归母净利润最大值/最小值>3'],
+          warnings: [],
+          recent_status: [],
+          missed_main_count: 0,
+          journal_note: null,
+        },
+      },
+      {
+        code: '603565',
+        name: '中谷物流',
+        shares: 2000,
+        cost: 13.0,
+        initial_shares: 2000,
+        dividends_cash: 0,
+        missed_main_count: 2,
+        selection: {
+          snapshot_date: '2026-12-08',
+          industry: '水上运输业',
+          total_score: 82,
+          quality: 23,
+          valuation: 22,
+          payout_score: 20,
+          safety: 17,
+          roe_med: 18.7,
+          ep: 7.4,
+          sust_yield: 5.5,
+          payout: 75,
+          cycle_peak: false,
+          cycle_peak_reasons: [],
+          warnings: ['存贷双高'],
+          recent_status: [],
+          missed_main_count: 2,
+          journal_note: '定位：高股息航运观察仓',
+        },
+      },
+      {
+        code: '999999',
+        name: '无快照标的',
+        shares: 1000,
+        cost: 10.0,
+        initial_shares: 1000,
+        dividends_cash: 0,
+        missed_main_count: 0,
+        selection: null,
+      },
+    ],
+  };
+  const hd = createDomHarness(html, detailPaper, '2026-12-22T10:30:00+08:00');
+  hd.setScriptHandler((src, sb) => {
+    if (src.includes('qt.gtimg.cn')) {
+      sb.v_sh601919 = '1~中远海控~601919~18.50~18.10~18.20~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0';
+      sb.v_sh603565 = '1~中谷物流~603565~13.40~13.00~13.10~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0';
+      sb.v_sz999999 = '1~无快照标的~999999~10.20~10.00~10.05~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0';
+      sb.v_sh515080 = '1~中证红利ETF~515080~1.580~1.566~1.570~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0';
+      sb.v_sh510300 = '1~沪深300ETF~510300~4.000~3.980~3.990~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261222103000~0~0';
+      return true;
+    }
+    if (src.includes('minute/query')) {
+      const mVar = /_var=([^&]+)/.exec(src)[1];
+      const mCode = /code=([^&]+)/.exec(src)[1];
+      const map = {
+        sh601919: ['0930 18.20', '1030 18.50'],
+        sh603565: ['0930 13.10', '1030 13.40'],
+        sz999999: ['0930 10.05', '1030 10.20'],
+        sh515080: ['0930 1.570', '1030 1.580'],
+        sh510300: ['0930 3.990', '1030 4.000'],
+      };
+      sb[mVar] = { data: { [mCode]: { data: { date: '20261222', data: map[mCode] || ['0930 10.00', '1030 10.10'] } } } };
+      return true;
+    }
+    return false;
+  });
+  await hd.boot();
+  for (let i = 0; i < 4; i++) {
+    await hd.settle();
+    hd.flushTimers();
+  }
+  await hd.settle();
+
+  // Switch to daily view (since)
+  hd.byId.get('tab-since').dispatch('click');
+  const tbody = hd.byId.get('holdings-body');
+  const findRow = (code) => tbody.querySelectorAll('tr[data-code]').find((r) => r.dataset.code === code);
+
+  // (1) Click to expand 601919 in daily view
+  let row601919 = findRow('601919');
+  assert.strictEqual(row601919.getAttribute('aria-expanded'), 'false', 'collapsed row must have aria-expanded=false');
+  row601919.dispatch('click');
+  let detailRows = tbody.querySelectorAll('.holding-detail-row');
+  assert.strictEqual(detailRows.length, 1, 'clicking row in daily view must expand 1 detail row');
+  assert.strictEqual(detailRows[0].dataset.detailFor, '601919');
+  assert.strictEqual(detailRows[0].dataset.code, undefined, 'detail row must NOT have data-code attribute');
+  assert.strictEqual(findRow('601919').getAttribute('aria-expanded'), 'true', 'expanded row must have aria-expanded=true');
+  assert(tbody.innerHTML.includes('入选快照 2026-12-08') && tbody.innerHTML.includes('周期高点警示'), 'expanded panel must render snapshot and cycle peak');
+  assert(!tbody.innerHTML.includes('暂无笔记'), 'must never render 暂无笔记');
+
+  // Click same row again to collapse
+  findRow('601919').dispatch('click');
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row').length, 0, 'clicking expanded row again must collapse');
+  assert.strictEqual(findRow('601919').getAttribute('aria-expanded'), 'false');
+
+  // Keyboard Enter to expand & preserve focus, Space to collapse & preserve focus
+  row601919 = findRow('601919');
+  row601919.focus();
+  row601919.dispatch('keydown', { key: 'Enter' });
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row').length, 1, 'Enter key must expand focused row');
+  assert.strictEqual(hd.doc.activeElement && hd.doc.activeElement.dataset && hd.doc.activeElement.dataset.code, '601919', 'Enter expand must retain focus on row');
+  assert.strictEqual(hd.doc.activeElement.getAttribute('aria-expanded'), 'true');
+
+  hd.doc.activeElement.dispatch('keydown', { key: ' ' });
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row').length, 0, 'Space key must collapse focused row');
+  assert.strictEqual(hd.doc.activeElement && hd.doc.activeElement.dataset && hd.doc.activeElement.dataset.code, '601919', 'Space collapse must retain focus on row');
+  assert.strictEqual(hd.doc.activeElement.getAttribute('aria-expanded'), 'false');
+
+  // Accordion switch from 601919 to 603565
+  findRow('601919').dispatch('click');
+  findRow('603565').dispatch('click');
+  detailRows = tbody.querySelectorAll('.holding-detail-row');
+  assert.strictEqual(detailRows.length, 1, 'accordion must keep only 1 detail row open');
+  assert.strictEqual(detailRows[0].dataset.detailFor, '603565');
+  assert.strictEqual(findRow('601919').getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(findRow('603565').getAttribute('aria-expanded'), 'true');
+  assert(tbody.innerHTML.includes('存贷双高') && tbody.innerHTML.includes('观察期：已连续 2 次未入主名单') && tbody.innerHTML.includes('研究笔记：定位：高股息航运观察仓'),
+    '603565 panel must show warning, missed_main_count watch tag, and journal_note');
+
+  // Sort header click preserves expanded row
+  const sortBtnsDom = hd.doc.querySelectorAll('.sort-btn');
+  findRow('603565').focus();
+  sortBtnsDom[0].dispatch('click');
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row').length, 1, 'sorting must preserve expanded detail row');
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row')[0].dataset.detailFor, '603565');
+  assert.strictEqual(findRow('603565').getAttribute('aria-expanded'), 'true');
+
+  // Quote poll refresh preserves expanded row and focus
+  findRow('603565').focus();
+  hd.setNow('2026-12-22T10:30:35+08:00');
+  hd.flushTimers();
+  await hd.settle();
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row').length, 1, 'quote poll re-render must preserve expanded detail row');
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row')[0].dataset.detailFor, '603565');
+  assert.strictEqual(hd.doc.activeElement && hd.doc.activeElement.dataset && hd.doc.activeElement.dataset.code, '603565', 'quote poll re-render must retain row focus');
+
+  // Fallback (selection: null) and ETF row expand safely
+  findRow('999999').dispatch('click');
+  assert(tbody.innerHTML.includes('暂无入选快照'), 'selection: null row must expand fallback panel');
+  findRow('515080').dispatch('click');
+  assert(tbody.innerHTML.includes('红利 ETF 缓冲池配置'), 'ETF row must expand buffer pool panel');
+
+  // (2) Click 查看今日分时对比 inside expanded 601919 panel -> switches to today & overlays 601919
+  findRow('601919').dispatch('click');
+  const intradayBtn = tbody.querySelector('[data-intraday-code]');
+  assert(intradayBtn && intradayBtn.dataset.intradayCode === '601919', 'expanded 601919 panel must expose intraday compare button');
+  intradayBtn.dispatch('click');
+  await hd.settle();
+  assert.strictEqual(hd.byId.get('tab-today').getAttribute('aria-pressed'), 'true', 'clicking 查看今日分时对比 must switch chart mode to today');
+  assert(findRow('601919').classList.contains('is-linked'), '601919 row must be linked after jumping to today compare');
+  const mainSvgAfterJump = hd.byId.get('chart-svg-host').querySelector('svg');
+  const overlayLayerAfterJump = mainSvgAfterJump && mainSvgAfterJump.querySelector('.chart-overlay-layer');
+  assert(overlayLayerAfterJump && overlayLayerAfterJump.innerHTML.includes('path'), 'main SVG must overlay 601919 intraday curve');
+
+  // (3) Today view existing linkage regression: clicking another row switches overlay; clicking outside clears pinnedStockCode
+  findRow('603565').dispatch('click');
+  assert(findRow('603565').classList.contains('is-linked'), 'clicking 603565 in today view must link 603565');
+  assert(!findRow('601919').classList.contains('is-linked'), 'clicking 603565 must unlink 601919');
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row')[0].dataset.detailFor, '603565');
+
+  hd.byId.get('outside-blank').dispatch('click');
+  assert(!findRow('603565').classList.contains('is-linked'), 'clicking outside in today view must clear pinnedStockCode linkage');
+  assert.strictEqual(tbody.querySelectorAll('.holding-detail-row').length, 1, 'clicking outside must not unexpectedly collapse expanded detail panel');
 }
 
 run().catch((err) => {
