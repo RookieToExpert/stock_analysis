@@ -1,1 +1,11 @@
-[]
+[
+  {
+    "code": "600803",
+    "name": "新奥股份",
+    "ex_date": "2027-01-08",
+    "cash_per_share": 0.25,
+    "tax_rate": 0.1,
+    "net_cash": 517.5,
+    "extra_shares": 0
+  }
+]

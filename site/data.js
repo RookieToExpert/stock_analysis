@@ -849,6 +849,20 @@ window.PAPER = {
       "h00300": 5902.07,
       "bench300_nav": 0.976,
       "excess300": 0.061312
+    },
+    {
+      "date": "2026-12-30",
+      "stock_value": 935134.0,
+      "etf_value": 106670.5,
+      "cash": 11825.73,
+      "total": 1053630.23,
+      "nav": 1.0544,
+      "h00922": 12389.96,
+      "bench_nav": 1.0264,
+      "excess": 0.027254,
+      "h00300": 5960.17,
+      "bench300_nav": 0.9856,
+      "excess300": 0.069861
     }
   ],
   "events": [
@@ -873,20 +887,30 @@ window.PAPER = {
       "extra_shares": 0
     }
   ],
-  "pending_events": [],
+  "pending_events": [
+    {
+      "code": "600803",
+      "name": "新奥股份",
+      "ex_date": "2027-01-08",
+      "cash_per_share": 0.25,
+      "tax_rate": 0.1,
+      "net_cash": 517.5,
+      "extra_shares": 0
+    }
+  ],
   "latest_nav": {
-    "date": "2026-12-29",
-    "stock_value": 917737.0,
-    "etf_value": 105459.1,
+    "date": "2026-12-30",
+    "stock_value": 935134.0,
+    "etf_value": 106670.5,
     "cash": 11825.73,
-    "total": 1035021.83,
-    "nav": 1.0358,
-    "h00922": 12238.22,
-    "bench_nav": 1.0139,
-    "excess": 0.021623,
-    "h00300": 5902.07,
-    "bench300_nav": 0.976,
-    "excess300": 0.061312
+    "total": 1053630.23,
+    "nav": 1.0544,
+    "h00922": 12389.96,
+    "bench_nav": 1.0264,
+    "excess": 0.027254,
+    "h00300": 5960.17,
+    "bench300_nav": 0.9856,
+    "excess300": 0.069861
   },
-  "content_hash": "ea7d8aff4054092877dba2d8efc5e1f16f6eeca1fcdb76c36585a52485387b75"
+  "content_hash": "84d103085090d7734318a674bce48a6a19c6bddaac76da16ff2ff3c259fbf495"
 };
