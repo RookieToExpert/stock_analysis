@@ -863,6 +863,20 @@ window.PAPER = {
       "h00300": 5960.17,
       "bench300_nav": 0.9856,
       "excess300": 0.069861
+    },
+    {
+      "date": "2026-12-31",
+      "stock_value": 935416.0,
+      "etf_value": 106334.0,
+      "cash": 11825.73,
+      "total": 1053575.73,
+      "nav": 1.0544,
+      "h00922": 12328.98,
+      "bench_nav": 1.0214,
+      "excess": 0.032281,
+      "h00300": 6013.4,
+      "bench300_nav": 0.9944,
+      "excess300": 0.060336
     }
   ],
   "events": [
@@ -899,18 +913,18 @@ window.PAPER = {
     }
   ],
   "latest_nav": {
-    "date": "2026-12-30",
-    "stock_value": 935134.0,
-    "etf_value": 106670.5,
+    "date": "2026-12-31",
+    "stock_value": 935416.0,
+    "etf_value": 106334.0,
     "cash": 11825.73,
-    "total": 1053630.23,
+    "total": 1053575.73,
     "nav": 1.0544,
-    "h00922": 12389.96,
-    "bench_nav": 1.0264,
-    "excess": 0.027254,
-    "h00300": 5960.17,
-    "bench300_nav": 0.9856,
-    "excess300": 0.069861
+    "h00922": 12328.98,
+    "bench_nav": 1.0214,
+    "excess": 0.032281,
+    "h00300": 6013.4,
+    "bench300_nav": 0.9944,
+    "excess300": 0.060336
   },
-  "content_hash": "84d103085090d7734318a674bce48a6a19c6bddaac76da16ff2ff3c259fbf495"
+  "content_hash": "a96ca449b6f19b7702b14784b04510b4554e1199555ba89092021e2eb6f1a96b"
 };
